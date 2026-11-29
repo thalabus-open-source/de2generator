@@ -167,6 +167,7 @@ Frontend UI configuration.
 | `enabled` | bool | `true` | Enable web UI (env: `DE2_UI_ENABLED`) |
 | `max_history` | int | `100` | Number of past generations to display (FIFO retention) |
 | `show_content` | bool | `true` | Show actual content in UI (env: `DE2_UI_SHOW_CONTENT`) |
+| `ttft_slow_seconds` | float | `3.0` | Time-to-first-token threshold (seconds) above which the TTFT text in the card header is rendered red |
 | `thinking_chars_per_token` | — | — | **Not a key here** — the ratio is top-level `thinking.chars_per_token`, see below |
 
 **Notes:**
@@ -471,7 +472,7 @@ The complete, current top-level schema, as read from `src/core/constants.py` and
   "recovery":   { "max_attempts", "max_full_restarts", "plain_text_checkpoint_interval" },
   "translation":{ "enabled", "endpoint", "model", "timeout_seconds",
                   "thalabus": { "enable_only_for_agents" } },
-  "ui":         { "enabled", "max_history", "show_content" },
+  "ui":         { "enabled", "max_history", "show_content", "ttft_slow_seconds" },
   "server":     { "protocol", "host", "port", "ssl_cert_path", "ssl_key_path" }
 }
 ```

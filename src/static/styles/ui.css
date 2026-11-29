@@ -84,6 +84,7 @@ header{position:sticky;top:0;z-index:100;background:var(--hdr-bg);border-bottom:
 .token-display{font-size:.75rem;font-weight:600;color:var(--ok);padding:2px 6px;border-radius:4px;background:rgba(166,227,161,.15);border:1px solid rgba(166,227,161,.3)}
 .ttft-badge{color:#d8f3dc}
 .ttft-value{color:rgba(216,243,220,.58)}
+.ttft-value.ttft-slow{color:var(--error);font-weight:700}
 .elapsed-value{color:var(--ok)}
 .prefill-status{text-align:center;color:var(--ok);font-size:.8rem;font-weight:600;padding:10px 14px}
 .badge{font-size:.68rem;font-weight:700;padding:2px 8px;border-radius:10px;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap}
