@@ -4,7 +4,7 @@ Stand 2026-11-26, gegengelesen. Mit „(Vorschlag)“ markierte Punkte sind noch
 Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
-(`tools/`) und den System-Prompt (`prompts/battista_v1.xml`). Es folgt der Vorstudie: Das Modell
+(`tools/`) und den System-Prompt (`prompts/system_v1.xml`). Es folgt der Vorstudie: Das Modell
 schreibt Aufrufe als XML-Tags in sein Reasoning, der Client fängt sie im Stream ab, lässt sie
 vom Tool-Dienst ausführen und gibt die Ergebnisse in einer eigenen Nachricht zurück.
 Abweichungen von der Vorstudie sind gekennzeichnet.
