@@ -303,6 +303,18 @@ def test_chat_mode_via_de2generator(monkeypatch):
     assert session.history[-1] == {"role": "assistant", "content": "Hello."}
 
 
+def test_repl_strips_leading_bom_so_commands_stay_commands():
+    session, out, _ = make_session()
+    requests = []
+    session.stream_fn = lambda messages: requests.append(messages) or iter([])
+    session.tool_fn = fake_tools
+    inputs = iter(["﻿/mode chat", "﻿﻿/system show", "/quit"])
+    assert session.repl(lambda prompt: next(inputs)) == chat.EXIT_OK
+    assert requests == []
+    assert session.mode == "chat"
+    assert "(kein System-Prompt)" in out.getvalue()
+
+
 def test_repl_runs_commands_and_ends_on_eof():
     session, out, _ = make_session()
     session.stream_fn, _ = scripted_stream(("", "Hi there."))

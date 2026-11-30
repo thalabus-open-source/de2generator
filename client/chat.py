@@ -314,7 +314,9 @@ class ChatSession:
         self.say(f"de²generator-Chat | Modus: {self.mode} | Modell: {self.model or '(fehlt)'} | /help für Befehle")
         while True:
             try:
-                line = read(f"[{self.mode}] du> ").strip()
+                # PowerShell setzt bei Pipes ein BOM vor die erste Zeile; sonst würde ein Befehl
+                # wie /system show als Frage an das Modell gehen.
+                line = read(f"[{self.mode}] du> ").lstrip("﻿").strip()
             except (EOFError, KeyboardInterrupt):
                 self.say("")
                 return EXIT_OK
