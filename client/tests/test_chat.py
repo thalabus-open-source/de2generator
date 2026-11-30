@@ -128,14 +128,14 @@ def test_correction_is_shown_and_answer_kept():
     session.stream_fn, requests = scripted_stream(("x", HOLD), ('I must obtain <MUL x1="3" x2="4"/>', ""), ("", "12"))
     session.tool_fn = fake_tools
     session.ask("3 times 4?")
-    assert "→ Korrekturhinweis gesendet" in out.getvalue()
+    assert "→ Korrekturhinweis gesendet (1/2)" in out.getvalue()
     assert session.history[-1] == {"role": "assistant", "content": "12"}
-    assert session.last_result.corrected is True
+    assert session.last_result.corrections == 1
 
 
 def test_no_call_not_in_history():
     session, out, err = make_session()
-    session.stream_fn, _ = scripted_stream(("x", HOLD), ("y", HOLD))
+    session.stream_fn, _ = scripted_stream(("x", HOLD), ("y", HOLD), ("z", HOLD))
     session.tool_fn = fake_tools
     session.ask("Where is the key?")
     assert "no_call" in err.getvalue()

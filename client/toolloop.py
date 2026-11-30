@@ -21,6 +21,7 @@ RESERVED_TOOLS = ("SUB", "DIV")
 NUMERIC_TOOLS = ("MUL", "ADD")
 DEP = "<DEP>"
 MAX_REQUESTS = 6
+MAX_CORRECTIONS = 2  # Korrekturhinweise je Nutzerfrage
 PREFIX_START = "<|im_start|>"
 
 # Erkennungsmuster aus Abschnitt 2, unverändert.
@@ -73,7 +74,15 @@ class QuestionResult:
     answer: str
     requests: int
     entries: list[str] = field(default_factory=list)
-    corrected: bool = False  # True: Lauf mit Korrekturhinweis ("lenient"), sonst "strict"
+    corrections: int = 0  # gesendete Korrekturhinweise; 0 = "strict", sonst "lenient"
+
+    @property
+    def corrected(self) -> bool:
+        return self.corrections > 0
+
+    @property
+    def mode(self) -> str:
+        return "lenient" if self.corrections else "strict"
 
 
 def parse_attrs(text: str) -> list[tuple[str, str]]:
@@ -278,6 +287,7 @@ def run_question(
     tool_fn: ToolFn,
     emit: EmitFn = lambda kind, text: None,
     max_requests: int = MAX_REQUESTS,
+    max_corrections: int = MAX_CORRECTIONS,
 ) -> QuestionResult:
     """Führt eine Nutzerfrage im Modus „tools“ aus (Abschnitt 1, Schritte 1–5).
 
@@ -285,13 +295,14 @@ def run_question(
     "tool", "warning", "channel", "correction", "info".
 
     Korrekturhinweis (lenient, wie in der Vorstudie): Endet eine Runde ohne Aufruf mit dem
-    Wartesatz, folgt einmal pro Frage eine Anfrage mit CORRECTION_HINT als User-Nachricht und
-    ohne Präfix. Kommt erneut nur der Wartesatz, endet die Frage mit Status "no_call".
+    Wartesatz, folgt eine Anfrage mit CORRECTION_HINT als User-Nachricht und ohne Präfix,
+    höchstens max_corrections-mal pro Frage. Kommt danach erneut nur der Wartesatz, endet die
+    Frage mit Status "no_call".
     """
     question = Question(tool_fn)
     prefix: str | None = None
-    correct_now = False  # nächste Anfrage ist die Korrekturanfrage
-    corrected = False  # Korrekturhinweis in dieser Frage schon gesendet (höchstens einmal)
+    correct_now = False  # nächste Anfrage ist eine Korrekturanfrage
+    corrections = 0  # in dieser Frage gesendete Korrekturhinweise
     for request_no in range(1, max_requests + 1):
         messages = list(base_messages)
         if question.entries:
@@ -311,18 +322,19 @@ def run_question(
         if result.call is None:
             answer = result.content.strip()
             if is_hold_message(answer):
-                if corrected or request_no == max_requests:
+                if corrections >= max_corrections or request_no == max_requests:
                     emit("warning", "no_call: Wartesatz ohne Tool-Aufruf")
-                    return QuestionResult("no_call", "", request_no, question.entries, corrected)
-                corrected = correct_now = True
-                emit("correction", "→ Korrekturhinweis gesendet")
+                    return QuestionResult("no_call", "", request_no, question.entries, corrections)
+                corrections += 1
+                correct_now = True
+                emit("correction", f"→ Korrekturhinweis gesendet ({corrections}/{max_corrections})")
                 continue
             status = "answer" if answer else "empty"
-            return QuestionResult(status, answer, request_no, question.entries, corrected)
+            return QuestionResult(status, answer, request_no, question.entries, corrections)
 
         if request_no == max_requests:
             emit("warning", f"round_limit: {max_requests} Anfragen erreicht, {result.call.raw} nicht ausgeführt")
-            return QuestionResult("round_limit", "", request_no, question.entries, corrected)
+            return QuestionResult("round_limit", "", request_no, question.entries, corrections)
 
         resolution = question.resolve(result.call)
         note = f" (wiederverwendet, nicht erneut ausgeführt)" if resolution.reused else ""

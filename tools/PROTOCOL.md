@@ -32,8 +32,8 @@ Abweichungen von der Vorstudie sind gekennzeichnet.
 
 Wie in der Vorstudie (Variante „lenient“): Endet ein Stream ohne Aufruf und ist die Antwort der
 Wartesatz des Prompts (`One moment, please. Retrieving the required information.`; Vergleich ohne
-Rücksicht auf Groß-/Kleinschreibung, Satzzeichen und Leerraum), schickt der Client einmal pro
-Nutzerfrage eine Folgeanfrage:
+Rücksicht auf Groß-/Kleinschreibung, Satzzeichen und Leerraum), schickt der Client eine
+Folgeanfrage, höchstens zweimal pro Nutzerfrage:
 
 - System-Prompt, Verlauf und Frage wie in Schritt 1,
 - die User-Nachricht mit `<RESULTS>`, falls es schon Ergebnisse gibt,
@@ -42,9 +42,9 @@ Nutzerfrage eine Folgeanfrage:
 
 Diese Anfrage hat keine partielle Assistant-Nachricht (frischer Turn) und zählt zum Limit
 (Abschnitt 6). Der Hinweis gilt nur für diese eine Anfrage; danach geht es wie in Schritt 4
-weiter. Kommt erneut nur der Wartesatz, bricht der Client mit `no_call` ab; der Wartesatz geht
-nicht als Endantwort in den Verlauf. Läufe mit Hinweis werden in Anzeige und Mitschnitt
-gekennzeichnet („lenient“), Läufe ohne gelten als „strict“.
+weiter. Kommt nach dem zweiten Hinweis erneut nur der Wartesatz, bricht der Client mit `no_call`
+ab; der Wartesatz geht nicht als Endantwort in den Verlauf. Die Anzahl der Hinweise steht im
+Ergebnis der Frage und in Anzeige und Mitschnitt: 0 gilt als „strict“, ab 1 als „lenient“.
 
 ## 2. Aufruf und Verweis
 

@@ -347,8 +347,8 @@ def test_hold_then_tag_after_correction():
         ("", "12"),
     )
     result, events = run(stream)
-    assert (result.status, result.answer, result.requests, result.corrected) == ("answer", "12", 3, True)
-    assert ("correction", "→ Korrekturhinweis gesendet") in events
+    assert (result.status, result.answer, result.requests, result.corrections) == ("answer", "12", 3, 1)
+    assert ("correction", "→ Korrekturhinweis gesendet (1/2)") in events
     # Korrekturanfrage: frischer Turn ohne RESULTS (noch keine) und ohne Präfix
     assert stream.requests[1] == [SYSTEM, QUESTION, HINT]
     # danach normal weiter: RESULTS und Präfix, der Hinweis entfällt
@@ -377,35 +377,72 @@ def test_correction_keeps_existing_results():
     assert (result.status, result.answer, result.corrected) == ("answer", "20", True)
 
 
-def test_hold_twice_is_no_call():
-    stream = FakeStream(("search", HOLD), ("still searching", HOLD), ("", "never requested"))
+def test_hold_three_times_is_no_call_after_two_corrections():
+    stream = FakeStream(("search", HOLD), ("still searching", HOLD), ("again", HOLD), ("", "never requested"))
     result, events = run(stream)
-    assert (result.status, result.answer, result.requests, result.corrected) == ("no_call", "", 2, True)
-    assert len(stream.requests) == 2
-    assert sum(1 for kind, _ in events if kind == "correction") == 1
+    assert (result.status, result.answer, result.requests, result.corrections) == ("no_call", "", 3, 2)
+    assert len(stream.requests) == 3
+    assert stream.requests[1][-1] == HINT and stream.requests[2][-1] == HINT
+    assert [text for kind, text in events if kind == "correction"] == [
+        "→ Korrekturhinweis gesendet (1/2)",
+        "→ Korrekturhinweis gesendet (2/2)",
+    ]
 
 
-def test_correction_only_once_per_question():
+def test_second_correction_after_rag_like_follow_up_step():
+    # Muster aus dem Lauf 16:51: Korrektur löst den ersten Tag aus, der Folgeschritt kommt nur in Prosa.
+    stream = FakeStream(
+        ("I need to search.", HOLD),
+        ('I must obtain <ADD x1="2" x2="3"/>', ""),
+        ("I will use the MUL tool with x1 and x2.", HOLD),
+        ('I must obtain <MUL x1="<DEP>" x2="4"/>', ""),
+        ("", "20"),
+    )
+    result, _ = run(stream)
+    assert (result.status, result.answer, result.requests, result.corrections, result.mode) == (
+        "answer",
+        "20",
+        5,
+        2,
+        "lenient",
+    )
+    assert stream.requests[3] == [
+        SYSTEM,
+        QUESTION,
+        {"role": "user", "content": '<RESULTS><ADD id="add-1">5</ADD></RESULTS>'},
+        HINT,
+    ]
+
+
+def test_third_hold_after_two_corrections_is_no_call():
     stream = FakeStream(
         ("a", HOLD),
         ('I must obtain <MUL x1="3" x2="4"/>', ""),
         ("b", HOLD),
+        ('I must obtain <ADD x1="<DEP>" x2="1"/>', ""),
+        ("c", HOLD),
     )
     result, _ = run(stream)
-    assert (result.status, result.requests) == ("no_call", 3)
+    assert (result.status, result.requests, result.corrections) == ("no_call", 5, 2)
+
+
+def test_max_corrections_parameter():
+    stream = FakeStream(("a", HOLD), ("b", HOLD))
+    result, _ = run(stream, max_corrections=1)
+    assert (result.status, result.requests, result.corrections) == ("no_call", 2, 1)
 
 
 def test_hold_at_request_limit_is_no_call_without_correction():
     scripts = [(f'<ADD x1="{i}" x2="1"/>', "") for i in range(5)] + [("x", HOLD)]
     stream = FakeStream(*scripts)
     result, events = run(stream)
-    assert (result.status, result.requests, result.corrected) == ("no_call", 6, False)
+    assert (result.status, result.requests, result.corrections) == ("no_call", 6, 0)
     assert not any(kind == "correction" for kind, _ in events)
 
 
 def test_strict_run_is_not_marked():
     result, _ = run(FakeStream(('<MUL x1="3" x2="4"/>', ""), ("", "12")))
-    assert result.corrected is False
+    assert (result.corrections, result.corrected, result.mode) == (0, False, "strict")
 
 
 # --- SSE --------------------------------------------------------------------------------
