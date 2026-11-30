@@ -5,7 +5,8 @@ kein XML; das Element für <RESULTS> baut der Client.
 
     POST /mul   {"x1": "3", "x2": "4"}   -> {"value": "12"}
     POST /add   {"x1": "2", "x2": "3"}   -> {"value": "5"}
-    POST /rag   Platzhalter, bis die Mini-RAG eingehängt ist -> error "tool_unavailable"
+    POST /rag   {"domain": "fiction", "query": "...", "book_series_id": "...", "book_id": "..."}
+                -> {"sections": [{"source": "fiction/S-.../B-...", "text": "..."}]}
     GET  /health                         -> {"status": "ok"}
 
 Fachliche Fehler kommen mit HTTP 200 als {"error": "<code>", "message": "..."}.
@@ -17,10 +18,13 @@ Start (im Repo-Root, nur an 127.0.0.1:8357):
 Einhängen der RAG-Funktion: set_rag_handler(funktion). Die Funktion bekommt die Attribute
 des Aufrufs als dict und gibt das Antwort-dict zurück, also {"sections": [...]} oder
 {"error": ..., "message": ...}. Ausnahmen bildet der Dienst auf "tool_unavailable" ab.
+Beim Start hängt der Dienst die Mini-RAG aus tools/rag ein (Index vorher bauen:
+python -m tools.rag.build_index); ohne Start, etwa im TestClient, bleibt der Platzhalter.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation, localcontext
 
 from fastapi import FastAPI, Request
@@ -36,17 +40,34 @@ ARITHMETIC_ARGS = ("x1", "x2")
 RagHandler = Callable[[dict], dict]
 _rag_handler: RagHandler | None = None
 
-app = FastAPI(title="de2generator Tool-Dienst", docs_url=None, redoc_url=None, openapi_url=None)
-
-
-def error(code: str, message: str) -> dict:
-    return {"error": code, "message": message}
-
 
 def set_rag_handler(handler: RagHandler | None) -> None:
     """Hängt die RAG-Funktion ein (None entfernt sie wieder)."""
     global _rag_handler
     _rag_handler = handler
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Beim Start die Mini-RAG einhängen und Index samt Embedding-Modell vorladen."""
+    from tools.rag import handle_request, warm_up
+
+    set_rag_handler(handle_request)
+    warm_up()
+    yield
+
+
+app = FastAPI(
+    title="de2generator Tool-Dienst",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+
+
+def error(code: str, message: str) -> dict:
+    return {"error": code, "message": message}
 
 
 def parse_number(name: str, value: object) -> Decimal | dict:

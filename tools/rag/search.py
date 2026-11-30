@@ -150,3 +150,34 @@ def search(
         }
         for doc, m in zip(docs, metas)
     ]
+
+
+RAG_ARGS = ("domain", "query", "book_series_id", "book_id")
+
+
+def handle_request(payload: dict) -> dict:
+    """Adapter für ``set_rag_handler`` im Tool-Dienst: Attribute des Aufrufs -> Antwort-dict.
+
+    Erfolg: ``{"sections": [...]}``; fachlicher Fehler: ``{"error": code, "message": ...}``.
+    """
+    extra = sorted(str(key) for key in payload if key not in RAG_ARGS)
+    if extra:
+        return {"error": "invalid_arguments", "message": f"unexpected argument {extra[0]}"}
+    for key, value in payload.items():
+        if not isinstance(value, str):
+            return {"error": "invalid_arguments", "message": f"{key} must be a string"}
+    try:
+        return {"sections": search(**payload)}
+    except TypeError:  # domain oder query fehlt
+        missing = next(name for name in ("domain", "query") if name not in payload)
+        return {"error": "invalid_arguments", "message": f"missing argument {missing}"}
+    except RagError as e:
+        return {"error": e.code, "message": e.message}
+
+
+def warm_up() -> None:
+    """Lädt Index und Embedding-Modell vorab, damit der erste Aufruf nicht wartet."""
+    try:
+        search("fiction", "warm up", k=1)
+    except RagError:
+        pass  # z. B. Index fehlt: der Aufruf meldet das später als tool_unavailable
