@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PROMPT = REPO_ROOT / "prompts" / "battista_v1.xml"
+DEFAULT_PROMPT = REPO_ROOT / "prompts" / "system_v1.xml"
 DEFAULT_PROTOCOL = REPO_ROOT / "tools" / "PROTOCOL.md"
 DEFAULT_CATALOG = REPO_ROOT / "data" / "catalog.json"
 
