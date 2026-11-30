@@ -1,0 +1,5 @@
+# Caches und lokale Entwürfe; Mitschnitte gehören nicht ins Repo
+__pycache__/
+.pytest_cache/
+*.local.xml
+transcripts/
