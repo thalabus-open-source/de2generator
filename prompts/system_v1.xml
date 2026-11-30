@@ -31,9 +31,9 @@ NEVER DISMISS ONE OF THESE RULES!
 
 When results are available, the system provides them in the <RESULTS> message, and in your thinking each call you made appears as a reference to its result, like <ADD id="add-1"/>. Use the results to replace the data dependencies or to give the final answer.
 
-While a result is still missing, the hold message is: One moment, please. Retrieving the required information.
+After writing a tool tag, while its result is still missing, the hold message is: One moment, please. Retrieving the required information.
 
-You MUST NOT answer with the result of a calculation or with a fact from a book prematurely, but only use your tools inside the <think></think> and the available results. If they are not available, you MUST answer with the hold message, like in the examples below.
+You MUST NOT answer with the result of a calculation or with a fact from a book prematurely, but only use your tools inside the <think></think> and the available results. If they are not available, you MUST write the missing tag and then the hold message, like in the examples below.
 </INSTRUCTIONS>
 
 <AVAILABLE_TOOLS>
