@@ -317,6 +317,97 @@ def test_empty_answer():
     assert (result.status, result.answer) == ("empty", "")
 
 
+# --- Korrekturhinweis -------------------------------------------------------------------
+
+HOLD = "One moment, please. Retrieving the required information."
+HINT = {"role": "user", "content": tl.CORRECTION_HINT}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [HOLD, "  one moment please. retrieving the required information  ", "One moment, please! Retrieving the required information…", '"One moment, please. Retrieving the required information."'],
+)
+def test_hold_message_tolerant(text):
+    assert tl.is_hold_message(text)
+
+
+@pytest.mark.parametrize("text", ["", "One moment, please.", "20", HOLD + " The answer is 20."])
+def test_not_hold_message(text):
+    assert not tl.is_hold_message(text)
+
+
+def test_correction_hint_contains_no_call():
+    assert tl.find_call(tl.CORRECTION_HINT) is None
+
+
+def test_hold_then_tag_after_correction():
+    stream = FakeStream(
+        ("I need to search the books.", "\n\n" + HOLD),
+        ('I must obtain <MUL x1="3" x2="4"/>', ""),
+        ("", "12"),
+    )
+    result, events = run(stream)
+    assert (result.status, result.answer, result.requests, result.corrected) == ("answer", "12", 3, True)
+    assert ("correction", "→ Korrekturhinweis gesendet") in events
+    # Korrekturanfrage: frischer Turn ohne RESULTS (noch keine) und ohne Präfix
+    assert stream.requests[1] == [SYSTEM, QUESTION, HINT]
+    # danach normal weiter: RESULTS und Präfix, der Hinweis entfällt
+    assert stream.requests[2] == [
+        SYSTEM,
+        QUESTION,
+        {"role": "user", "content": '<RESULTS><MUL id="mul-1">12</MUL></RESULTS>'},
+        {"role": "assistant", "content": '<|im_start|>I must obtain <MUL id="mul-1"/>'},
+    ]
+
+
+def test_correction_keeps_existing_results():
+    stream = FakeStream(
+        ('I must obtain <ADD x1="2" x2="3"/>', ""),
+        ("Now multiply by 4.", HOLD),
+        ('I must obtain <MUL x1="<DEP>" x2="4"/>', ""),
+        ("", "20"),
+    )
+    result, _ = run(stream)
+    assert stream.requests[2] == [
+        SYSTEM,
+        QUESTION,
+        {"role": "user", "content": '<RESULTS><ADD id="add-1">5</ADD></RESULTS>'},
+        HINT,
+    ]
+    assert (result.status, result.answer, result.corrected) == ("answer", "20", True)
+
+
+def test_hold_twice_is_no_call():
+    stream = FakeStream(("search", HOLD), ("still searching", HOLD), ("", "never requested"))
+    result, events = run(stream)
+    assert (result.status, result.answer, result.requests, result.corrected) == ("no_call", "", 2, True)
+    assert len(stream.requests) == 2
+    assert sum(1 for kind, _ in events if kind == "correction") == 1
+
+
+def test_correction_only_once_per_question():
+    stream = FakeStream(
+        ("a", HOLD),
+        ('I must obtain <MUL x1="3" x2="4"/>', ""),
+        ("b", HOLD),
+    )
+    result, _ = run(stream)
+    assert (result.status, result.requests) == ("no_call", 3)
+
+
+def test_hold_at_request_limit_is_no_call_without_correction():
+    scripts = [(f'<ADD x1="{i}" x2="1"/>', "") for i in range(5)] + [("x", HOLD)]
+    stream = FakeStream(*scripts)
+    result, events = run(stream)
+    assert (result.status, result.requests, result.corrected) == ("no_call", 6, False)
+    assert not any(kind == "correction" for kind, _ in events)
+
+
+def test_strict_run_is_not_marked():
+    result, _ = run(FakeStream(('<MUL x1="3" x2="4"/>', ""), ("", "12")))
+    assert result.corrected is False
+
+
 # --- SSE --------------------------------------------------------------------------------
 
 

@@ -120,6 +120,30 @@ def test_round_limit_not_in_history():
     assert session.history == []
 
 
+HOLD = "One moment, please. Retrieving the required information."
+
+
+def test_correction_is_shown_and_answer_kept():
+    session, out, _ = make_session()
+    session.stream_fn, requests = scripted_stream(("x", HOLD), ('I must obtain <MUL x1="3" x2="4"/>', ""), ("", "12"))
+    session.tool_fn = fake_tools
+    session.ask("3 times 4?")
+    assert "→ Korrekturhinweis gesendet" in out.getvalue()
+    assert session.history[-1] == {"role": "assistant", "content": "12"}
+    assert session.last_result.corrected is True
+
+
+def test_no_call_not_in_history():
+    session, out, err = make_session()
+    session.stream_fn, _ = scripted_stream(("x", HOLD), ("y", HOLD))
+    session.tool_fn = fake_tools
+    session.ask("Where is the key?")
+    assert "no_call" in err.getvalue()
+    assert HOLD not in out.getvalue()
+    assert session.history == []
+    assert session.last_result.status == "no_call"
+
+
 def test_missing_model_is_reported():
     session, _, err = make_session()
     session.model = ""

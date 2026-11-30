@@ -133,6 +133,7 @@ class ChatSession:
         # Austauschbar für Tests: (messages) -> Iterator[(reasoning, content)] bzw. (tool, payload) -> dict
         self.stream_fn = None
         self.tool_fn = None
+        self.last_result = None  # QuestionResult der letzten Frage im Modus „tools“
 
     # --- Ausgabe ---------------------------------------------------------------------
 
@@ -290,7 +291,7 @@ class ChatSession:
 
     def run_loop(self, question: str, stream_fn, tool_fn) -> str:
         def emit(kind: str, text: str) -> None:
-            if kind == "tool":
+            if kind in ("tool", "correction"):
                 self.say(text)
             elif kind == "info":
                 self.note(f"[tools] {text}")
@@ -298,8 +299,11 @@ class ChatSession:
                 self.note(f"[Warnung] {text}")
 
         result = run_question(self.base_messages(question), stream_fn, tool_fn, emit, MAX_REQUESTS)
+        self.last_result = result  # für Mitschnitte: Status, Anfragen, mit/ohne Korrektur
         if result.status == "round_limit":
             raise ChatError(f"round_limit: keine Antwort nach {result.requests} Anfragen")
+        if result.status == "no_call":
+            raise ChatError(f"no_call: nur Wartesatz, kein Tool-Aufruf ({result.requests} Anfragen)")
         if result.status == "empty":
             raise ChatError("leere Antwort")
         return result.answer

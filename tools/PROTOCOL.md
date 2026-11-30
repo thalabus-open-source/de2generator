@@ -28,6 +28,24 @@ Abweichungen von der Vorstudie sind gekennzeichnet.
 6. In den Verlauf gehen nur die Frage und die Endantwort, nicht Reasoning, Ergebnisse oder
    Präfixe.
 
+### Korrekturhinweis
+
+Wie in der Vorstudie (Variante „lenient“): Endet ein Stream ohne Aufruf und ist die Antwort der
+Wartesatz des Prompts (`One moment, please. Retrieving the required information.`; Vergleich ohne
+Rücksicht auf Groß-/Kleinschreibung, Satzzeichen und Leerraum), schickt der Client einmal pro
+Nutzerfrage eine Folgeanfrage:
+
+- System-Prompt, Verlauf und Frage wie in Schritt 1,
+- die User-Nachricht mit `<RESULTS>`, falls es schon Ergebnisse gibt,
+- eine User-Nachricht mit dem Hinweis:
+  `Continue: write the tool-call tag you need now, in the form I must obtain <TOOL …/>, or give the final answer using only results inside <RESULTS>.`
+
+Diese Anfrage hat keine partielle Assistant-Nachricht (frischer Turn) und zählt zum Limit
+(Abschnitt 6). Der Hinweis gilt nur für diese eine Anfrage; danach geht es wie in Schritt 4
+weiter. Kommt erneut nur der Wartesatz, bricht der Client mit `no_call` ab; der Wartesatz geht
+nicht als Endantwort in den Verlauf. Läufe mit Hinweis werden in Anzeige und Mitschnitt
+gekennzeichnet („lenient“), Läufe ohne gelten als „strict“.
+
 ## 2. Aufruf und Verweis
 
 Beide sind leere, selbstschließende Tags. Sie unterscheiden sich nur in den Attributen:
@@ -155,6 +173,7 @@ Nach einem Fehler läuft die Schleife weiter; das Modell kann den Aufruf korrigi
 | Argumente je `MUL` oder `ADD` | genau 2: `x1` und `x2` |
 | Anfragen ans Gateway je Nutzerfrage | höchstens 6, wie in der Vorstudie |
 
+Die Anfrage mit Korrekturhinweis (Abschnitt 1) zählt mit.
 Beim Rundenlimit bricht der Client ab und zeigt `round_limit` an; eine weitere Anfrage folgt
 nicht.
 

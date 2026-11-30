@@ -30,6 +30,13 @@ ATTR_RE = re.compile(r'\s+([a-z][a-z0-9_]*)="([^"<>]*|<DEP>)"')
 ELEMENT_RE = re.compile(r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="[^"<>]*")*)\s*>([^<]*)</\1>')
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
+# Wartesatz aus prompts/system_v1.xml und Korrekturhinweis (PROTOCOL.md, „Korrekturhinweis“).
+HOLD_MESSAGE = "One moment, please. Retrieving the required information."
+CORRECTION_HINT = (
+    "Continue: write the tool-call tag you need now, in the form I must obtain <TOOL …/>, "
+    "or give the final answer using only results inside <RESULTS>."
+)
+
 StreamFn = Callable[[list[dict]], Iterator[tuple[str, str]]]
 ToolFn = Callable[[str, dict], dict]
 EmitFn = Callable[[str, str], None]
@@ -62,10 +69,11 @@ class Resolution:
 
 @dataclass
 class QuestionResult:
-    status: str  # "answer", "empty" oder "round_limit"
+    status: str  # "answer", "empty", "round_limit" oder "no_call"
     answer: str
     requests: int
     entries: list[str] = field(default_factory=list)
+    corrected: bool = False  # True: Lauf mit Korrekturhinweis ("lenient"), sonst "strict"
 
 
 def parse_attrs(text: str) -> list[tuple[str, str]]:
@@ -119,6 +127,15 @@ def results_message(entries: list[str]) -> dict:
 
 def partial_assistant(prefix: str) -> dict:
     return {"role": "assistant", "content": PREFIX_START + prefix}
+
+
+def _letters(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+
+
+def is_hold_message(text: str) -> bool:
+    """Toleranter Vergleich mit dem Wartesatz: Groß-/Kleinschreibung, Satzzeichen, Leerraum egal."""
+    return bool(text.strip()) and _letters(text) == _letters(HOLD_MESSAGE)
 
 
 def forged_elements(text: str, published: set[str]) -> list[str]:
@@ -265,15 +282,25 @@ def run_question(
     """Führt eine Nutzerfrage im Modus „tools“ aus (Abschnitt 1, Schritte 1–5).
 
     base_messages: System-Prompt, Verlauf und Frage. emit(kind, text) meldet Ereignisse:
-    "tool", "warning", "channel", "info".
+    "tool", "warning", "channel", "correction", "info".
+
+    Korrekturhinweis (lenient, wie in der Vorstudie): Endet eine Runde ohne Aufruf mit dem
+    Wartesatz, folgt einmal pro Frage eine Anfrage mit CORRECTION_HINT als User-Nachricht und
+    ohne Präfix. Kommt erneut nur der Wartesatz, endet die Frage mit Status "no_call".
     """
     question = Question(tool_fn)
     prefix: str | None = None
+    correct_now = False  # nächste Anfrage ist die Korrekturanfrage
+    corrected = False  # Korrekturhinweis in dieser Frage schon gesendet (höchstens einmal)
     for request_no in range(1, max_requests + 1):
         messages = list(base_messages)
         if question.entries:
             messages.append(results_message(question.entries))
-        if prefix is not None:
+        if correct_now:
+            # Frischer Turn wie in der Vorstudie: Hinweis als User-Nachricht, kein Präfix.
+            messages.append({"role": "user", "content": CORRECTION_HINT})
+            correct_now = False
+        elif prefix is not None:
             messages.append(partial_assistant(prefix))
         emit("info", f"Anfrage {request_no}/{max_requests}")
         result = watch_stream(stream_fn(messages))
@@ -283,11 +310,19 @@ def run_question(
 
         if result.call is None:
             answer = result.content.strip()
-            return QuestionResult("answer" if answer else "empty", answer, request_no, question.entries)
+            if is_hold_message(answer):
+                if corrected or request_no == max_requests:
+                    emit("warning", "no_call: Wartesatz ohne Tool-Aufruf")
+                    return QuestionResult("no_call", "", request_no, question.entries, corrected)
+                corrected = correct_now = True
+                emit("correction", "→ Korrekturhinweis gesendet")
+                continue
+            status = "answer" if answer else "empty"
+            return QuestionResult(status, answer, request_no, question.entries, corrected)
 
         if request_no == max_requests:
             emit("warning", f"round_limit: {max_requests} Anfragen erreicht, {result.call.raw} nicht ausgeführt")
-            return QuestionResult("round_limit", "", request_no, question.entries)
+            return QuestionResult("round_limit", "", request_no, question.entries, corrected)
 
         resolution = question.resolve(result.call)
         note = f" (wiederverwendet, nicht erneut ausgeführt)" if resolution.reused else ""
