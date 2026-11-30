@@ -1,0 +1,3 @@
+# Abhängigkeiten der Mini-RAG (zusätzlich zu requirements.txt im Repo-Root)
+chromadb>=1.5,<2   # bringt onnxruntime und tokenizers für das lokale Embedding mit
+pytest>=8

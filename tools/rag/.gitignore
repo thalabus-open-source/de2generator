@@ -1,0 +1,5 @@
+# Chroma-Index und Embedding-Modell werden lokal erzeugt bzw. geladen
+index/
+models/
+__pycache__/
+.pytest_cache/

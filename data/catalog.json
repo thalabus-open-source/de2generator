@@ -1,0 +1,58 @@
+{
+  "domains": [
+    {
+      "domain": "fiction",
+      "description": "Children's books: fictional stories of pets and their masters",
+      "book_series": [
+        {
+          "book_series_id": "S-bob_the_cat",
+          "title": "The Adventures of Bob the Cat",
+          "books": [
+            {
+              "book_id": "B-1",
+              "title": "The Garden at Willow Lane",
+              "file": "stories/S-bob_the_cat/B-1.md",
+              "summary": "Bob the cat and his master Jane, a 12-year-old girl, live at 14 Willow Lane."
+            },
+            {
+              "book_id": "B-2",
+              "title": "Bob Meets Joy",
+              "file": "stories/S-bob_the_cat/B-2.md",
+              "summary": "Bob meets Joy the Squirrel; they fight over the bird feeder, then become friends."
+            },
+            {
+              "book_id": "B-3",
+              "title": "The Winter Lantern",
+              "file": "stories/S-bob_the_cat/B-3.md",
+              "summary": "Bob and Joy find a lost lantern in the snow."
+            }
+          ]
+        },
+        {
+          "book_series_id": "S-charly_the_dog",
+          "title": "The Adventures of Charly the Dog",
+          "books": [
+            {
+              "book_id": "B-1",
+              "title": "Charly at the Harbour",
+              "file": "stories/S-charly_the_dog/B-1.md",
+              "summary": "Charly, a terrier, lives with the fisherman Tom Bramble in the village of Saltmere."
+            },
+            {
+              "book_id": "B-2",
+              "title": "The Lighthouse Storm",
+              "file": "stories/S-charly_the_dog/B-2.md",
+              "summary": "Charly barks to warn a ship in a storm."
+            },
+            {
+              "book_id": "B-3",
+              "title": "Charly and the Missing Medal",
+              "file": "stories/S-charly_the_dog/B-3.md",
+              "summary": "Tom loses his medal, and Charly helps to find it."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
