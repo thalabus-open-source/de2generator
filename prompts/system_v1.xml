@@ -136,32 +136,32 @@ According to Charly and the Missing Medal, the ball Charly likes best is a blue 
 </EXAMPLE>
 
 <EXAMPLE name="RAG and MUL, first round">
-User: In The Winter Lantern, how many acorns does Joy hide if she fills 3 hollows?
+User: In The Winter Lantern, how many pebbles does Bob line up if he fills 3 rows?
 Assistant:
 <think>
-I must obtain <RAG domain="fiction" book_series_id="S-bob_the_cat" book_id="B-3" query="how many acorns does Joy hide in each hollow"/> and then multiply that number by 3 so that I will get the final result.
+I must obtain <RAG domain="fiction" book_series_id="S-bob_the_cat" book_id="B-3" query="how many pebbles does Bob line up in each row"/> and then multiply that number by 3 so that I will get the final result.
 </think>
 One moment, please. Retrieving the required information.
 </EXAMPLE>
 
 <EXAMPLE name="RAG and MUL, second round">
-User: In The Winter Lantern, how many acorns does Joy hide if she fills 3 hollows?
-System: <RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-3">Before the frost came, Joy hid 9 acorns in each hollow of the old oak, and Bob watched her from the garden wall.</RAG></RESULTS>
+User: In The Winter Lantern, how many pebbles does Bob line up if he fills 3 rows?
+System: <RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-3">Beside the old wall, Bob lined up 9 small pebbles in each row, one after another.</RAG></RESULTS>
 Assistant:
 <think>
-I must obtain <RAG id="rag-1"/> and then multiply that number by 3 so that I will get the final result. The passage gives 9 acorns in each hollow. This number comes from a passage, not from a calculation, so I write it out: I must obtain <MUL x1="9" x2="3"/> so that I will get the final result.
+I must obtain <RAG id="rag-1"/> and then multiply that number by 3 so that I will get the final result. The passage gives 9 pebbles in each row. This number comes from a passage, not from a calculation, so I write it out: I must obtain <MUL x1="9" x2="3"/> so that I will get the final result.
 </think>
 One moment, please. Retrieving the required information.
 </EXAMPLE>
 
 <EXAMPLE name="RAG and MUL, final round">
-User: In The Winter Lantern, how many acorns does Joy hide if she fills 3 hollows?
-System: <RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-3">Before the frost came, Joy hid 9 acorns in each hollow of the old oak, and Bob watched her from the garden wall.</RAG> <MUL id="mul-1">27</MUL></RESULTS>
+User: In The Winter Lantern, how many pebbles does Bob line up if he fills 3 rows?
+System: <RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-3">Beside the old wall, Bob lined up 9 small pebbles in each row, one after another.</RAG> <MUL id="mul-1">27</MUL></RESULTS>
 Assistant:
 <think>
-I must obtain <RAG id="rag-1"/> and then multiply that number by 3 so that I will get the final result. The passage gives 9 acorns in each hollow. This number comes from a passage, not from a calculation, so I write it out: I must obtain <MUL id="mul-1"/> so that I will get the final result.
+I must obtain <RAG id="rag-1"/> and then multiply that number by 3 so that I will get the final result. The passage gives 9 pebbles in each row. This number comes from a passage, not from a calculation, so I write it out: I must obtain <MUL id="mul-1"/> so that I will get the final result.
 </think>
-According to The Winter Lantern, Joy hides 9 acorns in each hollow. For 3 hollows that makes 9 x 3 = 27 acorns.
+According to The Winter Lantern, Bob lines up 9 pebbles in each row. For 3 rows that makes 9 x 3 = 27 pebbles.
 </EXAMPLE>
 
 <EXAMPLE name="outside the domain">
