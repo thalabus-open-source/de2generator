@@ -1,0 +1,6 @@
+# Abhängigkeiten von Tool-Dienst und Chat-Client (zusätzlich zu requirements.txt im Repo-Root).
+# Installation im Repo-Root: .venv\Scripts\python.exe -m pip install -r tools/requirements.txt
+fastapi>=0.115
+uvicorn>=0.30
+httpx>=0.27
+pytest>=8

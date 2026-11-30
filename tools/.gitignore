@@ -1,0 +1,7 @@
+# Lokale Artefakte des Tool-Dienstes: Index, Modelle, Mitschnitte
+index/
+models/
+recordings/
+*.log
+.pytest_cache/
+__pycache__/
