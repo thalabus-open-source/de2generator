@@ -76,6 +76,55 @@ im Docstring des Mocks. `LLM_API_KEY` dabei mit einem Platzhalter belegen.
 - In den Verlauf gehen nur Frage und Endantwort.
 - Tests ohne echte Anfragen: `.venv\Scripts\python.exe -m pytest client/tests tools/tests`
 
+## Demo
+
+Ablauf im Modus `tools`, alle Befehle im Repo-Root. Voraussetzungen: `.venv` mit
+`tools/requirements.txt`, lokale `config/llm_config.json`, `LLM_API_KEY` in der Umgebung oder in
+`.env`. Platzhalter in spitzen Klammern nur in der Shell ersetzen.
+
+1. Tool-Dienst starten (Terminal 1, beenden mit Strg+C). Er hängt die Mini-RAG beim Start ein
+   und lauscht nur auf `127.0.0.1:8357`:
+
+   ```powershell
+   $env:PYTHONUTF8 = "1"
+   .venv\Scripts\python.exe -m tools.service
+   ```
+
+2. Index prüfen (Terminal 2). Der Befehl baut nur neu, wenn sich die Daten geändert haben,
+   sonst meldet er „Index aktuell“. Danach den Dienst prüfen:
+
+   ```powershell
+   $env:PYTHONUTF8 = "1"
+   .venv\Scripts\python.exe -m tools.rag.build_index
+   Invoke-RestMethod http://127.0.0.1:8357/health
+   ```
+
+3. Chat-Client im Modus `tools` mit Prompt starten (Terminal 2). `SSL_CERT_FILE` nur setzen,
+   wenn ein eigenes CA-Bundle nötig ist:
+
+   ```powershell
+   $env:SSL_CERT_FILE = "<CA-Bundle>"
+   .venv\Scripts\python.exe client\chat.py --mode tools --model "<Modellname>" --system prompts\system_v1.xml
+   ```
+
+   Alternativ den Prompt im laufenden Chat laden: `/system load prompts/system_v1.xml`.
+
+4. Beispielfragen, vor jeder Frage `/reset`:
+
+   ```text
+   /reset
+   What is 5 + (3 x 6)?
+   /reset
+   Where did Joy the Squirrel hide her hazelnuts?
+   /reset
+   How many sailors did Charly help rescue, and if each sailor gave him 4 biscuits, how many biscuits did he get?
+   ```
+
+   Erwartet: 23 (`MUL`, dann `ADD`); Jane's red rain boot (`RAG` auf `S-bob_the_cat/B-2`);
+   3 Sailors und 12 Biscuits (`RAG` auf `S-charly_the_dog`, dann `MUL`). Tool-Aufrufe erscheinen
+   als Zeile mit `→`, ein Korrekturhinweis als `→ Korrekturhinweis gesendet (n/2)`.
+   `/quit` beendet den Chat.
+
 ## Ausgabe und Exit-Codes
 
 Die Antwort geht auf stdout. Eine Statistikzeile (Dauer, `recovery_attempts`, Tokens) und
