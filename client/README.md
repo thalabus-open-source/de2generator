@@ -56,6 +56,26 @@ Ohne echtes Modell: zuerst `src/test/mock_llm_backend.py` starten, `VLLM_BASE_UR
 dessen Adresse setzen und als Modell ein Mock-Szenario angeben. Adresse und Szenarien stehen
 im Docstring des Mocks. `LLM_API_KEY` dabei mit einem Platzhalter belegen.
 
+## Chat-Client mit Tool-Schleife
+
+`client/chat.py` ist ein interaktiver Chat mit Verlauf. Er nutzt die Funktionen aus
+`minimal_client.py`; die Tool-Schleife nach `tools/PROTOCOL.md` steht in `client/toolloop.py`.
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r tools/requirements.txt
+.venv\Scripts\python.exe -m tools.service                     # Tool-Dienst, eigenes Terminal
+.venv\Scripts\python.exe client\chat.py --mode tools --model "<Modellname>" --system "<Prompt-Datei>"
+```
+
+- Modus `chat`: über de²generator wie `minimal_client.py`.
+- Modus `tools`: Stream direkt zum Gateway, Adresse zur Laufzeit aus der lokalen
+  `config/llm_config.json`; eigenes CA-Bundle bei Bedarf über `SSL_CERT_FILE`. Tool-Aufrufe
+  gehen an den Tool-Dienst auf `127.0.0.1:8357` und erscheinen als Zeile, etwa
+  `→ [mul-1] MUL(3, 4) = 12`. Höchstens 6 Anfragen je Frage.
+- Befehle: `/mode chat|tools`, `/reset`, `/system load <datei>`, `/system show`, `/help`, `/quit`.
+- In den Verlauf gehen nur Frage und Endantwort.
+- Tests ohne echte Anfragen: `.venv\Scripts\python.exe -m pytest client/tests tools/tests`
+
 ## Ausgabe und Exit-Codes
 
 Die Antwort geht auf stdout. Eine Statistikzeile (Dauer, `recovery_attempts`, Tokens) und
