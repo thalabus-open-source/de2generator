@@ -139,6 +139,7 @@ header{position:sticky;top:0;z-index:100;background:var(--hdr-bg);border-bottom:
 .semantic-ok{background:#4ade80;color:#1f2937;opacity:.9}
 .semantic-no{background:#f87171;color:#1f2937;opacity:.9}.semantic-pending{background:#fbbf24;color:#1f2937;opacity:.9}.semantic-unclear{background:#94a3b8;color:#1f2937;opacity:.75}
 .semantic-off{background:#6b7280;color:#ffffff;opacity:.8}
+.instantrag-badge{font-size:.65rem;font-weight:700;padding:3px 7px;border-radius:4px;white-space:nowrap;flex-shrink:0;background:#fed7aa;color:#1f2937}
 .translation-badge{font-size:.65rem;font-weight:700;padding:3px 7px;border-radius:4px;white-space:nowrap;flex-shrink:0;cursor:help;background:#c4b5fd;color:#1f2937;opacity:.9}
 .translation-summary-badge{font-size:.65rem;font-weight:700;padding:3px 8px;border-radius:5px;white-space:nowrap;text-transform:uppercase;letter-spacing:.4px;background:#c4b5fd;color:#1f2937;opacity:.9;cursor:help}
 .cp.translated{background:rgba(196,181,253,.08);color:#a78bfa;border-color:#a78bfa}

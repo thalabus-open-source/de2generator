@@ -276,11 +276,11 @@ def ui_add_checkpoint(
     text: str,
     entropy: Optional[float] = None,
     token_lps: Optional[list] = None
-) -> None:
-    """Add a checkpoint to an interaction and broadcast to UI."""
+) -> Optional[int]:
+    """Add a checkpoint to an interaction and broadcast to UI; returns its UI index."""
     interaction = _ui_find(request_id)
     if interaction is None:
-        return
+        return None
     # Store original text internally, but send hidden text to UI if configured
     displayed_text = _hide_content_if_needed(text)
     cp = {"kind": kind, "label": label, "text": displayed_text, "time": time.time(), "entropy": entropy}
@@ -292,6 +292,16 @@ def ui_add_checkpoint(
     if kind == "reject":
         rejection_count = sum(1 for c in interaction["checkpoints"] if c["kind"] == "reject")
         ui_update_stats(request_id, {"rejected_checkpoints_count": rejection_count})
+    return len(interaction["checkpoints"]) - 1
+
+
+def ui_mark_checkpoint_instantrag(request_id: str, cp_idx: int) -> None:
+    """Flag a checkpoint as containing a <RAG> tag and broadcast to UI."""
+    interaction = _ui_find(request_id)
+    if interaction is None or not 0 <= cp_idx < len(interaction["checkpoints"]):
+        return
+    interaction["checkpoints"][cp_idx]["instantrag"] = True
+    _ui_broadcast({"type": "checkpoint_instantrag_update", "request_id": request_id, "cp_idx": cp_idx})
 
 
 def ui_update_checkpoint_semantic(

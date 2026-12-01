@@ -264,12 +264,17 @@ export function renderCard(d) {
         semanticBadge = `<span class="semantic-badge ${svClass}" ${tooltipText ? `title="${tooltipText}"` : ''} >${badgeText}</span>`;
       }
       
+      // InstantRAG pill (only present when the server runs with --instantrag)
+      const instantRagBadge = cp.instantrag
+        ? `<span class="instantrag-badge" title="This block contains a RAG tag">InstantRAG</span>`
+        : '';
+      
       // If translated, show both original (green) and translated (purple) blocks
       if (cp.original_text && cp.translation_language) {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp, cp.original_text)}</div>`
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp, cp.original_text)}</div>`
           + `<div class="cp translated"><div class="cp-hdr"><div class="cpl">Translated (${cp.translation_language})</div><div class="cp-badges">${translationBadge}</div></div>${esc(cp.text)}</div>`;
       } else {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp)}</div>`;
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp)}</div>`;
       }
     }).join('');
     

@@ -9,6 +9,14 @@ HTML_CHECKPOINT_TAGS = {"p", "li", "tr", "div"}
 # Regex for detecting closing tags
 RE_CLOSING_TAG = re.compile(r'</[a-zA-Z][^>]*>')
 
+# A tag that has started but not yet ended; the length cap keeps a stray "a<b" from blocking forever
+_RE_OPEN_TAG_AT_END = re.compile(r'<[A-Za-z/][^<>]{0,1000}\Z')
+
+
+def ends_inside_tag(text: str) -> bool:
+    """True when text stops in the middle of an XML/HTML tag (no closing '>' yet)."""
+    return _RE_OPEN_TAG_AT_END.search(text) is not None
+
 
 def detect_content_type(text: str) -> str:
     """Infer the output format from the first non-whitespace characters.

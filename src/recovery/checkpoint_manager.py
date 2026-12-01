@@ -4,7 +4,13 @@ from typing import Optional
 
 from core.models import DetectionResult
 from core.constants import PLAIN_TEXT_CHECKPOINT_INTERVAL
-from detection import EntropyDetector, RepetitionDetector, calculate_shannon_entropy, detect_content_type
+from detection import (
+    EntropyDetector,
+    RepetitionDetector,
+    calculate_shannon_entropy,
+    detect_content_type,
+    ends_inside_tag,
+)
 from utils import get_logger
 
 log = get_logger()
@@ -26,6 +32,7 @@ class CheckpointManager:
         self._entropy_detector = EntropyDetector()
         self._content_type: Optional[str] = None
         self._checkpoint_count = 0
+        self._deferred = False  # boundary reached inside a tag; take it once the tag closes
     
     def _ensure_content_type(self, text: str) -> None:
         """Detect content type on first non-empty text."""
@@ -59,6 +66,23 @@ class CheckpointManager:
         if not new_chunk:
             return False
 
+        wanted = self._boundary_reached(full_text, new_chunk, token_count,
+                                        last_checkpoint_token, last_checkpoint_char_len)
+        # Never cut between '<' and '>': hold the boundary until the tag is complete
+        if wanted or self._deferred:
+            self._deferred = ends_inside_tag(full_text)
+            return not self._deferred
+        return False
+
+    def _boundary_reached(
+        self,
+        full_text: str,
+        new_chunk: str,
+        token_count: int,
+        last_checkpoint_token: int,
+        last_checkpoint_char_len: int,
+    ) -> bool:
+        """Structural boundary test, ignoring whether a tag is still open."""
         self._ensure_content_type(full_text)
         ct = self._content_type
         

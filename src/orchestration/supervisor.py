@@ -44,7 +44,10 @@ from core.constants import (
     THINKING_LOOP_MIN_CHARS,
 )
 from core.models import Checkpoint, DetectionResult, GenerationSession
-from detection import SemanticProgressDetector, detect_content_type
+from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
+from instantrag.instantrag import (
+    contains_rag_tag, find_rag_call, instantrag_enabled, mock_rag_results,
+)
 from recovery import (
     CheckpointManager,
     build_continuation_messages,
@@ -59,6 +62,7 @@ from ui import (
     _ui_find,
     ui_add_checkpoint,
     ui_logprobs_requested,
+    ui_mark_checkpoint_instantrag,
     ui_start_interaction,
     ui_update_checkpoint_semantic,
     ui_update_thinking_tokens,
@@ -125,6 +129,10 @@ class _Attempt:
     detection:           Optional[DetectionResult] = None
     prev_cp_len:         int = 0            # char offset for slice-printing
     prev_thinking_len:   int = 0            # thinking offset for thinking checkpoints
+    thinking_cp_deferred: bool = False      # reasoning boundary reached inside a tag
+    thinking_flushed:    bool = False       # reasoning tail already shown once the answer began
+    instantrag_call:     Optional[str] = None  # <RAG/> call that cut the stream
+    instantrag_results:  str = ""           # <RESULTS> message that answers it
     thinking_start_wall: Optional[float] = None
     thinking_elapsed:    float = 0.0
     pending_lp_r:        list = field(default_factory=list)  # thinking tokens awaiting a checkpoint
@@ -203,6 +211,7 @@ class GenerationSupervisor:
         self.last_checkpoint_token: int = 0
         self.attempt_index: int = 0
         self._attempt_label = ""
+        self._instantrag_done = False       # the mockup answers one <RAG/> call per request
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -301,6 +310,7 @@ class GenerationSupervisor:
         modify the client's request or a later attempt's payload by accident.
         """
         request = dict(self.context.request_data)
+        request["messages"] = list(self.session.messages)  # includes injected RAG results
         if isinstance(request.get("chat_template_kwargs"), dict):
             request["chat_template_kwargs"] = dict(request["chat_template_kwargs"])
         return request
@@ -446,6 +456,12 @@ class GenerationSupervisor:
 
         candidate_text = self.accumulated_text + state.response_text
 
+        # The answer begins: show the reasoning tail first, so no blue block lands after a green one
+        if (event.content and not state.thinking_flushed and self.context.enable_thinking
+                and state.thinking_text[state.prev_thinking_len:].strip()):
+            state.thinking_flushed = True
+            if self._take_thinking_checkpoint(state):
+                return True
         # ── thinking phase: reasoning exists but no content yet ──────────────
         if not state.response_text.strip() and state.thinking_text.strip():
             return await self._checkpoint_thinking(event, state)
@@ -493,9 +509,18 @@ class GenerationSupervisor:
         thinking_requested = (
             (thinking_budget is not None and thinking_budget > 0) or self.context.enable_thinking
         )
-        if not (thinking_requested and "\n\n" in event.reasoning and thinking_delta > 0):
+        if not (thinking_requested and thinking_delta > 0):
             return False
+        if not ("\n\n" in event.reasoning or state.thinking_cp_deferred):
+            return False
+        # Never cut between '<' and '>': hold the boundary until the tag is complete
+        state.thinking_cp_deferred = ends_inside_tag(state.thinking_text)
+        if state.thinking_cp_deferred:
+            return False
+        return self._take_thinking_checkpoint(state)
 
+    def _take_thinking_checkpoint(self, state: _Attempt) -> bool:
+        """Checkpoint the reasoning not yet shown; True when a thinking loop was detected."""
         session = self.session
         entropy = self.cp_manager.get_last_checkpoint_entropy(state.thinking_text)
         session.checkpoints.append(Checkpoint(
@@ -512,7 +537,7 @@ class GenerationSupervisor:
         self.last_checkpoint_token = state.thinking_char_count
 
         print_thinking_block("checkpoint", snippet)
-        ui_add_checkpoint(
+        ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR- {state.thinking_char_count}{_entropy_suffix(entropy)}",
             snippet, entropy, token_lps=state.pending_lp_r,
@@ -532,6 +557,9 @@ class GenerationSupervisor:
         )
 
         self._detect_thinking_loop(thinking_chunk, state)
+        self._instantrag(ui_cp_idx, thinking_chunk, state)
+        if state.instantrag_call is not None:
+            return True
         if state.thinking_loop is not None:
             log.warning(
                 f"[{session.request_id}] Thinking loop detected: {state.thinking_loop[0]} "
@@ -539,6 +567,24 @@ class GenerationSupervisor:
             )
             return True
         return False
+
+    def _instantrag(self, ui_cp_idx: Optional[int], block_text: str, state: _Attempt) -> None:
+        """Optional last step (--instantrag): flag a <RAG> block and arm the reaction.
+
+        A supported <RAG/> call records its mock results on ``state``; the caller then
+        aborts the stream and ``_decide_instantrag`` resumes with the results.
+        """
+        if not instantrag_enabled():
+            return
+        if ui_cp_idx is not None and contains_rag_tag(block_text):
+            ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx)
+        if self._instantrag_done or state.instantrag_call is not None:
+            return
+        call = find_rag_call(block_text)
+        results = mock_rag_results(call) if call else None
+        if call and results:
+            state.instantrag_call = call
+            state.instantrag_results = results
 
     def _detect_thinking_loop(self, thinking_chunk: str, state: _Attempt) -> None:
         """Detect verbatim repeats, repetition-detector hits or verifier three-strike.
@@ -600,7 +646,7 @@ class GenerationSupervisor:
         print_block(checkpoint_label, True, chunk_text)
 
         global_cp_idx = len(session.checkpoints) - 1
-        ui_add_checkpoint(
+        ui_cp_idx = ui_add_checkpoint(
             session.request_id, "ok", checkpoint_label, chunk_text, entropy,
             token_lps=state.pending_lp_c,
         )
@@ -625,6 +671,9 @@ class GenerationSupervisor:
         )
 
         # A verifier result from an earlier checkpoint may already force a rollback
+        self._instantrag(ui_cp_idx, chunk_text, state)
+        if state.instantrag_call is not None:
+            return True
         if self.semantic.rollback_triggered:
             local_rollback = self.semantic.rollback_local_idx or 0
             global_rollback = state.checkpoint_start + local_rollback
@@ -677,7 +726,8 @@ class GenerationSupervisor:
             )
 
         decision: Optional[_Verdict] = (
-            await self._decide_aborted(state)
+            await self._decide_instantrag(state)
+            or await self._decide_aborted(state)
             or await self._decide_thinking_loop(state)
             or await self._decide_thinking_exhausted(state)
             or await self._decide_empty_after_thinking(state)
@@ -736,10 +786,11 @@ class GenerationSupervisor:
             generated_text   = self.accumulated_text,
             metrics_snapshot = {"thinking_checkpoint": True},
         ))
-        ui_add_checkpoint(
+        ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR-{len(state.thinking_text)} (attempt {attempt + 1})", snippet,
         )
+        self._instantrag(ui_cp_idx, state.thinking_text, state)
         log.info(
             f"[{session.request_id}] Early thinking checkpoint added "
             f"(attempt {attempt + 1}, {len(state.thinking_text)} chars)"
@@ -756,6 +807,31 @@ class GenerationSupervisor:
         )
 
     # ── ordered recovery checks ──────────────────────────────────────────────
+
+    async def _decide_instantrag(self, state: _Attempt) -> Optional[_Verdict]:
+        """0. InstantRAG: the upstream was cut at a <RAG/> call; resume with the results."""
+        if state.instantrag_call is None:
+            return None
+        session = self.session
+        self._instantrag_done = True
+        detail = f"InstantRAG — stream cut at {state.instantrag_call}; resuming with RAG results"
+        print_block(detail, False, state.instantrag_results, note=self._attempt_label)
+        ui_add_checkpoint(session.request_id, "reject", detail,
+                          state.instantrag_results[:REJECT_EXCERPT_CHARS])
+        log.warning(f"[{session.request_id}] {detail}. {self._attempt_label}")
+        log_telemetry(session, session.token_count, "InstantRAG", 0.0, "rag_resume")
+
+        # The results join the conversation, so every later retry keeps them
+        session.messages = session.messages + [
+            {"role": "user", "content": state.instantrag_results}
+        ]
+        self.accumulated_text = ""
+        self.initial_thinking_text = ""
+        self._restart_semantic_detector()
+        self._restart_translation_service()
+        self.current_request = self._original_request()
+        session.recovery_attempts += 1
+        return _Verdict(_Action.RETRY_ATTEMPT)
 
     async def _decide_aborted(self, state: _Attempt) -> Optional[_Verdict]:
         """1. Degeneration detected mid-stream: roll back to a healthy checkpoint."""

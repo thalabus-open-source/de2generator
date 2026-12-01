@@ -172,6 +172,18 @@ function handleEventInner(ev) {
     return;
   }
   
+  if (t === 'checkpoint_instantrag_update') {
+    const d = store.get(ev.request_id);
+    if (!d) return;
+    if (d.checkpoints && ev.cp_idx >= 0 && ev.cp_idx < d.checkpoints.length) {
+      d.checkpoints[ev.cp_idx].instantrag = true;
+    }
+    if (d.expanded) {
+      renderCard(d);
+    }
+    return;
+  }
+  
   if (t === 'checkpoint_translation_update') {
     const d = store.get(ev.request_id);
     if (!d) return;

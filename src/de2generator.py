@@ -40,6 +40,7 @@ from fastapi import FastAPI
 
 from api import ROUTERS
 from core import set_vllm_base_url
+from instantrag.instantrag import set_instantrag_enabled
 from core.constants import (
     LISTEN_HOST,
     LISTEN_PORT,
@@ -90,7 +91,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="de²generator — Generation Supervisor")
     parser.add_argument("--vllm-url", type=str, default=None,
                         help="Override VLLM_BASE_URL (env var: VLLM_BASE_URL)")
+    parser.add_argument("--instantrag", action="store_true",
+                        help="Enable the InstantRAG module (flags blocks containing a <RAG> tag)")
     args = parser.parse_args()
+    if args.instantrag:
+        set_instantrag_enabled(True)
+        log.info("InstantRAG module enabled")
     if args.vllm_url:
         set_vllm_base_url(args.vllm_url)
         log.info(f"VLLM_BASE_URL overridden to: {args.vllm_url}")

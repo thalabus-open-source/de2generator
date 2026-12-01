@@ -21,6 +21,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import orchestration.supervisor as supervisor_module                     # noqa: E402
+import instantrag.instantrag as instantrag_module                        # noqa: E402
 from orchestration.request_context import parse_request                   # noqa: E402
 from orchestration.supervisor import GenerationSupervisor                # noqa: E402
 from ui import _ui_find                                                  # noqa: E402
@@ -269,6 +270,42 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(thinking, "reasoning should be checkpointed")
         self.assertTrue(self.created_detectors[0].submitted,
                         "reasoning should be submitted for semantic validation")
+
+    async def test_reasoning_tail_is_checkpointed_before_the_answer(self) -> None:
+        """Short reasoning without a paragraph break must not surface after the answer."""
+        _, session, _, _ = await self._run(
+            [[reasoning(THOUGHT, tokens=20, reasoning_tokens=20),
+              content(ANSWER), finish(60, 20)]])
+        kinds = ["thinking" if cp.metrics_snapshot.get("thinking_checkpoint") else "answer"
+                 for cp in session.checkpoints]
+        self.assertIn("thinking", kinds)
+        self.assertEqual(kinds, sorted(kinds, key=lambda k: k != "thinking"),
+                         "every thinking checkpoint must precede the answer checkpoints")
+
+    async def test_instantrag_cuts_the_stream_and_resumes_with_results(self) -> None:
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {call} so that I can answer.", tokens=20,
+                        reasoning_tokens=20),
+              content("One moment, please. Retrieving the required information.")],
+             [content(ANSWER), finish(30)]])
+        self.assertEqual(len(requests), 2)
+        self.assertNotIn("<RESULTS>", str(requests[0]["messages"]))
+        self.assertTrue(self._last_message(requests[1]).startswith("<RESULTS><RAG id="))
+        self.assertIn("Willow Lane", self._last_message(requests[1]))
+        self.assertIn("Jane, a 12-year-old girl", self._last_message(requests[1]))
+        self.assertIn("small yellow house at 14 Willow Lane", self._last_message(requests[1]))
+        self.assertEqual(self._content_of(response), ANSWER)
+        self.assertEqual(session.recovery_attempts, 1)
+
+    async def test_instantrag_ignores_other_series(self) -> None:
+        call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        _, _, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {call} now.", tokens=20, reasoning_tokens=20),
+              content(ANSWER)]])
+        self.assertEqual(len(requests), 1)
 
     async def test_extension_block_never_reaches_the_backend(self) -> None:
         body = request_body(de2generator={"model_endpoint": "http://other:9000/v1",
