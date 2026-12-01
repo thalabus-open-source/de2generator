@@ -23,8 +23,10 @@ from tools import service  # noqa: E402
 KEY = "test-key-123"
 
 
-def make_session(mode="tools", **overrides):
-    args = chat.parse_args(["--mode", mode, "--model", "test-model"])
+def make_session(mode="tools", reasoning=False, **overrides):
+    """Standard für die älteren Tests: kompakte Ausgabe ohne Reasoning-Anzeige."""
+    flag = "--show-reasoning" if reasoning else "--no-show-reasoning"
+    args = chat.parse_args(["--mode", mode, "--model", "test-model", flag])
     for key, value in overrides.items():
         setattr(args, key, value)
     out, err = io.StringIO(), io.StringIO()
@@ -142,6 +144,44 @@ def test_no_call_not_in_history():
     assert HOLD not in out.getvalue()
     assert session.history == []
     assert session.last_result.status == "no_call"
+
+
+def test_reasoning_options_and_command():
+    assert chat.parse_args([]).show_reasoning is True
+    assert chat.parse_args(["--no-show-reasoning"]).show_reasoning is False
+    assert chat.parse_args(["--no-color"]).no_color is True
+    session, out, _ = make_session(reasoning=True)
+    assert session.show_reasoning and session.color is False  # StringIO ist kein Terminal
+    session.command("/reasoning off")
+    assert not session.show_reasoning
+    session.command("/reasoning on")
+    assert session.show_reasoning
+    session.command("/reasoning vielleicht")
+    session.command("/reasoning")
+    text = out.getvalue()
+    assert "Reasoning-Anzeige: aus" in text and "Aufruf: /reasoning on|off" in text
+    assert text.rstrip().endswith("Reasoning-Anzeige: an")
+
+
+def test_reasoning_view_shows_rounds_and_answer_once():
+    session, out, err = make_session(reasoning=True)
+    session.stream_fn, _ = scripted_stream(('so <MUL x1="3" x2="4"/>', ""), ("done", "Twelve, sir."))
+    session.tool_fn = fake_tools
+    session.ask("What is 3 times 4?")
+    text = out.getvalue()
+    assert "── Runde 1/6 ──" in text and "── Runde 2/6 ──" in text and "■ Stream angehalten" in text
+    assert "→ [mul-1] MUL(3, 4) = 12" in text
+    assert text.count("Twelve, sir.") == 1  # live gezeigt, nicht noch einmal am Ende
+    assert "[tools] Anfrage" not in err.getvalue()
+    assert session.history[-1] == {"role": "assistant", "content": "Twelve, sir."}
+
+
+def test_reasoning_view_no_call_keeps_history_clean():
+    session, _, err = make_session(reasoning=True)
+    session.stream_fn, _ = scripted_stream(("x", HOLD), ("y", HOLD), ("z", HOLD))
+    session.tool_fn = fake_tools
+    session.ask("Where is the key?")
+    assert "no_call" in err.getvalue() and session.history == []
 
 
 def test_missing_model_is_reported():

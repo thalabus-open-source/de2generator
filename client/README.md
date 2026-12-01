@@ -72,7 +72,15 @@ im Docstring des Mocks. `LLM_API_KEY` dabei mit einem Platzhalter belegen.
   `config/llm_config.json`; eigenes CA-Bundle bei Bedarf über `SSL_CERT_FILE`. Tool-Aufrufe
   gehen an den Tool-Dienst auf `127.0.0.1:8357` und erscheinen als Zeile, etwa
   `→ [mul-1] MUL(3, 4) = 12`. Höchstens 6 Anfragen je Frage.
-- Befehle: `/mode chat|tools`, `/reset`, `/system load <datei>`, `/system show`, `/help`, `/quit`.
+- Reasoning-Anzeige (Modus `tools`, Standard an, Code in `client/live_view.py`): je Runde eine
+  Kopfzeile `── Runde n/6 ──`, das Reasoning live und grau, der erkannte Tag hervorgehoben mit
+  `■ Stream angehalten`, die gesendeten `<RESULTS>` in einer Zeile und der Korrekturhinweis mit
+  `‼` markiert. Den mitgeschickten Präfix fasst eine Zeile zusammen, gezeigt werden nur neue
+  Deltas. Die Antwort folgt in normaler Schrift. Ausschalten mit `--no-show-reasoning` oder
+  `/reasoning off`; Farben aus mit `--no-color` oder `NO_COLOR`. Ohne Terminal (Pipe, Datei)
+  gibt es keine Farben.
+- Befehle: `/mode chat|tools`, `/reasoning on|off`, `/reset`, `/system load <datei>`,
+  `/system show`, `/help`, `/quit`.
 - In den Verlauf gehen nur Frage und Endantwort.
 - Tests ohne echte Anfragen: `.venv\Scripts\python.exe -m pytest client/tests tools/tests`
 

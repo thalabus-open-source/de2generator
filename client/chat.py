@@ -6,8 +6,13 @@ Modus „tools“: Client -> Gateway direkt (Stream); Tool-Aufrufe gehen an den 
 
 Aufruf (im Repo-Root):
     .venv\Scripts\python.exe client\chat.py [--mode tools] [--model <modell>] [--system <datei>]
+                                         [--no-show-reasoning] [--no-color]
 
-Befehle: /mode chat|tools, /reset, /system load <datei>, /system show, /help, /quit
+Befehle: /mode chat|tools, /reasoning on|off, /reset, /system load <datei>, /system show,
+         /help, /quit
+
+Im Modus „tools“ zeigt der Client standardmäßig das Reasoning live und gedimmt, je Runde mit
+Kopfzeile, erkanntem Tag und gesendeten <RESULTS> (Anzeige in live_view.py).
 
 Umgebungsvariablen (Fallback: .env im Repo-Root), wie in minimal_client.py:
     DE2_BASE_URL   Adresse von de²generator (Modus „chat“)
@@ -41,6 +46,7 @@ from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt ko
     redact,
     setting,
 )
+from live_view import LiveView, use_color  # noqa: E402
 from toolloop import MAX_REQUESTS, iter_sse_deltas, run_question  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +59,7 @@ TOOL_TIMEOUT_SECONDS = 30.0
 HELP_TEXT = """Befehle:
   /mode               aktuellen Modus anzeigen
   /mode chat|tools    Modus wechseln (chat: über de²generator; tools: Gateway direkt mit Tool-Schleife)
+  /reasoning on|off   Reasoning und Runden im Modus tools live zeigen oder ausblenden
   /reset              Verlauf löschen (System-Prompt bleibt)
   /system load <datei> System-Prompt aus Datei laden
   /system show        System-Prompt anzeigen
@@ -74,6 +81,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--timeout", type=float, default=300.0, help="Sekunden (Standard: 300)")
+    parser.add_argument(
+        "--show-reasoning",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Modus tools: Reasoning und Runden live zeigen (Standard: an)",
+    )
+    parser.add_argument("--no-color", action="store_true", help="keine ANSI-Farben (auch über NO_COLOR)")
     return parser.parse_args(argv)
 
 
@@ -134,6 +148,9 @@ class ChatSession:
         self.stream_fn = None
         self.tool_fn = None
         self.last_result = None  # QuestionResult der letzten Frage im Modus „tools“
+        self.show_reasoning = args.show_reasoning
+        self.color = use_color(out, args.no_color)
+        self.answer_shown = False  # Endantwort wurde schon live ausgegeben
 
     # --- Ausgabe ---------------------------------------------------------------------
 
@@ -176,6 +193,13 @@ class ChatSession:
                 self.say("Aufruf: /mode chat|tools")
         elif name == "/system":
             self.system_command(parts[1:])
+        elif name == "/reasoning":
+            if len(parts) == 2 and parts[1].lower() in ("on", "off"):
+                self.show_reasoning = parts[1].lower() == "on"
+            elif len(parts) != 1:
+                self.say("Aufruf: /reasoning on|off")
+                return True
+            self.say(f"Reasoning-Anzeige: {'an' if self.show_reasoning else 'aus'}")
         else:
             self.say(f"Unbekannter Befehl {parts[0]}; /help zeigt alle.")
         return True
@@ -203,6 +227,7 @@ class ChatSession:
 
     def ask(self, question: str) -> None:
         problem = "LLM_MODEL fehlt (Umgebung, .env oder --model)" if not self.model else ""
+        self.answer_shown = False
         try:
             if problem:
                 raise ChatError(problem)
@@ -211,7 +236,8 @@ class ChatSession:
             self.note(f"Fehler: {exc}")
             return
         if answer:
-            self.say(answer)
+            if not self.answer_shown:
+                self.say(answer)
             self.remember(question, answer)
 
     def ask_chat(self, question: str) -> str:
@@ -290,15 +316,25 @@ class ChatSession:
         return stream
 
     def run_loop(self, question: str, stream_fn, tool_fn) -> str:
-        def emit(kind: str, text: str) -> None:
+        view = LiveView(self.out, self.err, self.color) if self.show_reasoning else None
+
+        def compact(kind: str, text: str) -> None:
+            """Ohne Reasoning-Anzeige: nur Tool-Zeilen, Korrekturen, Anfragezähler, Warnungen."""
             if kind in ("tool", "correction"):
                 self.say(text)
-            elif kind == "info":
-                self.note(f"[tools] {text}")
-            else:
+            elif kind == "round":
+                self.note(f"[tools] Anfrage {text}")
+            elif kind in ("warning", "channel"):
                 self.note(f"[Warnung] {text}")
 
-        result = run_question(self.base_messages(question), stream_fn, tool_fn, emit, MAX_REQUESTS)
+        try:
+            result = run_question(
+                self.base_messages(question), stream_fn, tool_fn, view.handle if view else compact, MAX_REQUESTS
+            )
+        finally:
+            if view is not None:
+                view.finish()
+        self.answer_shown = bool(view and view.answer_shown and result.status == "answer")
         self.last_result = result  # für Mitschnitte: Status, Anfragen, mit/ohne Korrektur
         if result.status == "round_limit":
             raise ChatError(f"round_limit: keine Antwort nach {result.requests} Anfragen")
