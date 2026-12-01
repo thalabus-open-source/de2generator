@@ -11,6 +11,7 @@ Run: python -m unittest src.test.test_supervision_scenarios   (or pytest)
 
 import json
 import sys
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -22,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import orchestration.supervisor as supervisor_module                     # noqa: E402
+import detection.semantic as semantic_module                             # noqa: E402
 import instantrag.instantrag as instantrag_module                        # noqa: E402
 from orchestration.request_context import parse_request                   # noqa: E402
 from orchestration.supervisor import GenerationSupervisor                # noqa: E402
@@ -108,6 +110,32 @@ class RollbackOnSecondCheckpoint(FakeSemantic):
             RollbackOnSecondCheckpoint.fired = True
             self.rollback_triggered = True
             self.rollback_local_idx = 0
+
+
+class HeldVerifier:
+    """Stands in for the verifier's httpx.Client; every answer waits for ``gate``."""
+
+    def __init__(self, gate: threading.Event) -> None:
+        self.gate = gate
+
+    def __call__(self, *args, **kwargs) -> "HeldVerifier":
+        return self
+
+    def __enter__(self) -> "HeldVerifier":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def post(self, url, json=None) -> "HeldVerifier":
+        self.gate.wait(5)
+        return self
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {"choices": [{"message": {"content": "INCOHERENCE:NO_PROBLEM"}}]}
 
 
 class DisconnectAfter:
@@ -386,6 +414,42 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     card = cards[ui_idx]
                     self.assertIn(card["kind"], ("thinking", "ok"), card["label"])
                     self.assertTrue(block.startswith(card["text"]), (block[:60], card["text"][:60]))
+
+    async def test_instantrag_restart_leaves_no_check_pending(self) -> None:
+        """Checks still open when the verifier is replaced (InstantRAG restart) or the
+        request ends are reported as "unclear"/"aborted" instead of hanging."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        gate = threading.Event()
+        self.detector_class = semantic_module.SemanticProgressDetector
+        self._start(
+            patch.object(instantrag_module, "_enabled", True),
+            patch.object(semantic_module.httpx, "Client", HeldVerifier(gate)),
+            patch.object(semantic_module, "_semantic_llm_tracker",
+                         semantic_module.SemanticLLMAvailabilityTracker()),
+            patch.object(semantic_module, "SEMANTIC_MIN_BLOCK_CHARS", 20),
+        )
+        try:
+            _, session, requests, _ = await self._run(
+                [[reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                  reasoning(f"I must obtain {call} now.", tokens=30, reasoning_tokens=30),
+                  content("One moment, please. Retrieving the required information.")],
+                 [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                  *paragraph_events(ANSWER), finish(160, 20)]])
+        finally:
+            gate.set()
+            for detector in self.created_detectors:
+                detector._executor.shutdown(wait=True)
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(self.created_detectors), 2, "the restart replaced the verifier")
+        cards = _ui_find(session.request_id)["checkpoints"]
+        checked = [card for card in cards if "semantic_verdict" in card]
+        self.assertGreaterEqual(len(checked), 4)
+        self.assertEqual({card["semantic_verdict"] for card in checked}, {"unclear"})
+        self.assertEqual({card.get("semantic_reason") for card in checked}, {"aborted"})
+        self.assertTrue(all(card["kind"] in ("thinking", "ok") for card in checked))
+        rag_card = next(card for card in cards if card.get("instantrag"))
+        self.assertEqual(rag_card["semantic_reason"], "aborted")
 
     async def test_llm_input_names_the_reason_of_every_attempt(self) -> None:
         scenarios = [
