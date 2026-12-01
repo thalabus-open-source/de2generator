@@ -139,7 +139,7 @@ class SemanticProgressDetector:
         self._lock = threading.Lock()
         # local_cp_idx -> "yes" | "no" | "unclear" | None (None = pending)
         self._results: dict = {}
-        # local_cp_idx -> global session checkpoint index (for UI broadcasts)
+        # local_cp_idx -> UI checkpoint index (position in the interaction's card list)
         self._global_idx: dict = {}
         self._rollback_triggered = False
         self._rollback_local_idx: Optional[int] = None
@@ -153,7 +153,8 @@ class SemanticProgressDetector:
             local_cp_idx: Local checkpoint index
             new_block: New text block to validate
             context: Previous context
-            global_cp_idx: Global session checkpoint index
+            global_cp_idx: UI checkpoint index as returned by ui_add_checkpoint (used only
+                for UI updates; it differs from the session index once UI-only cards exist)
             ui_update_callback: Callback for UI updates (ui_update_checkpoint_semantic)
         """
         with self._lock:

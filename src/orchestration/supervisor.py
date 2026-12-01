@@ -573,8 +573,9 @@ class GenerationSupervisor:
             state.thinking_text[:state.prev_thinking_len - len(thinking_chunk)]
             if state.prev_thinking_len > 0 else ""
         )
+        # Verdicts go to this card: UI-only cards make UI and session indices differ
         self.semantic.submit(
-            local_cp_idx, thinking_chunk, context_text, global_cp_idx,
+            local_cp_idx, thinking_chunk, context_text, ui_cp_idx,
             ui_update_checkpoint_semantic,
         )
 
@@ -688,7 +689,7 @@ class GenerationSupervisor:
         local_cp_idx = global_cp_idx - state.checkpoint_start
         context_text = candidate_text[:state.prev_cp_len - len(chunk_text)]
         self.semantic.submit(
-            local_cp_idx, chunk_text, context_text, global_cp_idx,
+            local_cp_idx, chunk_text, context_text, ui_cp_idx,
             ui_update_checkpoint_semantic,
         )
 
@@ -817,7 +818,7 @@ class GenerationSupervisor:
             f"[{session.request_id}] Early thinking checkpoint added "
             f"(attempt {attempt + 1}, {len(state.thinking_text)} chars)"
         )
-        self.semantic.submit(0, snippet, "", state.checkpoint_start, ui_update_checkpoint_semantic)
+        self.semantic.submit(0, snippet, "", ui_cp_idx, ui_update_checkpoint_semantic)
 
     def _thinking_tokens_emitted(self, state: _Attempt) -> int:
         return int(len((state.thinking_text or "").strip()) / THINKING_CHARS_PER_TOKEN)
@@ -1147,7 +1148,7 @@ class GenerationSupervisor:
             metrics_snapshot = {"thinking_checkpoint": True},
         ))
         print_thinking_block("checkpoint (consolidated)", snippet)
-        ui_add_checkpoint(
+        ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR- {len(state.thinking_text)} (consolidated)", snippet,
         )
@@ -1155,7 +1156,7 @@ class GenerationSupervisor:
             f"[{session.request_id}] Consolidated thinking checkpoint added "
             f"(thinking_len={len(state.thinking_text)} chars)"
         )
-        self.semantic.submit(0, snippet, "", 0, ui_update_checkpoint_semantic)
+        self.semantic.submit(0, snippet, "", ui_cp_idx, ui_update_checkpoint_semantic)
 
 
 async def supervise_generation(

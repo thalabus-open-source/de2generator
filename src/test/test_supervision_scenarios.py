@@ -355,6 +355,38 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(llm_inputs[1]["messages"][2]["preview"]), 200,
                         "the results are shortened, not copied")
 
+    async def test_semantic_updates_target_the_submitted_card(self) -> None:
+        """Verdicts are addressed by UI card index: UI-only cards (the InstantRAG result,
+        a rejection) must not shift them onto a neighbouring card."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        scenarios = {
+            "instantrag": [
+                [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                 reasoning(f"I must obtain {call} now.", tokens=30, reasoning_tokens=30),
+                 content("One moment, please. Retrieving the required information.")],
+                [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                 *paragraph_events(ANSWER), finish(160, 20)],
+            ],
+            "nothink_retry": [
+                [reasoning(THOUGHT, tokens=200, reasoning_tokens=200)],
+                [*paragraph_events(ANSWER), finish(320, 200)],
+            ],
+        }
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        for name, attempts in scenarios.items():
+            with self.subTest(name):
+                self.created_detectors.clear()
+                _, session, _, _ = await self._run(attempts)
+                cards = _ui_find(session.request_id)["checkpoints"]
+                submitted = [entry for d in self.created_detectors for entry in d.submitted]
+                self.assertTrue(any(card["kind"] not in ("thinking", "ok") for card in cards),
+                                "the scenario must contain a UI-only card")
+                self.assertGreaterEqual(len(submitted), 3)
+                for _local_idx, block, _context, ui_idx in submitted:
+                    card = cards[ui_idx]
+                    self.assertIn(card["kind"], ("thinking", "ok"), card["label"])
+                    self.assertTrue(block.startswith(card["text"]), (block[:60], card["text"][:60]))
+
     async def test_llm_input_names_the_reason_of_every_attempt(self) -> None:
         scenarios = [
             ([degenerate_stream(), [content(ANSWER), finish(500)]], {},
