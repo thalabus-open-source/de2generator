@@ -1,0 +1,8 @@
+{
+  "llm_endpoint": "https://llm.thalabus.ai",
+  "de2generator": {
+    "endpoint": "http://127.0.0.1:8356"
+  },
+  "token": "{{LLM_LITE_API_KEY}}",
+  "model": "qwen-3.5-35b"
+}
