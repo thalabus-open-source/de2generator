@@ -152,13 +152,21 @@ def forged_elements(text: str, published: set[str]) -> list[str]:
     return [m.group(0) for m in ELEMENT_RE.finditer(text) if m.group(0) not in published]
 
 
-def watch_stream(deltas: Iterable[tuple[str, str]]) -> StreamResult:
-    """Liest den Stream bis zum ersten vollständigen Aufruf; danach wird der Rest verworfen."""
+def watch_stream(
+    deltas: Iterable[tuple[str, str]], on_delta: Callable[[str, str], None] | None = None
+) -> StreamResult:
+    """Liest den Stream bis zum ersten vollständigen Aufruf; danach wird der Rest verworfen.
+
+    on_delta(reasoning, content) sieht jedes Stück, bevor nach einem Aufruf gesucht wird
+    (Live-Anzeige); das Stück mit dem Ende des Aufrufs kann also noch Text dahinter enthalten.
+    """
     reasoning = ""
     content = ""
     iterator = iter(deltas)
     try:
         for delta_reasoning, delta_content in iterator:
+            if on_delta is not None:
+                on_delta(delta_reasoning or "", delta_content or "")
             reasoning += delta_reasoning or ""
             content += delta_content or ""
             if ">" not in (delta_reasoning or "") + (delta_content or ""):
@@ -292,7 +300,10 @@ def run_question(
     """Führt eine Nutzerfrage im Modus „tools“ aus (Abschnitt 1, Schritte 1–5).
 
     base_messages: System-Prompt, Verlauf und Frage. emit(kind, text) meldet Ereignisse:
-    "tool", "warning", "channel", "correction", "info".
+    "tool", "warning", "channel", "correction" und für die Anzeige der Runden:
+    "round" ("n/max"), "results" (gesendete <RESULTS>-Nachricht), "hint" (gesendeter
+    Korrekturhinweis), "prefix" (mitgeschickter Präfix ohne <|im_start|>), "reasoning" und
+    "content" (Stream-Stücke, nur neue Deltas), "call" (erkannter Aufruf, Stream angehalten).
 
     Korrekturhinweis (lenient, wie in der Vorstudie): Endet eine Runde ohne Aufruf mit dem
     Wartesatz, folgt eine Anfrage mit CORRECTION_HINT als User-Nachricht und ohne Präfix,
@@ -303,18 +314,29 @@ def run_question(
     prefix: str | None = None
     correct_now = False  # nächste Anfrage ist eine Korrekturanfrage
     corrections = 0  # in dieser Frage gesendete Korrekturhinweise
+    def on_delta(reasoning: str, content: str) -> None:
+        if reasoning:
+            emit("reasoning", reasoning)
+        if content:
+            emit("content", content)
+
     for request_no in range(1, max_requests + 1):
+        emit("round", f"{request_no}/{max_requests}")
         messages = list(base_messages)
         if question.entries:
             messages.append(results_message(question.entries))
+            emit("results", messages[-1]["content"])
         if correct_now:
             # Frischer Turn wie in der Vorstudie: Hinweis als User-Nachricht, kein Präfix.
             messages.append({"role": "user", "content": CORRECTION_HINT})
+            emit("hint", CORRECTION_HINT)
             correct_now = False
         elif prefix is not None:
             messages.append(partial_assistant(prefix))
-        emit("info", f"Anfrage {request_no}/{max_requests}")
-        result = watch_stream(stream_fn(messages))
+            emit("prefix", prefix)
+        result = watch_stream(stream_fn(messages), on_delta)
+        if result.call is not None:
+            emit("call", result.call.raw)
 
         for forged in forged_elements(result.reasoning + "\n" + result.content, question.published):
             emit("warning", f"gefälschtes Ergebnis in der Modellausgabe, ignoriert: {forged}")
