@@ -9,6 +9,7 @@ no GPU, no network, no verifier model.
 Run: python -m unittest src.test.test_supervision_scenarios   (or pytest)
 """
 
+import json
 import sys
 import unittest
 import uuid
@@ -162,7 +163,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     detector_class = FakeSemantic
 
     async def _run(self, attempts: list[list[tuple]], *, body: Optional[dict] = None,
-                   request=None, max_attempts: int = 1, max_restarts: int = 0):
+                   request=None, max_attempts: int = 1, max_restarts: int = 0,
+                   authorization: Optional[str] = None):
         """Supervise one generation against a scripted backend.
 
         Returns ``(response, session, requests, endpoints)`` where ``requests`` /
@@ -199,6 +201,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         supervisor = GenerationSupervisor(context, request_id=f"unit-{uuid.uuid4()}")
         if request is not None:
             supervisor.request = request
+        if authorization is not None:
+            supervisor.authorization = authorization
         response, session = await supervisor.run()
         return response, session, requests, endpoints
 
@@ -315,6 +319,74 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
             [[reasoning(f"I must obtain {call} now.", tokens=20, reasoning_tokens=20),
               content(ANSWER)]])
         self.assertEqual(len(requests), 1)
+
+    async def test_instantrag_second_attempt_sends_system_user_results(self) -> None:
+        """Pins the current behaviour: the resumed attempt gets the results as a user
+        message and nothing from block 1 — no assistant prefix, no reasoning."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        thought = "The question needs a passage from the Bob series."
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        body = request_body(messages=[
+            {"role": "system", "content": "You are a librarian."},
+            {"role": "user", "content": "Where does Bob the Cat live?"},
+        ])
+        _, session, requests, _ = await self._run(
+            [[reasoning(f"{thought} I must obtain {call} now.", tokens=20, reasoning_tokens=20),
+              content("One moment, please. Retrieving the required information.")],
+             [content(ANSWER), finish(30)]], body=body)
+
+        first, second = (request["messages"] for request in requests)
+        self.assertEqual([m["role"] for m in first], ["system", "user"])
+        self.assertEqual([m["role"] for m in second], ["system", "user", "user"])
+        self.assertEqual(second[:2], first)
+        self.assertTrue(second[2]["content"].startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertTrue(second[2]["content"].endswith("</RESULTS>"))
+        sent = json.dumps(second)
+        for left_out in (thought, "I must obtain", call, "One moment"):
+            self.assertNotIn(left_out, sent)
+
+        llm_inputs = _ui_find(session.request_id)["llm_inputs"]
+        self.assertEqual([(e["restart"], e["attempt"], e["reason"]) for e in llm_inputs],
+                         [(0, 0, "initial"), (0, 1, "instantrag")])
+        for entry, messages in zip(llm_inputs, (first, second)):
+            self.assertEqual([m["role"] for m in entry["messages"]], [m["role"] for m in messages])
+            self.assertEqual([m["chars"] for m in entry["messages"]],
+                             [len(m["content"]) for m in messages])
+        self.assertLess(len(llm_inputs[1]["messages"][2]["preview"]), 200,
+                        "the results are shortened, not copied")
+
+    async def test_llm_input_names_the_reason_of_every_attempt(self) -> None:
+        scenarios = [
+            ([degenerate_stream(), [content(ANSWER), finish(500)]], {},
+             [(0, 0, "initial"), (0, 1, "continuation:rollback")]),
+            ([[reasoning(THOUGHT, tokens=200, reasoning_tokens=200)],
+              [content(ANSWER), finish(300, 200)]], {},
+             [(0, 0, "initial"), (0, 1, "nothink:thinking_exhausted")]),
+            ([degenerate_stream(), [content(ANSWER), finish(900)]],
+             {"max_attempts": 0, "max_restarts": 1},
+             [(0, 0, "initial"), (1, 0, "full_restart")]),
+        ]
+        for attempts, limits, expected in scenarios:
+            with self.subTest(reason=expected[-1][2]):
+                _, session, _, _ = await self._run(attempts, **limits)
+                llm_inputs = _ui_find(session.request_id)["llm_inputs"]
+                self.assertEqual(
+                    [(e["restart"], e["attempt"], e["reason"]) for e in llm_inputs], expected)
+
+    async def test_llm_input_record_holds_no_header_key_or_endpoint(self) -> None:
+        secret = "Bearer sk-test-never-logged"
+        body = request_body(de2generator={"model_endpoint": "http://upstream.test:9000/v1"})
+        with self.assertLogs("de2generator", level="INFO") as captured:
+            _, session, _, endpoints = await self._run(
+                [[content(ANSWER)]], body=body, authorization=secret)
+        self.assertEqual(endpoints[0], "http://upstream.test:9000")
+        llm_in = [r.getMessage() for r in captured.records if r.funcName == "log_llm_input"]
+        self.assertIn("LLM-IN attempt 1 (restart 0, initial): 1 messages, "
+                      "enable_thinking=True, max_tokens=8192", llm_in[0])
+        self.assertIn("[0] user (24 chars): Write a short log entry.", llm_in[1])
+        recorded = "\n".join(llm_in) + json.dumps(_ui_find(session.request_id)["llm_inputs"])
+        for hidden in ("sk-test", "Bearer", "upstream.test", "authorization", "Authorization"):
+            self.assertNotIn(hidden, recorded)
 
     async def test_extension_block_never_reaches_the_backend(self) -> None:
         body = request_body(de2generator={"model_endpoint": "http://other:9000/v1",

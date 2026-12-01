@@ -304,6 +304,40 @@ def ui_mark_checkpoint_instantrag(request_id: str, cp_idx: int) -> None:
     _ui_broadcast({"type": "checkpoint_instantrag_update", "request_id": request_id, "cp_idx": cp_idx})
 
 
+def ui_add_llm_input(
+    request_id: str,
+    restart: int,
+    attempt: int,
+    reason: str,
+    messages: list,
+) -> None:
+    """Record what one attempt sends to the LLM and broadcast it (event ``llm_input``).
+
+    ``messages`` is a summary (role, chars, preview) from ``summarize_messages``;
+    previews are hidden like checkpoint text when UI_SHOW_CONTENT is off.
+    ``restart`` and ``attempt`` are 0-based.
+    """
+    interaction = _ui_find(request_id)
+    if interaction is None:
+        return
+    entry = {
+        "restart": restart,
+        "attempt": attempt,
+        "reason": reason,
+        "time": time.time(),
+        "messages": [
+            {
+                "role": message.get("role"),
+                "chars": message.get("chars"),
+                "preview": _hide_content_if_needed(message.get("preview") or ""),
+            }
+            for message in messages
+        ],
+    }
+    interaction.setdefault("llm_inputs", []).append(entry)
+    _ui_broadcast({"type": "llm_input", "request_id": request_id, "llm_input": entry})
+
+
 def ui_update_checkpoint_semantic(
     request_id: str,
     cp_idx: int,

@@ -61,6 +61,7 @@ from ui import (
     _ui_broadcast,
     _ui_find,
     ui_add_checkpoint,
+    ui_add_llm_input,
     ui_logprobs_requested,
     ui_mark_checkpoint_instantrag,
     ui_start_interaction,
@@ -72,7 +73,7 @@ from ui import (
 from utils import get_logger, print_block, print_thinking_block
 
 from .request_context import RequestContext, parse_request
-from .telemetry import log_telemetry
+from .telemetry import log_llm_input, log_telemetry, summarize_messages
 
 log = get_logger()
 
@@ -212,6 +213,8 @@ class GenerationSupervisor:
         self.attempt_index: int = 0
         self._attempt_label = ""
         self._instantrag_done = False       # the mockup answers one <RAG/> call per request
+        self.restart_index: int = 0         # full restart the current attempt belongs to
+        self._request_reason = "initial"    # why current_request was built (LLM-IN record)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -300,6 +303,8 @@ class GenerationSupervisor:
         self.last_checkpoint_token = 0
         self.accumulated_text = ""
         self.current_request = self._original_request()
+        self.restart_index = full_restart
+        self._request_reason = "initial" if full_restart == 0 else "full_restart"
         self.initial_thinking_text = ""
         self.thinking_exhausted = False
 
@@ -372,8 +377,25 @@ class GenerationSupervisor:
         log.warning(f"[{self.session.request_id}] Client disconnected; aborting stream")
         return True
 
+    def _record_llm_input(self) -> None:
+        """Log and broadcast what this attempt sends upstream: roles, lengths, previews.
+
+        Only ``current_request``'s messages and two settings are read — never the
+        authorization header, keys, endpoints or environment values.
+        """
+        summary = summarize_messages(self.current_request.get("messages"))
+        log_llm_input(
+            self.session, restart=self.restart_index, attempt=self.attempt_index,
+            reason=self._request_reason, request=self.current_request, summary=summary,
+        )
+        ui_add_llm_input(
+            self.session.request_id, self.restart_index, self.attempt_index,
+            self._request_reason, summary,
+        )
+
     async def _stream(self) -> AsyncIterator[_Event]:
         """Yield backend events for the request currently held in ``current_request``."""
+        self._record_llm_input()
         async for (
             content_chunk, reasoning_chunk, tokens, reasoning_tokens, lp_items, prompt_tokens
         ) in stream_from_vllm(
@@ -830,6 +852,7 @@ class GenerationSupervisor:
         self._restart_semantic_detector()
         self._restart_translation_service()
         self.current_request = self._original_request()
+        self._request_reason = "instantrag"
         session.recovery_attempts += 1
         return _Verdict(_Action.RETRY_ATTEMPT)
 
@@ -867,6 +890,7 @@ class GenerationSupervisor:
         session.rejected_checkpoints_tokens += len(state.response_text.split())
         self.accumulated_text = rollback_cp.generated_text
         self.current_request = self._continuation_request(self.accumulated_text)
+        self._request_reason = "continuation:rollback"
         session.recovery_attempts += 1
         self._restart_translation_service()
         ui_add_checkpoint(session.request_id, "reject", label,
@@ -899,6 +923,7 @@ class GenerationSupervisor:
         # A triggered rollback flag would otherwise abort the retry's first checkpoint
         self._restart_semantic_detector()
         self.current_request = self._nothink_request(state)
+        self._request_reason = "nothink:thinking_loop"
         session.recovery_attempts += 1
         return _Verdict(_Action.RETRY_ATTEMPT)
 
@@ -952,6 +977,7 @@ class GenerationSupervisor:
         original_max = request_data.get("max_tokens", DEFAULT_MAX_TOKENS)
         new_max = max(original_max, min(original_max + 4000, MAX_TOKENS_CEILING))
         self.current_request = self._nothink_request(state)
+        self._request_reason = "nothink:thinking_exhausted"
         self.current_request["max_tokens"] = new_max
         self.current_request["max_completion_tokens"] = new_max
         session.recovery_attempts += 1
@@ -974,6 +1000,7 @@ class GenerationSupervisor:
         )
         session.rejected_checkpoints_count += 1
         self.current_request = self._nothink_request(state)
+        self._request_reason = "nothink:empty_after_thinking"
         session.recovery_attempts += 1
         return _Verdict(_Action.RETRY_ATTEMPT)
 
@@ -1009,6 +1036,7 @@ class GenerationSupervisor:
             session.rejected_checkpoints_tokens += len(state.response_text.split())
             self.accumulated_text = last_cp.generated_text
             self.current_request = self._continuation_request(self.accumulated_text)
+            self._request_reason = "continuation:degenerated"
             session.recovery_attempts += 1
             return _Verdict(_Action.RETRY_ATTEMPT)
 
@@ -1043,6 +1071,9 @@ class GenerationSupervisor:
         self.current_request = (
             self._original_request() if not state.thinking_text.strip()
             else self._nothink_request(state)
+        )
+        self._request_reason = (
+            "original:empty_final" if not state.thinking_text.strip() else "nothink:empty_final"
         )
         session.recovery_attempts += 1
         return _Verdict(_Action.RETRY_ATTEMPT)
