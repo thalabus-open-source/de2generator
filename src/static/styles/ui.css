@@ -147,6 +147,7 @@ header{position:sticky;top:0;z-index:100;background:var(--hdr-bg);border-bottom:
 .cp.thinking{background:rgba(137,180,250,.08);color:var(--thinking);border-color:var(--thinking)}
 .cp.ok{background:rgba(166,227,161,.08);color:var(--ok);border-color:var(--ok)}
 .cp.reject{background:rgba(249,226,175,.08);color:var(--reject);border-color:var(--reject)}
+.cp.instantrag_result{background:rgba(254,215,170,.08);color:var(--text);border-color:#fed7aa}
 .cp.error{background:rgba(243,139,168,.08);color:var(--error);border-color:var(--error)}
 .cp.spinner-row{display:flex;align-items:center;gap:7px;color:var(--text-dim);border-color:var(--text-dim);background:transparent}
 .spin{width:13px;height:13px;border:2px solid var(--text-dim);border-top-color:var(--badge-live-bg);border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}

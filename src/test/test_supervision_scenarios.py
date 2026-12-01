@@ -298,6 +298,15 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("small yellow house at 14 Willow Lane", self._last_message(requests[1]))
         self.assertEqual(self._content_of(response), ANSWER)
         self.assertEqual(session.recovery_attempts, 1)
+        ui_checkpoints = _ui_find(session.request_id)["checkpoints"]
+        self.assertTrue(any(cp["kind"] == "instantrag_result" for cp in ui_checkpoints))
+        result_checkpoint = next(cp for cp in ui_checkpoints if cp["kind"] == "instantrag_result")
+        self.assertIn("At 14 Willow Lane, everything is exactly as it should be.", result_checkpoint["text"])
+        self.assertTrue(any(cp.get("instantrag") for cp in ui_checkpoints))
+        self.assertFalse(any(
+            cp.get("instantrag") and '<RAG id="rag-1"/>' in cp["text"]
+            for cp in ui_checkpoints
+        ))
 
     async def test_instantrag_ignores_other_series(self) -> None:
         call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'

@@ -46,7 +46,7 @@ from core.constants import (
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
 from instantrag.instantrag import (
-    contains_rag_tag, find_rag_call, instantrag_enabled, mock_rag_results,
+    find_rag_call, instantrag_enabled, mock_rag_results,
 )
 from recovery import (
     CheckpointManager,
@@ -576,11 +576,11 @@ class GenerationSupervisor:
         """
         if not instantrag_enabled():
             return
-        if ui_cp_idx is not None and contains_rag_tag(block_text):
+        call = find_rag_call(block_text)
+        if ui_cp_idx is not None and call is not None:
             ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx)
         if self._instantrag_done or state.instantrag_call is not None:
             return
-        call = find_rag_call(block_text)
         results = mock_rag_results(call) if call else None
         if call and results:
             state.instantrag_call = call
@@ -816,8 +816,8 @@ class GenerationSupervisor:
         self._instantrag_done = True
         detail = f"InstantRAG — stream cut at {state.instantrag_call}; resuming with RAG results"
         print_block(detail, False, state.instantrag_results, note=self._attempt_label)
-        ui_add_checkpoint(session.request_id, "reject", detail,
-                          state.instantrag_results[:REJECT_EXCERPT_CHARS])
+        ui_add_checkpoint(session.request_id, "instantrag_result", detail,
+                          state.instantrag_results)
         log.warning(f"[{session.request_id}] {detail}. {self._attempt_label}")
         log_telemetry(session, session.token_count, "InstantRAG", 0.0, "rag_resume")
 

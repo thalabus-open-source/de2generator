@@ -63,6 +63,15 @@ export function toggleLlmInRow(id, rowIndex, e) {
   renderCard(d);
 }
 
+export function toggleCheckpointText(id, cpIndex, e) {
+  if (e) e.stopPropagation();
+  const d = store.get(id);
+  if (!d) return;
+  d.checkpointTextExpanded = d.checkpointTextExpanded || {};
+  d.checkpointTextExpanded[cpIndex] = !d.checkpointTextExpanded[cpIndex];
+  renderCard(d);
+}
+
 /**
  * Collapse all completed cards except the specified one
  */
@@ -222,9 +231,10 @@ export function renderCard(d) {
   
   if (d.expanded) {
     // Expanded view: show checkpoints
-    let html = d.checkpoints.map(cp => {
+    let html = d.checkpoints.map((cp, cpIndex) => {
       let statusBadge = '';
       if (cp.kind === 'ok') statusBadge = `<span class="cp-status ok-status">✓ OK</span>`;
+      else if (cp.kind === 'instantrag_result') statusBadge = `<span class="instantrag-badge" title="Mock RAG result supplied to the resumed request">InstantRESULT</span>`;
       else if (cp.kind === 'reject') statusBadge = `<span class="cp-status reject-status">⊘ REJECTED</span>`;
       else if (cp.kind === 'error') statusBadge = `<span class="cp-status error-status">✕ ERROR</span>`;
       
@@ -266,15 +276,28 @@ export function renderCard(d) {
       
       // InstantRAG pill (only present when the server runs with --instantrag)
       const instantRagBadge = cp.instantrag
-        ? `<span class="instantrag-badge" title="This block contains a RAG tag">InstantRAG</span>`
+        ? `<span class="instantrag-badge" title="This block contains a RAG request">InstantRAG</span>`
         : '';
+
+      const checkpointText = cp.original_text && cp.translation_language
+        ? cp.original_text
+        : cp.text ?? '';
+      const checkpointTextExpanded = Boolean(d.checkpointTextExpanded?.[cpIndex]);
+      const checkpointTextIsExpandable = cp.kind === 'instantrag_result' && checkpointText.length > 250;
+      const displayedCheckpointText = checkpointTextIsExpandable && !checkpointTextExpanded
+        ? checkpointText.slice(0, 250)
+        : checkpointText;
+      const checkpointTextToggle = checkpointTextIsExpandable
+        ? `<button class="llm-in-row-toggle${checkpointTextExpanded ? ' expanded' : ''}" onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)">${checkpointTextExpanded ? 'collapse' : '...'}</button>`
+        : '';
+      const checkpointContent = `${checkpointHtml(cp, displayedCheckpointText)}${checkpointTextToggle}`;
       
       // If translated, show both original (green) and translated (purple) blocks
       if (cp.original_text && cp.translation_language) {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp, cp.original_text)}</div>`
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointContent}</div>`
           + `<div class="cp translated"><div class="cp-hdr"><div class="cpl">Translated (${cp.translation_language})</div><div class="cp-badges">${translationBadge}</div></div>${esc(cp.text)}</div>`;
       } else {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointHtml(cp)}</div>`;
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointContent}</div>`;
       }
     }).join('');
     
