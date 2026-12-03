@@ -227,6 +227,40 @@ class DebugStackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["ship"], "Aurora")
         self.assertEqual(len(payload["arrivals"]), 2)
 
+    async def test_cached_prompt_tokens_are_only_returned_when_reported(self) -> None:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=TIMEOUT) as client:
+            cached = await self._complete(client, model="mock/cached")
+            uncached = await self._complete(client, model="mock/healthy")
+
+        usage = cached.json()["usage"]
+        self.assertEqual(
+            usage["prompt_tokens_details"]["cached_tokens"],
+            usage["prompt_tokens"] // 2,
+        )
+        self.assertNotIn("prompt_tokens_details", uncached.json()["usage"])
+
+    async def test_cached_prompt_tokens_accumulate_across_recovery_attempts(self) -> None:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=TIMEOUT) as client:
+            before = await self._mock_served(client)
+            response = await self._complete(client, model="mock/cached-degenerate")
+            calls = await self._calls_since(client, before)
+
+        self.assertGreaterEqual(len(calls), 2)
+        input_tokens_per_attempt = [
+            sum(
+                len(message["content"].split())
+                for message in call["payload"].get("messages", [])
+                if isinstance(message.get("content"), str)
+            )
+            for call in calls
+        ]
+        usage = response.json()["usage"]
+        self.assertEqual(usage["prompt_tokens"], sum(input_tokens_per_attempt))
+        self.assertEqual(
+            usage["prompt_tokens_details"]["cached_tokens"],
+            sum(tokens // 2 for tokens in input_tokens_per_attempt),
+        )
+
     async def test_max_tokens_is_forwarded_verbatim(self) -> None:
         """The proxy never edits the caller's budget on the way through."""
         for requested in (999_999, 100):

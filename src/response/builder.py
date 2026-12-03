@@ -126,6 +126,17 @@ def build_response(session: GenerationSession, content: str,
             f"({len(thinking_content)} chars): {thinking_content[:100]}..."
         )
 
+    usage = {
+        "prompt_tokens":     session.input_tokens,
+        "completion_tokens": session.token_count,
+        "total_tokens":      session.input_tokens + session.token_count,
+        "reasoning_tokens":  est_reasoning_tokens,
+    }
+    if session.cached_input_tokens is not None:
+        usage["prompt_tokens_details"] = {
+            "cached_tokens": session.cached_input_tokens,
+        }
+
     return {
         "id":      f"chatcmpl-{session.request_id}",
         "object":  "chat.completion",
@@ -138,12 +149,7 @@ def build_response(session: GenerationSession, content: str,
                 "finish_reason": "stop",
             }
         ],
-        "usage": {
-            "prompt_tokens":     session.input_tokens,
-            "completion_tokens": session.token_count,
-            "total_tokens":      session.input_tokens + session.token_count,
-            "reasoning_tokens":  est_reasoning_tokens,
-        },
+        "usage": usage,
         "de2generator": {
             "request_id":                    session.request_id,
             "recovery_attempts":             session.recovery_attempts,

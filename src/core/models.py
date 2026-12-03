@@ -47,6 +47,7 @@ class GenerationSession:
     ttft_seconds:          Optional[float] = None
     thinking_phase_duration: float = 0.0
     input_tokens:          int  = 0
+    cached_input_tokens:   Optional[int] = None
     reasoning_tokens:      int  = 0
     output_tokens:         int  = 0
     rejected_checkpoints_count: int = 0

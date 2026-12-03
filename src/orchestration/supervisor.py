@@ -106,6 +106,7 @@ class _Event:
     reasoning_tokens: int = 0
     lp: dict = field(default_factory=dict)
     prompt_tokens: int = 0
+    cached_tokens: Optional[int] = None
 
 
 @dataclass
@@ -115,6 +116,7 @@ class _Attempt:
     checkpoint_start:    int = 0            # session checkpoints when the attempt began
     start_tokens:        int = 0            # session token count when the attempt began
     prompt_tokens:       int = 0            # input tokens reported by this attempt
+    cached_tokens:       Optional[int] = None
     token_count:         int = 0            # output tokens reported by this attempt
     thinking_text:       str = ""
     response_text:       str = ""
@@ -365,7 +367,8 @@ class GenerationSupervisor:
     async def _stream(self) -> AsyncIterator[_Event]:
         """Yield backend events for the request currently held in ``current_request``."""
         async for (
-            content_chunk, reasoning_chunk, tokens, reasoning_tokens, lp_items, prompt_tokens
+            content_chunk, reasoning_chunk, tokens, reasoning_tokens, lp_items,
+            prompt_tokens, cached_tokens,
         ) in stream_from_vllm(
             self.current_request,
             self.session.request_id,
@@ -381,6 +384,7 @@ class GenerationSupervisor:
                 reasoning_tokens=reasoning_tokens,
                 lp=lp_items or {},
                 prompt_tokens=prompt_tokens,
+                cached_tokens=cached_tokens,
             )
 
     # ── per-chunk ingestion ──────────────────────────────────────────────────
@@ -411,6 +415,8 @@ class GenerationSupervisor:
         ui_update_thinking_tokens(session.request_id, event.reasoning_tokens)
         if event.prompt_tokens:
             state.prompt_tokens = max(state.prompt_tokens, int(event.prompt_tokens))
+        if event.cached_tokens is not None:
+            state.cached_tokens = int(event.cached_tokens)
 
         # Live input/reasoning/answer estimates for the header token pill
         est_reasoning, est_answer = estimate_token_split(
@@ -650,6 +656,11 @@ class GenerationSupervisor:
         )
         session.token_count = state.start_tokens + state.token_count
         session.input_tokens += state.prompt_tokens
+        # Cachetreffer über alle Versuche summieren, passend zu input_tokens.
+        if state.cached_tokens is not None:
+            session.cached_input_tokens = (
+                (session.cached_input_tokens or 0) + state.cached_tokens
+            )
 
         if state.thinking_text.strip():
             log.info(

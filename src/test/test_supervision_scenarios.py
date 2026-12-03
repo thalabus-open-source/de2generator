@@ -41,18 +41,21 @@ LOOP_BLOCK = (
 )
 
 
-def content(text: str, tokens: int = 40, prompts: int = 25) -> tuple:
-    """(content, reasoning, completion_tokens, reasoning_tokens, logprobs, prompt_tokens)"""
-    return (text, "", tokens, 0, {}, prompts)
+def content(text: str, tokens: int = 40, prompts: int = 25,
+            cached_tokens: Optional[int] = None) -> tuple:
+    """Inhaltsereignis mit Abschluss-, Eingabe- und Cache-Tokenzaehlern."""
+    return (text, "", tokens, 0, {}, prompts, cached_tokens)
 
 
-def reasoning(text: str, tokens: int = 40, reasoning_tokens: int = 40) -> tuple:
-    return ("", text, tokens, reasoning_tokens, {}, 25)
+def reasoning(text: str, tokens: int = 40, reasoning_tokens: int = 40,
+              cached_tokens: Optional[int] = None) -> tuple:
+    return ("", text, tokens, reasoning_tokens, {}, 25, cached_tokens)
 
 
-def finish(tokens: int, reasoning_tokens: int = 0, prompts: int = 25) -> tuple:
-    """Trailing usage-only event: exact counters, empty delta, must not checkpoint."""
-    return ("", "", tokens, reasoning_tokens, {}, prompts)
+def finish(tokens: int, reasoning_tokens: int = 0, prompts: int = 25,
+           cached_tokens: Optional[int] = None) -> tuple:
+    """Abschliessendes leeres Ereignis mit den exakten Backend-Zaehlern."""
+    return ("", "", tokens, reasoning_tokens, {}, prompts, cached_tokens)
 
 
 def degenerate_stream() -> list[tuple]:
@@ -178,9 +181,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                 state["count"] += 1
                 requests.append(dict(request_data))
                 endpoints.append(vllm_endpoint)
-                counters = (0, 0, 25)
+                counters = (0, 0, 25, None)
                 for event in attempts[index]:
-                    counters = (event[2], event[3], event[5])
+                    counters = (event[2], event[3], event[5], event[6])
                     yield event
                 # Backends always close a stream with a usage event; repeat the
                 # counters instead of inventing one, so accounting stays honest.

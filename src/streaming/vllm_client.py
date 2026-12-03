@@ -76,7 +76,7 @@ async def stream_from_vllm(
     with_logprobs: bool = False,
     top_logprobs: int = 5,
 ):
-    """Async generator that yields (content_chunk, reasoning_chunk, token_count, reasoning_tokens, logprobs, prompt_tokens) per SSE event.
+    """Yield content, reasoning, usage, logprobs, prompt tokens and cache hits.
 
     ``logprobs`` is ``{"r": [...], "c": [...]}``: the per-token confidence entries
     consumed by this event's reasoning (``r``) and content (``c``) chunks. Each
@@ -95,7 +95,8 @@ async def stream_from_vllm(
         vllm_endpoint: vLLM endpoint URL (e.g., "http://localhost:8000")
     
     Yields:
-        Tuple of (content_chunk, reasoning_chunk, token_count, reasoning_tokens)
+        Tupel aus Inhalt, Reasoning, Nutzungszaehlern, Logprobs, Eingabetokens und
+        zwischengespeicherten Eingabetokens pro SSE-Ereignis.
     """
     # Pass through all client parameters (transparent proxy).
     # Only strip de2generator internal markers (keys starting with "_").
@@ -135,6 +136,7 @@ async def stream_from_vllm(
     token_count  = 0
     reasoning_tokens = 0  # Track tokens consumed by thinking from vLLM usage
     prompt_tokens = 0     # Input tokens reported by the backend usage field
+    cached_tokens: Optional[int] = None
     line_count   = 0
     cum_thinking = 0
     cum_response = 0
@@ -258,6 +260,9 @@ async def stream_from_vllm(
                         token_count      = usage.get("completion_tokens", token_count)
                         reasoning_tokens = usage.get("reasoning_tokens", reasoning_tokens)
                         prompt_tokens    = usage.get("prompt_tokens", prompt_tokens)
+                        cached_tokens    = (
+                            usage.get("prompt_tokens_details") or {}
+                        ).get("cached_tokens", cached_tokens)
 
                     choices = chunk.get("choices", [])
                     if not choices and not usage:
@@ -311,7 +316,15 @@ async def stream_from_vllm(
                     cum_thinking += len(reasoning_chunk)
                     cum_response += len(content_chunk)
 
-                    yield content_chunk, reasoning_chunk, token_count, reasoning_tokens, lp_items, prompt_tokens
+                    yield (
+                        content_chunk,
+                        reasoning_chunk,
+                        token_count,
+                        reasoning_tokens,
+                        lp_items,
+                        prompt_tokens,
+                        cached_tokens,
+                    )
 
                     if finish_reason:
                         if usage:
