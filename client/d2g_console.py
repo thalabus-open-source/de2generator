@@ -66,16 +66,26 @@ def resolve_prompt(spec: str) -> tuple[str, Path]:
     return Path(path_text).name, Path(path_text)
 
 
-def read_prompt(path: Path) -> tuple[str, str]:
-    """Text wie die CLI (UTF-8, strip, nicht leer) und SHA-256 über den Dateitext wie compare_models."""
+def read_prompt_file(path: Path) -> str:
+    """Dateitext unverändert (UTF-8, Zeilenenden wie beim Lesen in compare_models)."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise PromptError(f"nicht lesbar ({type(exc).__name__})") from None
+
+
+def prompt_sha(raw: str) -> str:
+    """SHA-256 über den Prompt-Text wie compare_models (prompt_sha256 der Eval-JSONL)."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def read_prompt(path: Path) -> tuple[str, str]:
+    """Text wie die CLI (UTF-8, strip, nicht leer) und SHA-256 über den Dateitext wie compare_models."""
+    raw = read_prompt_file(path)
     text = raw.strip()
     if not text:
         raise PromptError("Datei ist leer")
-    return text, hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return text, prompt_sha(raw)
 
 
 def thousands(number: int) -> str:
@@ -103,6 +113,88 @@ Alles andere geht als Frage an das Modell, jede Frage einzeln ohne Verlauf.
 Die Prompt-Datei wird vor jeder Frage neu gelesen; ändert sie sich, kommt ein Hinweis."""
 
 
+# --- Gemeinsamer Kern von Konsole und Playground ------------------------------------------
+
+
+def check_config(config: dict, model: str = DEFAULT_MODEL) -> str:
+    """Erster Konfigurationsfehler, sonst leerer Text (Prüfung aus minimal_client.py)."""
+    if not config["token"]:
+        return "Token aus test/config.json ist leer"
+    if not config["llm_endpoint"].strip():
+        return "llm_endpoint in test/config.json ist leer"
+    problem = config_problem(config["de2generator_endpoint"].rstrip("/"), model, config["token"])
+    return (problem.replace("LLM_API_KEY", "Token aus test/config.json")
+            .replace("DE2_BASE_URL", "de2generator.endpoint in test/config.json"))
+
+
+def clean_error(text: str, config: dict) -> str:
+    """Fehlertext ohne Token und URLs (redact), zusätzlich ohne den Host des Gateways."""
+    text = redact(text, config["token"])
+    host = urlsplit(config["llm_endpoint"]).hostname
+    return text.replace(host, "<GATEWAY>") if host else text
+
+
+def send_question(config: dict, model: str, system_prompt: str, question: str, *,
+                  max_tokens: int = MAX_TOKENS, timeout: float = TIMEOUT_SECONDS,
+                  agent_name: str = AGENT_NAME) -> dict:
+    """Eine Frage über de²generator wie test/de2generator_cli.py, danach die Interaktion aus der UI-History.
+
+    Ergebnis: error (Text ohne Token, URLs und Gateway-Host; leer, wenn alles geklappt hat),
+    http_status, duration, data und message (Antwort-JSON), request_id und ui (cm.ui_summary).
+    """
+    result = {"error": "", "http_status": None, "duration": None, "data": {}, "message": {},
+              "request_id": "", "ui": {"available": False}}
+    # Request wie test/de2generator_cli.py; temperature schickt die CLI nicht
+    body = cm.request_body(model, system_prompt, question, max_tokens, None,
+                           model_endpoint=config["llm_endpoint"], agent_name=agent_name)
+    headers = {"Authorization": f"Bearer {config['token']}"}
+    started = time.perf_counter()
+    try:
+        # trust_env=False: Anfragen mit Token nie über einen System-Proxy leiten
+        with httpx.Client(base_url=config["de2generator_endpoint"].rstrip("/"),
+                          timeout=httpx.Timeout(timeout, connect=CONNECT_SECONDS), trust_env=False) as client:
+            response = client.post("/v1/chat/completions", json=body, headers=headers)
+            result["duration"] = time.perf_counter() - started
+            result["http_status"] = response.status_code
+            if response.status_code != 200:
+                result["error"] = f"HTTP {response.status_code}: {clean_error(error_text(response), config)}"
+                return result
+            try:
+                data = response.json()
+                message = data["choices"][0]["message"]
+                stats = data.get("de2generator") or {}
+                request_id = str(stats.get("request_id") or "")
+                if not isinstance(message, dict):
+                    raise TypeError("message ist kein Objekt")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                result["error"] = "Antwort hat nicht die erwartete Form"
+                return result
+            result.update(data=data, message=message, request_id=request_id)
+            # Die History schickt /ui/events ohne Token; de²generator beantwortet sie selbst
+            result["ui"] = cm.ui_summary(cm.fetch_interaction(client, request_id))
+    except httpx.HTTPError as exc:
+        result["error"] = f"de²generator nicht erreichbar ({type(exc).__name__})"
+    return result
+
+
+def attempt_info(ui: dict) -> dict:
+    """Gründe der Versuche und, in Kartenreihenfolge, erkannte InstantRAG-Aufrufe (kind „call“)
+    und eingespielte Ergebnisse (kind „result“; chars ist None bei ausgeblendeten Inhalten)."""
+    if not ui.get("available"):
+        return {"available": False, "reasons": [], "instantrag": []}
+    events = []
+    for card in ui.get("cards") or []:
+        if card.get("instantrag"):
+            events.append({"kind": "call", "call": card.get("instantrag_call") or "",
+                           "label": card.get("label") or ""})
+        elif card.get("kind") == "instantrag_result":
+            # Bei ausgeblendeten Inhalten steht statt der Ergebnisse ein Platzhalter im Text
+            text = str(card.get("text") or "")
+            events.append({"kind": "result", "chars": len(text) if text.startswith("<RESULTS>") else None})
+    reasons = [str(entry.get("reason") or "?") for entry in ui.get("llm_inputs") or []]
+    return {"available": True, "reasons": reasons, "instantrag": events}
+
+
 class Console:
     def __init__(self, config: dict, args: argparse.Namespace):
         self.config = config  # aus test/config.json, Token aufgelöst; nie ausgeben
@@ -128,23 +220,11 @@ class Console:
     def note(self, text: str) -> None:
         print(text, file=sys.stderr, flush=True)
 
-    def clean(self, text: str) -> str:
-        """Fehlertext ohne Token und URLs (redact), zusätzlich ohne den Host des Gateways."""
-        text = redact(text, self.config["token"])
-        host = urlsplit(self.config["llm_endpoint"]).hostname
-        return text.replace(host, "<GATEWAY>") if host else text
-
     # --- Einstellungen ---------------------------------------------------------------
 
     def problem(self) -> str:
-        """Erster Konfigurationsfehler, sonst leerer Text (Prüfung aus minimal_client.py)."""
-        if not self.config["token"]:
-            return "Token aus test/config.json ist leer"
-        if not self.config["llm_endpoint"].strip():
-            return "llm_endpoint in test/config.json ist leer"
-        problem = config_problem(self.base_url, self.model, self.config["token"])
-        return (problem.replace("LLM_API_KEY", "Token aus test/config.json")
-                .replace("DE2_BASE_URL", "de2generator.endpoint in test/config.json"))
+        """Erster Konfigurationsfehler, sonst leerer Text."""
+        return check_config(self.config, self.model)
 
     def prompt_label(self) -> str:
         if self.prompt_file is None:
@@ -244,38 +324,15 @@ class Console:
         system_prompt = self.current_prompt()
         if system_prompt is None:
             return
-        # Request wie test/de2generator_cli.py; temperature schickt die CLI nicht
-        body = cm.request_body(self.model, system_prompt, question, self.max_tokens, None,
-                               model_endpoint=self.config["llm_endpoint"], agent_name=AGENT_NAME)
-        headers = {"Authorization": f"Bearer {self.config['token']}"}
-        timeout = httpx.Timeout(self.timeout, connect=CONNECT_SECONDS)
-        started = time.perf_counter()
-        try:
-            # trust_env=False: Anfragen mit Token nie über einen System-Proxy leiten
-            with httpx.Client(base_url=self.base_url, timeout=timeout, trust_env=False) as client:
-                response = client.post("/v1/chat/completions", json=body, headers=headers)
-                duration = time.perf_counter() - started
-                if response.status_code != 200:
-                    self.note(f"Fehler: HTTP {response.status_code}: {self.clean(error_text(response))}")
-                    return
-                try:
-                    data = response.json()
-                    message = data["choices"][0]["message"]
-                    stats = data.get("de2generator") or {}
-                    request_id = str(stats.get("request_id") or "")
-                    if not isinstance(message, dict):
-                        raise TypeError("message ist kein Objekt")
-                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-                    self.note("Fehler: Antwort hat nicht die erwartete Form")
-                    return
-                # Die History schickt /ui/events ohne Token; de²generator beantwortet sie selbst
-                ui = cm.ui_summary(cm.fetch_interaction(client, request_id))
-        except httpx.HTTPError as exc:
-            self.note(f"Fehler: de²generator nicht erreichbar ({type(exc).__name__})")
+        result = send_question(self.config, self.model, system_prompt, question,
+                               max_tokens=self.max_tokens, timeout=self.timeout)
+        if result["error"]:
+            self.note(f"Fehler: {result['error']}")
             return
-        self.report(data, message, duration, request_id, ui)
+        self.report(result)
 
-    def report(self, data: dict, message: dict, duration: float, request_id: str, ui: dict) -> None:
+    def report(self, result: dict) -> None:
+        message = result["message"]
         reasoning = str(message.get("reasoning_content") or "").strip()
         content = str(message.get("content") or "").strip()
         if reasoning:
@@ -283,27 +340,25 @@ class Console:
             self.say(self.paint(reasoning, "reasoning"))
         self.say(self.paint(LABELS["content"], "label"))
         self.say(content or "(leer)")
-        print_stats(data, message, duration)  # wie chat.py: Dauer, recovery_attempts, Tokens
-        self.say(f"request_id: {request_id or '–'}")
-        for line in self.ui_lines(ui):
+        print_stats(result["data"], message, result["duration"])  # wie chat.py: Dauer, recovery_attempts, Tokens
+        self.say(f"request_id: {result['request_id'] or '–'}")
+        for line in self.ui_lines(attempt_info(result["ui"])):
             self.say(line)
         self.say(f"Details: {self.ui_url}")
         self.say()
 
-    def ui_lines(self, ui: dict) -> list[str]:
-        """Versuche mit Grund und InstantRAG-Karten aus der UI-History (cm.ui_summary)."""
-        if not ui.get("available"):
+    def ui_lines(self, info: dict) -> list[str]:
+        """Versuche mit Grund und InstantRAG-Karten (attempt_info) als Textzeilen."""
+        if not info["available"]:
             return ["UI-History: nicht verfügbar (Interaktion nicht gefunden)"]
-        reasons = [str(entry.get("reason") or "?") for entry in ui.get("llm_inputs") or []]
+        reasons = info["reasons"]
         lines = [f"Versuche: {len(reasons)} ({' → '.join(reasons)})" if reasons else "Versuche: keine Angaben"]
-        for card in ui.get("cards") or []:
-            if card.get("instantrag"):
-                call = card.get("instantrag_call") or "(Aufruf ausgeblendet)"
-                lines.append(f"InstantRAG: {self.paint(call, 'call')}  [{card.get('label')}]")
-            elif card.get("kind") == "instantrag_result":
-                # Bei ausgeblendeten Inhalten steht statt der Ergebnisse ein Platzhalter im Text
-                text = str(card.get("text") or "")
-                size = f"{thousands(len(text))} Zeichen " if text.startswith("<RESULTS>") else ""
+        for event in info["instantrag"]:
+            if event["kind"] == "call":
+                call = event["call"] or "(Aufruf ausgeblendet)"
+                lines.append(f"InstantRAG: {self.paint(call, 'call')}  [{event['label']}]")
+            else:
+                size = f"{thousands(event['chars'])} Zeichen " if event["chars"] is not None else ""
                 lines.append(f"InstantRESULT: {size}eingespielt")
         return lines
 

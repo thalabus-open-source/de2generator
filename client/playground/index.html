@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>d2g Playground</title>
+<style>
+/* Farben wie die de²generator-UI (src/static/styles/ui.css, dunkles Thema) */
+:root{--bg:#12131a;--bg-card:#1e2030;--bg-card-hdr:#24283b;--text:#cdd6f4;--text-dim:#6c7086;--border:#313244;
+  --accent:#89b4fa;--ok:#a6e3a1;--err:#f38ba8;--edit:#fab387;--call:#fed7aa}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;
+  display:flex;flex-direction:column;font-size:14px}
+header{display:flex;align-items:center;gap:14px;padding:8px 14px;background:var(--bg-card-hdr);border-bottom:1px solid var(--border)}
+header h1{font-size:1rem;font-weight:700}
+.dim{color:var(--text-dim)}
+.small{font-size:.78rem}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--text-dim);margin-right:6px;vertical-align:middle}
+.dot.ok{background:var(--ok)}
+.dot.down{background:var(--err)}
+main{flex:1;display:grid;grid-template-columns:minmax(400px,44%) 1fr;min-height:0}
+#left{overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:12px;border-right:1px solid var(--border)}
+#right{display:flex;flex-direction:column;min-height:0}
+.box{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+label,.lbl{display:block;font-size:.7rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--text-dim);margin:8px 0 4px}
+.row{display:grid;grid-template-columns:1fr 1.4fr;gap:10px}
+.row label{margin-top:0}
+select,input,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit}
+textarea{font-family:Consolas,monospace;font-size:.8rem;resize:vertical;line-height:1.4}
+#model-free{margin-top:6px}
+.prompt-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.edited{color:var(--edit);font-weight:700}
+button{background:var(--accent);color:#11111b;border:0;border-radius:6px;padding:7px 16px;font:inherit;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+button.link{background:transparent;color:var(--accent);padding:0;font-weight:400;font-size:.78rem;white-space:nowrap}
+.send-row{display:flex;align-items:center;gap:12px;margin-top:8px}
+.error{color:var(--err);margin-top:8px;white-space:pre-wrap}
+.card-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.badge{display:inline-block;border:1px solid var(--border);border-radius:10px;padding:1px 8px;font-size:.75rem;background:var(--bg-card-hdr)}
+.badge.edited{border-color:var(--edit);color:var(--edit);font-weight:400}
+.q{margin-top:8px;font-style:italic}
+.answer{white-space:pre-wrap;line-height:1.45}
+details{margin-top:8px}
+summary{cursor:pointer;color:var(--text-dim);font-size:.8rem}
+.reasoning{white-space:pre-wrap;color:var(--text-dim);font-size:.82rem;line-height:1.4;margin-top:6px;max-height:320px;overflow-y:auto}
+mark{background:var(--call);color:#1f2937;border-radius:3px;padding:0 3px;font-family:Consolas,monospace;font-size:.78rem}
+.call{margin:2px 0;overflow-wrap:anywhere}
+.meta{margin-top:8px}
+.run{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:baseline;padding:5px 6px;border-radius:6px;cursor:pointer}
+.run:hover{background:var(--bg-card-hdr)}
+.run.active{outline:1px solid var(--accent)}
+.run .text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.right-head{display:flex;align-items:center;gap:12px;padding:8px 14px;border-bottom:1px solid var(--border)}
+.right-head a{color:var(--accent);font-size:.8rem;margin-left:auto}
+#ui-wait{padding:20px}
+iframe{flex:1;width:100%;border:0;background:var(--bg)}
+@media (max-width:1000px){main{grid-template-columns:1fr}#right{height:70vh}}
+</style>
+</head>
+<body>
+<header>
+  <h1>d2g Playground</h1>
+  <span class="dim small" id="agent"></span>
+  <span class="small" style="margin-left:auto"><span class="dot" id="status-dot"></span><span id="status-text">de²generator: wird geprüft …</span></span>
+</header>
+<main>
+<section id="left">
+  <div class="box">
+    <div class="row">
+      <div>
+        <label for="model-select">Modell</label>
+        <select id="model-select"></select>
+        <input id="model-free" placeholder="Modell-ID eingeben" hidden>
+      </div>
+      <div>
+        <label for="prompt-select">System-Prompt</label>
+        <select id="prompt-select"></select>
+      </div>
+    </div>
+    <div class="prompt-head">
+      <label for="prompt-text">Prompt-Text <span id="prompt-state" class="small" style="text-transform:none;letter-spacing:0;font-weight:400"></span></label>
+      <button class="link" id="prompt-reset" type="button">Datei neu laden</button>
+    </div>
+    <textarea id="prompt-text" rows="10" spellcheck="false"></textarea>
+    <label for="question">Frage</label>
+    <textarea id="question" rows="3" placeholder="z. B. Where does Bob the Cat live?"></textarea>
+    <div class="send-row">
+      <button id="send" type="button">Senden</button>
+      <span class="dim small">Strg+Enter</span>
+      <span class="dim small" id="running"></span>
+    </div>
+    <div class="error" id="error" hidden></div>
+  </div>
+  <div id="result"></div>
+  <div class="box">
+    <span class="lbl" style="margin-top:0">Verlauf dieser Sitzung</span>
+    <div id="history"></div>
+  </div>
+</section>
+<section id="right">
+  <div class="right-head">
+    <span>de²generator – Live-Ansicht</span>
+    <a id="ui-link" target="_blank" rel="noopener">in neuem Tab öffnen</a>
+  </div>
+  <div id="ui-wait" class="dim">de²generator ist nicht erreichbar. Neuer Versuch alle 5 Sekunden …</div>
+  <iframe id="ui-frame" title="de²generator Live-Ansicht" hidden></iframe>
+</section>
+</main>
+<script>
+'use strict';
+// Der Browser sieht nur, was /api/config liefert: Modelle, Prompts, UI-Adresse; nie Token oder Gateway.
+const FREE = '__frei__';
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? '').replace(/[&<>"']/g,
+  c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const short = sha => (sha || '').slice(0, 12);
+const cut = (text, n) => (text.length > n ? text.slice(0, n) + ' …' : text);
+const seconds = run => (run.duration_s != null ? `${run.duration_s.toFixed(1)} s` : '');
+
+let config = null;
+let promptName = '';
+let fileSha = '';      // SHA-256 der Prompt-Datei beim Laden
+let runs = [];
+let shownSeq = null;
+let frameLoaded = false;
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  let data = null;
+  try { data = await response.json(); } catch { /* keine JSON-Antwort */ }
+  if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+  return data;
+}
+
+// Gleicher SHA-256 wie im Backend (über den UTF-8-Text); 127.0.0.1 gilt als sicherer Kontext
+async function sha256(text) {
+  if (!window.crypto?.subtle) return '';
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function showError(message) {
+  $('error').textContent = message ? `Fehler: ${message}` : '';
+  $('error').hidden = !message;
+}
+
+function currentModel() {
+  return $('model-select').value === FREE ? $('model-free').value.trim() : $('model-select').value;
+}
+
+async function promptEdited() {
+  return (await sha256($('prompt-text').value)) !== fileSha;
+}
+
+async function updatePromptState() {
+  const sha = await sha256($('prompt-text').value);
+  $('prompt-state').innerHTML = sha === fileSha
+    ? `· unverändert · SHA ${short(sha)}`
+    : `· <span class="edited">geändert</span> · SHA ${short(sha)} (Datei ${short(fileSha)})`;
+}
+
+async function loadPrompt(name) {
+  const data = await api(`/api/prompt?name=${encodeURIComponent(name)}`);
+  promptName = name;
+  fileSha = data.sha256;
+  $('prompt-text').value = data.text;
+  $('prompt-select').value = name;
+  await updatePromptState();
+}
+
+function promptBadge(run) {
+  const title = run.prompt_edited ? 'Prompt gegenüber der Datei geändert' : 'Prompt wie in der Datei';
+  const text = run.prompt_edited
+    ? `${run.prompt_name} · geändert · ${short(run.prompt_sha256)}`
+    : `${run.prompt_name} · ${short(run.prompt_sha256)}`;
+  return `<span class="badge${run.prompt_edited ? ' edited' : ''}" title="${title}">${esc(text)}</span>`;
+}
+
+function instantragHtml(run) {
+  const items = (run.instantrag || []).map(event => event.kind === 'call'
+    ? `<div class="call"><mark>${esc(event.call || '(Aufruf ausgeblendet)')}</mark> <span class="dim small">${esc(event.label)}</span></div>`
+    : `<div class="dim small">InstantRESULT: ${event.chars != null ? `${event.chars.toLocaleString('de-DE')} Zeichen ` : ''}eingespielt</div>`);
+  if (items.length) return items.join('');
+  // Ohne UI-History ist unbekannt, ob ein Aufruf erkannt wurde
+  return `<span class="dim">${run.ui_available ? 'kein Aufruf erkannt' : '–'}</span>`;
+}
+
+function showRun(run) {
+  shownSeq = run.seq;
+  const attempts = run.attempts?.length
+    ? `${run.attempts.length} (${run.attempts.map(esc).join(' → ')})`
+    : (run.ui_available ? 'keine Angaben' : 'UI-History nicht verfügbar');
+  const answer = run.error
+    ? `<div class="error">Fehler: ${esc(run.error)}</div>`
+    : `<span class="lbl">Antwort</span><div class="answer">${esc(run.answer) || '<span class="dim">(leer)</span>'}</div>`;
+  const reasoning = run.reasoning
+    ? `<details><summary>Reasoning (${run.reasoning.length.toLocaleString('de-DE')} Zeichen)</summary><div class="reasoning">${esc(run.reasoning)}</div></details>`
+    : '';
+  $('result').innerHTML = `<div class="box">
+    <div class="card-head"><b>#${run.seq}</b><span>${esc(run.model)}</span>${promptBadge(run)}<span class="dim small" style="margin-left:auto">${seconds(run)}</span></div>
+    <div class="q">${esc(run.question)}</div>
+    ${answer}${reasoning}
+    <span class="lbl">Versuche</span><div>${attempts}</div>
+    <span class="lbl">Erkannter Aufruf</span>${instantragHtml(run)}
+    <div class="meta dim small">request_id ${esc(run.request_id || '–')} · recovery_attempts ${esc(run.recovery_attempts ?? '–')} · ${esc(run.ts)}</div>
+  </div>`;
+}
+
+function renderHistory() {
+  if (!runs.length) {
+    $('history').innerHTML = '<span class="dim small">noch keine Läufe</span>';
+    return;
+  }
+  $('history').innerHTML = [...runs].reverse().map(run => `
+    <div class="run${run.seq === shownSeq ? ' active' : ''}" data-seq="${run.seq}">
+      <span class="dim small">#${run.seq} ${esc(run.ts.slice(11))}</span>
+      <span class="text">${esc(run.model)} ${promptBadge(run)} ${esc(cut(run.question, 50))} → ${run.error ? '<span class="error">Fehler</span>' : esc(cut(run.answer, 70))}</span>
+      <span class="dim small">${seconds(run)}</span>
+    </div>`).join('');
+}
+
+async function send() {
+  if ($('send').disabled) return;
+  showError('');
+  const body = {model: currentModel(), prompt_name: promptName, prompt_text: $('prompt-text').value,
+                question: $('question').value};
+  if (!body.model) return showError('Modell fehlt');
+  if (!body.question.trim()) return showError('Frage fehlt');
+  $('send').disabled = true;
+  const started = Date.now();
+  const tick = () => { $('running').textContent = `läuft … ${Math.round((Date.now() - started) / 1000)} s`; };
+  tick();
+  const timer = setInterval(tick, 500);
+  try {
+    const run = await api('/api/ask', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                       body: JSON.stringify(body)});
+    runs.push(run);
+    showRun(run);
+    renderHistory();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    clearInterval(timer);
+    $('running').textContent = '';
+    $('send').disabled = false;
+  }
+}
+
+// Rechts erst laden, wenn de²generator antwortet (/health); danach lädt die UI selbst nach
+async function checkStatus() {
+  try {
+    const data = await api('/api/status');
+    $('status-dot').className = `dot ${data.de2generator ? 'ok' : 'down'}`;
+    $('status-text').textContent = data.de2generator ? 'de²generator läuft' : 'de²generator nicht erreichbar';
+    if (data.de2generator && !frameLoaded) {
+      frameLoaded = true;
+      $('ui-frame').src = config.ui_url;
+      $('ui-frame').hidden = false;
+      $('ui-wait').hidden = true;
+    }
+  } catch {
+    $('status-dot').className = 'dot down';
+    $('status-text').textContent = 'Playground-Backend nicht erreichbar';
+  }
+}
+
+async function confirmDiscard() {
+  return !(await promptEdited()) || confirm('Änderungen am Prompt verwerfen?');
+}
+
+$('model-select').addEventListener('change', () => {
+  $('model-free').hidden = $('model-select').value !== FREE;
+  if (!$('model-free').hidden) $('model-free').focus();
+});
+$('prompt-select').addEventListener('change', async event => {
+  const name = event.target.value;
+  if (!(await confirmDiscard())) { event.target.value = promptName; return; }
+  loadPrompt(name).catch(err => showError(err.message));
+});
+$('prompt-reset').addEventListener('click', async () => {
+  if (await confirmDiscard()) loadPrompt(promptName).catch(err => showError(err.message));
+});
+let stateTimer = null;
+$('prompt-text').addEventListener('input', () => {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(updatePromptState, 150);
+});
+$('send').addEventListener('click', send);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    send();
+  }
+});
+$('history').addEventListener('click', event => {
+  const row = event.target.closest('.run');
+  const run = row && runs.find(item => item.seq === Number(row.dataset.seq));
+  if (run) { showRun(run); renderHistory(); }
+});
+
+async function init() {
+  config = await api('/api/config');
+  $('agent').textContent = `agent_name ${config.agent_name} · max_tokens ${config.max_tokens}`;
+  $('model-select').innerHTML = config.models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('')
+    + `<option value="${FREE}">andere …</option>`;
+  $('model-select').value = config.default_model;
+  $('prompt-select').innerHTML = config.prompts.map(p =>
+    `<option value="${esc(p.name)}">${esc(p.name === p.file ? p.file : `${p.name} – ${p.file}`)}</option>`).join('');
+  $('ui-link').href = config.ui_url;
+  await loadPrompt(config.default_prompt);
+  runs = await api('/api/runs');
+  if (runs.length) showRun(runs[runs.length - 1]);
+  renderHistory();
+  checkStatus();
+  setInterval(checkStatus, 5000);
+}
+
+init().catch(err => showError(err.message));
+</script>
+</body>
+</html>
