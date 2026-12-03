@@ -128,7 +128,8 @@ def plan_order(questions, models, runs: int) -> list[tuple[int, Question, str]]:
 
 
 def request_body(model: str, system_prompt: str, question: str,
-                 max_tokens: int | None, temperature: float | None, *, model_endpoint: str) -> dict:
+                 max_tokens: int | None, temperature: float | None, *, model_endpoint: str,
+                 agent_name: str = AGENT_NAME) -> dict:
     body = {
         "model": model,
         "messages": [
@@ -136,7 +137,7 @@ def request_body(model: str, system_prompt: str, question: str,
             {"role": "user", "content": question},
         ],
         # wie test/de2generator_cli.py; ohne model_endpoint nimmt de²generator VLLM_BASE_URL
-        "de2generator": {"model_endpoint": model_endpoint, "agent_name": AGENT_NAME},
+        "de2generator": {"model_endpoint": model_endpoint, "agent_name": agent_name},
     }
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -179,6 +180,8 @@ def ui_summary(interaction: dict | None) -> dict:
             "kind": str(card.get("kind") or ""),
             "label": str(card.get("label") or ""),
             "instantrag": bool(card.get("instantrag")),
+            # erkannter <RAG .../>-Aufruf; fehlt bei ausgeblendeten Inhalten (UI_SHOW_CONTENT)
+            "instantrag_call": str(card.get("instantrag_call") or ""),
             "text": str(card.get("text") or ""),
         }
         for card in interaction.get("checkpoints") or []

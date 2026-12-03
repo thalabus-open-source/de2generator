@@ -69,6 +69,18 @@ def test_body_nur_mit_gesetzten_parametern():
     assert body["de2generator"] == {"model_endpoint": ENDPOINT, "agent_name": cm.AGENT_NAME}
     body = cm.request_body("m", "SYS", "Q?", 2048, 0.2, model_endpoint=ENDPOINT)
     assert body["max_tokens"] == 2048 and body["temperature"] == 0.2
+    body = cm.request_body("m", "SYS", "Q?", None, None, model_endpoint=ENDPOINT, agent_name="d2g-console")
+    assert body["de2generator"] == {"model_endpoint": ENDPOINT, "agent_name": "d2g-console"}
+
+
+def test_ui_summary_nimmt_den_erkannten_call_mit():
+    interaction = {"checkpoints": [
+        {"kind": "thinking", "label": "thinking @ CHAR- 191", "instantrag": True,
+         "instantrag_call": BOB_CALL, "text": f"I must obtain {BOB_CALL}"},
+        {"kind": "thinking", "label": "thinking @ CHAR- 20", "text": "no call here"},
+    ], "llm_inputs": []}
+    cards = cm.ui_summary(interaction)["cards"]
+    assert [card["instantrag_call"] for card in cards] == [BOB_CALL, ""]
 
 
 # --- Heuristik je Frage ------------------------------------------------------------------
