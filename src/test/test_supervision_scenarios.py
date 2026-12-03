@@ -418,6 +418,31 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(llm_inputs[1]["messages"][2]["preview"]), 200,
                         "the results are shortened, not copied")
 
+    async def test_ui_cards_keep_full_thinking_and_name_the_call(self) -> None:
+        """A shortened thinking card carries its full text, the InstantRAG card names the
+        detected call, and the UI record holds every attempt and the full results."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True),
+                    patch.object(supervisor_module, "THINKING_SNIPPET_CHARS", 40))
+        _, session, requests, _ = await self._run(
+            [[reasoning(f"{THOUGHT} So I must obtain {call} now.\n\n", tokens=30, reasoning_tokens=30),
+              content("One moment, please. Retrieving the required information.")],
+             [content(ANSWER), finish(30)]])
+        self.assertEqual(len(requests), 2)
+        interaction = _ui_find(session.request_id)
+        rag_card = next(card for card in interaction["checkpoints"] if card.get("instantrag"))
+        self.assertEqual(rag_card["instantrag_call"], call)
+        self.assertEqual(len(rag_card["text"]), 40)
+        self.assertNotIn(call, rag_card["text"], "the call lies beyond the shortened text")
+        self.assertTrue(rag_card["full_text"].startswith(rag_card["text"]))
+        self.assertIn(call, rag_card["full_text"])
+        result_card = next(card for card in interaction["checkpoints"]
+                           if card["kind"] == "instantrag_result")
+        self.assertEqual(result_card["text"], self._last_message(requests[1]), "the complete results")
+        self.assertEqual([entry["reason"] for entry in interaction["llm_inputs"]],
+                         ["initial", "instantrag"])
+        self.assertTrue(interaction["llm_inputs"][1]["messages"][-1]["preview"].startswith("<RESULTS>"))
+
     async def test_semantic_updates_target_the_submitted_card(self) -> None:
         """Verdicts are addressed by UI card index: UI-only cards (the InstantRAG result,
         a rejection) must not shift them onto a neighbouring card."""

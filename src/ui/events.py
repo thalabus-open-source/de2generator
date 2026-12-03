@@ -275,9 +275,14 @@ def ui_add_checkpoint(
     label: str,
     text: str,
     entropy: Optional[float] = None,
-    token_lps: Optional[list] = None
+    token_lps: Optional[list] = None,
+    full_text: Optional[str] = None,
 ) -> Optional[int]:
-    """Add a checkpoint to an interaction and broadcast to UI; returns its UI index."""
+    """Add a checkpoint to an interaction and broadcast to UI; returns its UI index.
+
+    ``full_text`` is the complete block when ``text`` is a shortened snippet; the UI
+    shows it when the card is expanded. It is left out while UI_SHOW_CONTENT is off.
+    """
     interaction = _ui_find(request_id)
     if interaction is None:
         return None
@@ -286,6 +291,8 @@ def ui_add_checkpoint(
     cp = {"kind": kind, "label": label, "text": displayed_text, "time": time.time(), "entropy": entropy}
     if token_lps:
         cp["token_lps"] = token_lps
+    if UI_SHOW_CONTENT and full_text and full_text != text:
+        cp["full_text"] = full_text
     interaction["checkpoints"].append(cp)
     _ui_broadcast({"type": "checkpoint", "request_id": request_id, "checkpoint": cp})
     # If this is a rejection, also broadcast updated rejection count
@@ -295,13 +302,22 @@ def ui_add_checkpoint(
     return len(interaction["checkpoints"]) - 1
 
 
-def ui_mark_checkpoint_instantrag(request_id: str, cp_idx: int) -> None:
-    """Flag a checkpoint as containing a <RAG> tag and broadcast to UI."""
+def ui_mark_checkpoint_instantrag(request_id: str, cp_idx: int, call: Optional[str] = None) -> None:
+    """Flag a checkpoint as containing a <RAG> tag and broadcast to UI.
+
+    ``call`` is the detected <RAG .../> call, so the UI can highlight it. Like the
+    card text it carries content, so it is left out while UI_SHOW_CONTENT is off.
+    """
     interaction = _ui_find(request_id)
     if interaction is None or not 0 <= cp_idx < len(interaction["checkpoints"]):
         return
-    interaction["checkpoints"][cp_idx]["instantrag"] = True
-    _ui_broadcast({"type": "checkpoint_instantrag_update", "request_id": request_id, "cp_idx": cp_idx})
+    cp = interaction["checkpoints"][cp_idx]
+    cp["instantrag"] = True
+    event = {"type": "checkpoint_instantrag_update", "request_id": request_id, "cp_idx": cp_idx}
+    if UI_SHOW_CONTENT and call:
+        cp["instantrag_call"] = call
+        event["call"] = call
+    _ui_broadcast(event)
 
 
 def ui_add_llm_input(

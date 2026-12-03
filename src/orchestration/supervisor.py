@@ -562,7 +562,7 @@ class GenerationSupervisor:
         ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR- {state.thinking_char_count}{_entropy_suffix(entropy)}",
-            snippet, entropy, token_lps=state.pending_lp_r,
+            snippet, entropy, token_lps=state.pending_lp_r, full_text=thinking_chunk,
         )
         state.pending_lp_r = []
         log.info(f"[{session.request_id}] Checkpoint saved (entropy={_entropy_display(entropy)})")
@@ -601,7 +601,7 @@ class GenerationSupervisor:
             return
         call = find_rag_call(block_text)
         if ui_cp_idx is not None and call is not None:
-            ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx)
+            ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx, call)
         if self._instantrag_done or state.instantrag_call is not None:
             return
         results = mock_rag_results(call) if call else None
@@ -826,6 +826,7 @@ class GenerationSupervisor:
         ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR-{len(state.thinking_text)} (attempt {attempt + 1})", snippet,
+            full_text=state.thinking_text,
         )
         self._instantrag(ui_cp_idx, state.thinking_text, state)
         log.info(
@@ -1165,6 +1166,7 @@ class GenerationSupervisor:
         ui_cp_idx = ui_add_checkpoint(
             session.request_id, "thinking",
             f"thinking @ CHAR- {len(state.thinking_text)} (consolidated)", snippet,
+            full_text=state.thinking_text,
         )
         log.info(
             f"[{session.request_id}] Consolidated thinking checkpoint added "

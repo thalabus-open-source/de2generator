@@ -4,7 +4,7 @@
 
 import { THINKING_CHARS_PER_TOKEN } from '/ui/scripts/config.js';
 import { panel, emptyEl, store } from '/ui/scripts/state.js';
-import { checkpointHtml } from '/ui/scripts/utils/logprobs.js';
+import { checkpointHtml, LP } from '/ui/scripts/utils/logprobs.js';
 import { esc, autoScrollIfNeeded } from '/ui/scripts/utils/dom.js';
 import { tokenPillHtml, resetTotals } from '/ui/scripts/utils/totals.js';
 
@@ -65,11 +65,69 @@ export function toggleLlmInRow(id, rowIndex, e) {
 
 export function toggleCheckpointText(id, cpIndex, e) {
   if (e) e.stopPropagation();
+  // Selecting text inside a card must not toggle it; the button always toggles
+  if (e && e.target?.tagName !== 'BUTTON' && String(window.getSelection?.() ?? '')) return;
   const d = store.get(id);
   if (!d) return;
   d.checkpointTextExpanded = d.checkpointTextExpanded || {};
   d.checkpointTextExpanded[cpIndex] = !d.checkpointTextExpanded[cpIndex];
+  // Rendering replaces the checkpoint list; keep the reader's place in it
+  const listOf = () => document.getElementById('card-' + id)?.querySelector('.checkpoints');
+  const listTop = listOf()?.scrollTop;
   renderCard(d);
+  const list = listOf();
+  if (list && listTop !== undefined) list.scrollTop = listTop;
+}
+
+// InstantRESULT cards show this many characters until they are expanded
+const CARD_PREVIEW_CHARS = 250;
+
+/**
+ * Escaped text with the detected InstantRAG call highlighted, or null when the
+ * call is not part of the text shown.
+ */
+function highlightCall(text, call) {
+  const at = call ? text.indexOf(call) : -1;
+  if (at < 0) return null;
+  return esc(text.slice(0, at)) + `<mark class="rag-call">${esc(call)}</mark>` + esc(text.slice(at + call.length));
+}
+
+/**
+ * One row per LLM call (llm_inputs): attempt, restart, reason and the messages it
+ * received as role, length and shortened preview. The <RESULTS> message is highlighted.
+ */
+function attemptRowHtml(entry) {
+  const messages = entry.messages || [];
+  const rows = messages.map(m => {
+    const preview = m.preview || '';
+    const results = preview.startsWith('<RESULTS>') ? ' results' : '';
+    return `<div class="attempt-msg${results}"><span class="attempt-role">${esc(String(m.role || ''))}</span>`
+      + `<span class="attempt-chars">${(Number(m.chars) || 0).toLocaleString('en-US')} chars</span>`
+      + `<span class="attempt-preview">${esc(preview)}</span></div>`;
+  }).join('');
+  const reason = String(entry.reason || '');
+  const title = `LLM-IN · attempt ${(entry.attempt ?? 0) + 1} · restart ${entry.restart ?? 0} · ${reason}`;
+  const count = `${messages.length} message${messages.length !== 1 ? 's' : ''}`;
+  return `<div class="cp attempt${reason === 'instantrag' ? ' instantrag' : ''}">`
+    + `<div class="cp-hdr"><div class="cpl">${esc(title)}</div><div class="cp-badges"><span class="attempt-count">${count}</span></div></div>`
+    + `${rows}</div>`;
+}
+
+/**
+ * Put each attempt row before the first card created after the attempt started.
+ * Both carry server timestamps, and an attempt is recorded before its stream opens.
+ */
+function withAttemptRows(d, cards) {
+  const inputs = [...(d.llm_inputs || [])].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  const out = [];
+  let next = 0;
+  cards.forEach((html, i) => {
+    const cpTime = d.checkpoints[i]?.time ?? Infinity;
+    while (next < inputs.length && (inputs[next].time ?? 0) <= cpTime) out.push(attemptRowHtml(inputs[next++]));
+    out.push(html);
+  });
+  while (next < inputs.length) out.push(attemptRowHtml(inputs[next++]));
+  return out.join('');
 }
 
 /**
@@ -231,7 +289,7 @@ export function renderCard(d) {
   
   if (d.expanded) {
     // Expanded view: show checkpoints
-    let html = d.checkpoints.map((cp, cpIndex) => {
+    const cards = d.checkpoints.map((cp, cpIndex) => {
       let statusBadge = '';
       if (cp.kind === 'ok') statusBadge = `<span class="cp-status ok-status">✓ OK</span>`;
       else if (cp.kind === 'instantrag_result') statusBadge = `<span class="instantrag-badge" title="Mock RAG result supplied to the resumed request">InstantRESULT</span>`;
@@ -282,25 +340,42 @@ export function renderCard(d) {
       const checkpointText = cp.original_text && cp.translation_language
         ? cp.original_text
         : cp.text ?? '';
+      // full_text: the complete block when the server sent a shortened snippet (long thinking)
+      const fullText = cp.full_text && !cp.translation_language ? cp.full_text : checkpointText;
       const checkpointTextExpanded = Boolean(d.checkpointTextExpanded?.[cpIndex]);
-      const checkpointTextIsExpandable = cp.kind === 'instantrag_result' && checkpointText.length > 250;
-      const displayedCheckpointText = checkpointTextIsExpandable && !checkpointTextExpanded
-        ? checkpointText.slice(0, 250)
-        : checkpointText;
+      const cutInUi = cp.kind === 'instantrag_result' && fullText.length > CARD_PREVIEW_CHARS;
+      const checkpointTextIsExpandable = cutInUi || fullText.length > checkpointText.length;
+      const displayedCheckpointText = checkpointTextExpanded
+        ? fullText
+        : cutInUi ? fullText.slice(0, CARD_PREVIEW_CHARS) : checkpointText;
+      const hiddenChars = (fullText.length - displayedCheckpointText.length).toLocaleString('en-US');
       const checkpointTextToggle = checkpointTextIsExpandable
-        ? `<button class="llm-in-row-toggle${checkpointTextExpanded ? ' expanded' : ''}" onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)">${checkpointTextExpanded ? 'collapse' : '...'}</button>`
+        ? `<button class="llm-in-row-toggle${checkpointTextExpanded ? ' expanded' : ''}" onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)">${checkpointTextExpanded ? 'collapse' : `… +${hiddenChars} chars`}</button>`
         : '';
-      const checkpointContent = `${checkpointHtml(cp, displayedCheckpointText)}${checkpointTextToggle}`;
-      
+      // InstantRAG: highlight the detected call in place; with logprob colouring or when
+      // the call lies outside the shown text, name it in a line of its own
+      const call = cp.instantrag ? cp.instantrag_call || '' : '';
+      const highlighted = call && !LP.enabled ? highlightCall(displayedCheckpointText, call) : null;
+      const callLine = call && highlighted === null
+        ? `<div class="rag-call-line">detected call: <mark class="rag-call">${esc(call)}</mark></div>`
+        : '';
+      const checkpointContent = `${callLine}${highlighted ?? checkpointHtml(cp, displayedCheckpointText)}${checkpointTextToggle}`;
+      // A shortened card opens and closes with a click anywhere on it
+      const cardClass = `cp ${cp.kind}${checkpointTextIsExpandable ? ' expandable' : ''}`;
+      const cardClick = checkpointTextIsExpandable
+        ? ` onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)"`
+        : '';
+
       // If translated, show both original (green) and translated (purple) blocks
       if (cp.original_text && cp.translation_language) {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`
+        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`
           + `<div class="cp translated"><div class="cp-hdr"><div class="cpl">Translated (${cp.translation_language})</div><div class="cp-badges">${translationBadge}</div></div>${esc(cp.text)}</div>`;
       } else {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`;
+        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`;
       }
-    }).join('');
-    
+    });
+    let html = withAttemptRows(d, cards);
+
     if (d.status === 'in_progress') {
       html += `<div class="cp spinner-row"><div class="spin"></div>generating…</div>`;
     }

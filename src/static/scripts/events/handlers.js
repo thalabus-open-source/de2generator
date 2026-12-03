@@ -113,7 +113,20 @@ function handleEventInner(ev) {
     autoScrollIfNearBottom(panel, 250);
     return;
   }
-  
+
+  // What one attempt sent to the LLM; the card shows it as an attempt row
+  if (t === 'llm_input') {
+    const d = store.get(ev.request_id);
+    if (!d) return;
+    d.llm_inputs = d.llm_inputs || [];
+    d.llm_inputs.push(ev.llm_input);
+    if (d.expanded) {
+      renderCard(d);
+    }
+    autoScrollIfNearBottom(panel, 250);
+    return;
+  }
+
   if (t === 'stats_update') {
     const d = store.get(ev.request_id);
     if (!d) return;
@@ -177,6 +190,9 @@ function handleEventInner(ev) {
     if (!d) return;
     if (d.checkpoints && ev.cp_idx >= 0 && ev.cp_idx < d.checkpoints.length) {
       d.checkpoints[ev.cp_idx].instantrag = true;
+      if (ev.call) {
+        d.checkpoints[ev.cp_idx].instantrag_call = ev.call;
+      }
     }
     if (d.expanded) {
       renderCard(d);
