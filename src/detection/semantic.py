@@ -124,6 +124,13 @@ class SemanticLLMAvailabilityTracker:
 # Global semantic LLM availability tracker
 _semantic_llm_tracker = SemanticLLMAvailabilityTracker()
 
+# UI report for a check that never got a verdict (detector shut down first)
+ABORTED_VERDICT = "unclear"
+ABORTED_REASON = "aborted"
+ABORTED_TOOLTIP = (
+    "check aborted (detector restarted or request finished)"
+)
+
 
 class SemanticProgressDetector:
     """Detects semantic degeneration via an external verifier LLM.
@@ -139,12 +146,13 @@ class SemanticProgressDetector:
         self._lock = threading.Lock()
         # local_cp_idx -> "yes" | "no" | "unclear" | None (None = pending)
         self._results: dict = {}
-        # local_cp_idx -> global session checkpoint index (for UI broadcasts)
+        # local_cp_idx -> UI checkpoint index (position in the interaction's card list)
         self._global_idx: dict = {}
         self._rollback_triggered = False
         self._rollback_local_idx: Optional[int] = None
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="semantic-v")
         self._shutdown = False
+        self._ui_update_callback = None  # used by shutdown() to report open checks
     
     def submit(self, local_cp_idx: int, new_block: str, context: str, global_cp_idx: int, ui_update_callback) -> None:
         """Queue a checkpoint for async semantic validation. Returns immediately.
@@ -153,12 +161,14 @@ class SemanticProgressDetector:
             local_cp_idx: Local checkpoint index
             new_block: New text block to validate
             context: Previous context
-            global_cp_idx: Global session checkpoint index
+            global_cp_idx: UI checkpoint index as returned by ui_add_checkpoint (used only
+                for UI updates; it differs from the session index once UI-only cards exist)
             ui_update_callback: Callback for UI updates (ui_update_checkpoint_semantic)
         """
         with self._lock:
             if self._shutdown:
                 return
+            self._ui_update_callback = ui_update_callback
             self._global_idx[local_cp_idx] = global_cp_idx
             if len(new_block.strip()) < SEMANTIC_MIN_BLOCK_CHARS:
                 # Block too short — skip, treat as unclear
@@ -300,9 +310,30 @@ class SemanticProgressDetector:
             return self._rollback_local_idx
     
     def shutdown(self) -> None:
-        """Shutdown the executor."""
+        """Shutdown the executor and report checks that are still open to the UI.
+
+        Queued checks are cancelled and running ones drop their verdict in
+        ``_validate``, so their cards would show "pending" forever. They are reported
+        as ABORTED_VERDICT/ABORTED_REASON instead. ``_results`` is not touched,
+        so the three-strike logic sees exactly what it saw before.
+        """
         with self._lock:
             if self._shutdown:
                 return
             self._shutdown = True
+            open_cards = [
+                self._global_idx.get(local_idx)
+                for local_idx, result in sorted(self._results.items())
+                if result is None
+            ]
+            ui_update_callback = self._ui_update_callback
         self._executor.shutdown(wait=False, cancel_futures=True)
+        if ui_update_callback is None:
+            return
+        for ui_idx in open_cards:
+            if ui_idx is not None:
+                ui_update_callback(self._request_id, ui_idx, ABORTED_VERDICT,
+                                   ABORTED_REASON, ABORTED_TOOLTIP)
+        if open_cards:
+            log.info(f"[{self._request_id}] Semantic: {len(open_cards)} open check(s) "
+                     f"reported as {ABORTED_REASON}")

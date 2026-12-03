@@ -9,7 +9,9 @@ no GPU, no network, no verifier model.
 Run: python -m unittest src.test.test_supervision_scenarios   (or pytest)
 """
 
+import json
 import sys
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -21,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import orchestration.supervisor as supervisor_module                     # noqa: E402
+import detection.semantic as semantic_module                             # noqa: E402
 import instantrag.instantrag as instantrag_module                        # noqa: E402
 from orchestration.request_context import parse_request                   # noqa: E402
 from orchestration.supervisor import GenerationSupervisor                # noqa: E402
@@ -109,6 +112,32 @@ class RollbackOnSecondCheckpoint(FakeSemantic):
             self.rollback_local_idx = 0
 
 
+class HeldVerifier:
+    """Stands in for the verifier's httpx.Client; every answer waits for ``gate``."""
+
+    def __init__(self, gate: threading.Event) -> None:
+        self.gate = gate
+
+    def __call__(self, *args, **kwargs) -> "HeldVerifier":
+        return self
+
+    def __enter__(self) -> "HeldVerifier":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def post(self, url, json=None) -> "HeldVerifier":
+        self.gate.wait(5)
+        return self
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {"choices": [{"message": {"content": "INCOHERENCE:NO_PROBLEM"}}]}
+
+
 class DisconnectAfter:
     """Fake ASGI request whose client disappears after ``after`` checks."""
 
@@ -162,7 +191,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     detector_class = FakeSemantic
 
     async def _run(self, attempts: list[list[tuple]], *, body: Optional[dict] = None,
-                   request=None, max_attempts: int = 1, max_restarts: int = 0):
+                   request=None, max_attempts: int = 1, max_restarts: int = 0,
+                   authorization: Optional[str] = None):
         """Supervise one generation against a scripted backend.
 
         Returns ``(response, session, requests, endpoints)`` where ``requests`` /
@@ -199,6 +229,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         supervisor = GenerationSupervisor(context, request_id=f"unit-{uuid.uuid4()}")
         if request is not None:
             supervisor.request = request
+        if authorization is not None:
+            supervisor.authorization = authorization
         response, session = await supervisor.run()
         return response, session, requests, endpoints
 
@@ -315,6 +347,179 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
             [[reasoning(f"I must obtain {call} now.", tokens=20, reasoning_tokens=20),
               content(ANSWER)]])
         self.assertEqual(len(requests), 1)
+
+    async def test_instantrag_checks_the_unchecked_content_tail(self) -> None:
+        """A short answer never reaches a content checkpoint; a call in it (here inside a
+        literal <think> block written into the content) still takes the resume path."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        hold = "One moment, please. Retrieving the required information."
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning("The user asks where Bob the Cat lives.", tokens=10, reasoning_tokens=10),
+              content("Sure.\n<think>\nI must obtain ", tokens=20),
+              content(f"{call}\n</think>\n{hold}", tokens=50)],
+             [content(ANSWER, tokens=60), finish(60)]])
+        self.assertEqual(len(requests), 2, "the call in the content tail must trigger the resume")
+        reasons = [entry["reason"] for entry in _ui_find(session.request_id)["llm_inputs"]]
+        self.assertEqual(reasons, ["initial", "instantrag"])
+        self.assertTrue(self._last_message(requests[1]).startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertEqual(self._content_of(response), ANSWER)
+        kinds = [card["kind"] for card in _ui_find(session.request_id)["checkpoints"]]
+        self.assertNotIn("ok", kinds[:kinds.index("instantrag_result")],
+                         "attempt 1 had no content checkpoint")
+
+    async def test_instantrag_checks_the_unchecked_reasoning_tail(self) -> None:
+        """A call written after the last thinking checkpoint, with no content following,
+        takes the resume path instead of the no-think retry."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning("The question is about the Bob series, so I need a passage first.\n\n",
+                        tokens=20, reasoning_tokens=20),
+              reasoning(f"I must obtain {call}", tokens=40, reasoning_tokens=40)],
+             [content(ANSWER, tokens=60), finish(60)]])
+        reasons = [entry["reason"] for entry in _ui_find(session.request_id)["llm_inputs"]]
+        self.assertEqual(reasons, ["initial", "instantrag"], "not the no-think retry")
+        self.assertTrue(self._last_message(requests[1]).startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertEqual(self._content_of(response), ANSWER)
+
+    async def test_instantrag_second_attempt_sends_system_user_results(self) -> None:
+        """Pins the current behaviour: the resumed attempt gets the results as a user
+        message and nothing from block 1 — no assistant prefix, no reasoning."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        thought = "The question needs a passage from the Bob series."
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        body = request_body(messages=[
+            {"role": "system", "content": "You are a librarian."},
+            {"role": "user", "content": "Where does Bob the Cat live?"},
+        ])
+        _, session, requests, _ = await self._run(
+            [[reasoning(f"{thought} I must obtain {call} now.", tokens=20, reasoning_tokens=20),
+              content("One moment, please. Retrieving the required information.")],
+             [content(ANSWER), finish(30)]], body=body)
+
+        first, second = (request["messages"] for request in requests)
+        self.assertEqual([m["role"] for m in first], ["system", "user"])
+        self.assertEqual([m["role"] for m in second], ["system", "user", "user"])
+        self.assertEqual(second[:2], first)
+        self.assertTrue(second[2]["content"].startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertTrue(second[2]["content"].endswith("</RESULTS>"))
+        sent = json.dumps(second)
+        for left_out in (thought, "I must obtain", call, "One moment"):
+            self.assertNotIn(left_out, sent)
+
+        llm_inputs = _ui_find(session.request_id)["llm_inputs"]
+        self.assertEqual([(e["restart"], e["attempt"], e["reason"]) for e in llm_inputs],
+                         [(0, 0, "initial"), (0, 1, "instantrag")])
+        for entry, messages in zip(llm_inputs, (first, second)):
+            self.assertEqual([m["role"] for m in entry["messages"]], [m["role"] for m in messages])
+            self.assertEqual([m["chars"] for m in entry["messages"]],
+                             [len(m["content"]) for m in messages])
+        self.assertLess(len(llm_inputs[1]["messages"][2]["preview"]), 200,
+                        "the results are shortened, not copied")
+
+    async def test_semantic_updates_target_the_submitted_card(self) -> None:
+        """Verdicts are addressed by UI card index: UI-only cards (the InstantRAG result,
+        a rejection) must not shift them onto a neighbouring card."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        scenarios = {
+            "instantrag": [
+                [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                 reasoning(f"I must obtain {call} now.", tokens=30, reasoning_tokens=30),
+                 content("One moment, please. Retrieving the required information.")],
+                [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                 *paragraph_events(ANSWER), finish(160, 20)],
+            ],
+            "nothink_retry": [
+                [reasoning(THOUGHT, tokens=200, reasoning_tokens=200)],
+                [*paragraph_events(ANSWER), finish(320, 200)],
+            ],
+        }
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        for name, attempts in scenarios.items():
+            with self.subTest(name):
+                self.created_detectors.clear()
+                _, session, _, _ = await self._run(attempts)
+                cards = _ui_find(session.request_id)["checkpoints"]
+                submitted = [entry for d in self.created_detectors for entry in d.submitted]
+                self.assertTrue(any(card["kind"] not in ("thinking", "ok") for card in cards),
+                                "the scenario must contain a UI-only card")
+                self.assertGreaterEqual(len(submitted), 3)
+                for _local_idx, block, _context, ui_idx in submitted:
+                    card = cards[ui_idx]
+                    self.assertIn(card["kind"], ("thinking", "ok"), card["label"])
+                    self.assertTrue(block.startswith(card["text"]), (block[:60], card["text"][:60]))
+
+    async def test_instantrag_restart_leaves_no_check_pending(self) -> None:
+        """Checks still open when the verifier is replaced (InstantRAG restart) or the
+        request ends are reported as "unclear"/"aborted" instead of hanging."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        gate = threading.Event()
+        self.detector_class = semantic_module.SemanticProgressDetector
+        self._start(
+            patch.object(instantrag_module, "_enabled", True),
+            patch.object(semantic_module.httpx, "Client", HeldVerifier(gate)),
+            patch.object(semantic_module, "_semantic_llm_tracker",
+                         semantic_module.SemanticLLMAvailabilityTracker()),
+            patch.object(semantic_module, "SEMANTIC_MIN_BLOCK_CHARS", 20),
+        )
+        try:
+            _, session, requests, _ = await self._run(
+                [[reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                  reasoning(f"I must obtain {call} now.", tokens=30, reasoning_tokens=30),
+                  content("One moment, please. Retrieving the required information.")],
+                 [reasoning(f"{THOUGHT}\n\n", tokens=20, reasoning_tokens=20),
+                  *paragraph_events(ANSWER), finish(160, 20)]])
+        finally:
+            gate.set()
+            for detector in self.created_detectors:
+                detector._executor.shutdown(wait=True)
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(self.created_detectors), 2, "the restart replaced the verifier")
+        cards = _ui_find(session.request_id)["checkpoints"]
+        checked = [card for card in cards if "semantic_verdict" in card]
+        self.assertGreaterEqual(len(checked), 4)
+        self.assertEqual({card["semantic_verdict"] for card in checked}, {"unclear"})
+        self.assertEqual({card.get("semantic_reason") for card in checked}, {"aborted"})
+        self.assertTrue(all(card["kind"] in ("thinking", "ok") for card in checked))
+        rag_card = next(card for card in cards if card.get("instantrag"))
+        self.assertEqual(rag_card["semantic_reason"], "aborted")
+
+    async def test_llm_input_names_the_reason_of_every_attempt(self) -> None:
+        scenarios = [
+            ([degenerate_stream(), [content(ANSWER), finish(500)]], {},
+             [(0, 0, "initial"), (0, 1, "continuation:rollback")]),
+            ([[reasoning(THOUGHT, tokens=200, reasoning_tokens=200)],
+              [content(ANSWER), finish(300, 200)]], {},
+             [(0, 0, "initial"), (0, 1, "nothink:thinking_exhausted")]),
+            ([degenerate_stream(), [content(ANSWER), finish(900)]],
+             {"max_attempts": 0, "max_restarts": 1},
+             [(0, 0, "initial"), (1, 0, "full_restart")]),
+        ]
+        for attempts, limits, expected in scenarios:
+            with self.subTest(reason=expected[-1][2]):
+                _, session, _, _ = await self._run(attempts, **limits)
+                llm_inputs = _ui_find(session.request_id)["llm_inputs"]
+                self.assertEqual(
+                    [(e["restart"], e["attempt"], e["reason"]) for e in llm_inputs], expected)
+
+    async def test_llm_input_record_holds_no_header_key_or_endpoint(self) -> None:
+        secret = "Bearer sk-test-never-logged"
+        body = request_body(de2generator={"model_endpoint": "http://upstream.test:9000/v1"})
+        with self.assertLogs("de2generator", level="INFO") as captured:
+            _, session, _, endpoints = await self._run(
+                [[content(ANSWER)]], body=body, authorization=secret)
+        self.assertEqual(endpoints[0], "http://upstream.test:9000")
+        llm_in = [r.getMessage() for r in captured.records if r.funcName == "log_llm_input"]
+        levels = {r.levelname for r in captured.records if r.funcName == "log_llm_input"}
+        self.assertEqual(levels, {"WARNING"}, "the server shows no INFO records")
+        self.assertIn("LLM-IN attempt 1 (restart 0, initial): 1 messages, "
+                      "enable_thinking=True, max_tokens=8192", llm_in[0])
+        self.assertIn("[0] user (24 chars): Write a short log entry.", llm_in[1])
+        recorded = "\n".join(llm_in) + json.dumps(_ui_find(session.request_id)["llm_inputs"])
+        for hidden in ("sk-test", "Bearer", "upstream.test", "authorization", "Authorization"):
+            self.assertNotIn(hidden, recorded)
 
     async def test_extension_block_never_reaches_the_backend(self) -> None:
         body = request_body(de2generator={"model_endpoint": "http://other:9000/v1",

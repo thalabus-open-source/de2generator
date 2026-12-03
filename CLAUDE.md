@@ -41,7 +41,9 @@ notes/de2generator-plan.md. Vor jeder Arbeit lesen.
   2–5 Stichpunkte, kein Co-Authored-By.
 
 ## Dokumentation
-- Sprache: Doku und Code-Kommentare Deutsch, Commit-Betreff englisch im Imperativ.
+- Sprache: Doku und Code-Kommentare in unseren Ordnern (client/, tools/, prompts/, data/)
+  Deutsch. Kommentare und Docstrings in src/ (t2b-Code) Englisch, passend zum umgebenden
+  Code. Commit-Betreff englisch im Imperativ.
 - Statuslog nicht hier, sondern in notes/de2generator-plan.md im privaten Thesis-Repo:
   JJJJ-MM-TT HH:MM (Europe/Berlin) | Schritt | Ergebnis | Commit
 - Thesis-relevante Beobachtungen als fertige Zeilen vorschlagen.
