@@ -172,6 +172,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          self._detector_factory),
             patch.object(supervisor_module, "MAX_RECOVERY_ATTEMPTS", 1, create=True),
             patch.object(supervisor_module, "MAX_FULL_RESTARTS", 0, create=True),
+            patch.dict("os.environ", {"INSTANTRAG_BACKEND": "mock"}),  # scenarios check the mock
         )
 
     def tearDown(self) -> None:

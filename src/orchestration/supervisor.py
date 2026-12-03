@@ -46,7 +46,7 @@ from core.constants import (
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
 from instantrag.instantrag import (
-    find_rag_call, instantrag_enabled, mock_rag_results,
+    answers_call, find_rag_call, instantrag_enabled, rag_results,
 )
 from recovery import (
     CheckpointManager,
@@ -212,7 +212,7 @@ class GenerationSupervisor:
         self.last_checkpoint_token: int = 0
         self.attempt_index: int = 0
         self._attempt_label = ""
-        self._instantrag_done = False       # the mockup answers one <RAG/> call per request
+        self._instantrag_done = False       # one <RAG/> call per request is answered
         self.restart_index: int = 0         # full restart the current attempt belongs to
         self._request_reason = "initial"    # why current_request was built (LLM-IN record)
 
@@ -594,8 +594,9 @@ class GenerationSupervisor:
     def _instantrag(self, ui_cp_idx: Optional[int], block_text: str, state: _Attempt) -> None:
         """Optional last step (--instantrag): flag a <RAG> block and arm the reaction.
 
-        A supported <RAG/> call records its mock results on ``state``; the caller then
-        aborts the stream and ``_decide_instantrag`` resumes with the results.
+        A <RAG/> call the active backend answers (http: every call, mock: Bob only) is
+        recorded on ``state``; the caller then aborts the stream and ``_decide_instantrag``
+        fetches the results and resumes with them.
         """
         if not instantrag_enabled():
             return
@@ -604,10 +605,8 @@ class GenerationSupervisor:
             ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx, call)
         if self._instantrag_done or state.instantrag_call is not None:
             return
-        results = mock_rag_results(call) if call else None
-        if call and results:
+        if call and answers_call(call):
             state.instantrag_call = call
-            state.instantrag_results = results
 
     def _instantrag_unchecked_tails(self, state: _Attempt) -> None:
         """--instantrag: look for a <RAG/> call in text no checkpoint has covered.
@@ -852,6 +851,8 @@ class GenerationSupervisor:
             return None
         session = self.session
         self._instantrag_done = True
+        # Fetched here, after the cut: the stream loop that found the call is synchronous
+        state.instantrag_results = await rag_results(state.instantrag_call)
         detail = f"InstantRAG — stream cut at {state.instantrag_call}; resuming with RAG results"
         print_block(detail, False, state.instantrag_results, note=self._attempt_label)
         ui_add_checkpoint(session.request_id, "instantrag_result", detail,

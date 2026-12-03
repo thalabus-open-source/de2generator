@@ -40,7 +40,7 @@ from fastapi import FastAPI
 
 from api import ROUTERS
 from core import set_vllm_base_url
-from instantrag.instantrag import set_instantrag_enabled
+from instantrag.instantrag import instantrag_backend, instantrag_url, set_instantrag_enabled
 from core.constants import (
     LISTEN_HOST,
     LISTEN_PORT,
@@ -96,7 +96,9 @@ def main() -> int:
     args = parser.parse_args()
     if args.instantrag:
         set_instantrag_enabled(True)
-        log.info("InstantRAG module enabled")
+        backend = instantrag_backend()
+        where = f", tool service {instantrag_url()}" if backend == "http" else ""
+        log.info(f"InstantRAG module enabled (backend {backend}{where})")
     if args.vllm_url:
         set_vllm_base_url(args.vllm_url)
         log.info(f"VLLM_BASE_URL overridden to: {args.vllm_url}")

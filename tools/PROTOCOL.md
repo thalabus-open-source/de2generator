@@ -1,6 +1,6 @@
 # Protokoll V1 für Tool-Aufrufe
 
-Stand 2026-11-26, gegengelesen. Mit „(Vorschlag)“ markierte Punkte sind noch offen;
+Stand 2026-12-03 (§5 ergänzt). Mit „(Vorschlag)“ markierte Punkte sind noch offen;
 Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -156,7 +156,7 @@ Ein Fehler ist ein Element mit `id`, `error` und einem kurzen englischen Hinweis
 | Code | Bedeutung |
 |---|---|
 | `invalid_arguments` | Argument fehlt, ist überzählig oder keine Zahl; `<DEP>` ohne verwendbares Ergebnis; `book_id` ohne `book_series_id` |
-| `invalid_tag` | Tag mit `id` und weiteren Attributen |
+| `invalid_tag` | Tag mit `id` und weiteren Attributen; Tag mit kaputter Attribut-Syntax (etwa Wert ohne Anführungszeichen oder doppelter Attributname), der trotzdem als Aufruf erkannt wurde |
 | `unknown_tool` | reservierter Name ohne Umsetzung, in V1 `SUB` und `DIV` |
 | `no_results` | RAG findet keinen passenden Abschnitt |
 | `tool_unavailable` | Tool-Dienst nicht erreichbar oder interner Fehler |
