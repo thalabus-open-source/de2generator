@@ -1,0 +1,4 @@
+# Ergebnisse der Modellvergleiche (enthalten Modellantworten), nicht versionieren
+results/
+__pycache__/
+.pytest_cache/
