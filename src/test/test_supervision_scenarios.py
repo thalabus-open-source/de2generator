@@ -348,6 +348,41 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
               content(ANSWER)]])
         self.assertEqual(len(requests), 1)
 
+    async def test_instantrag_checks_the_unchecked_content_tail(self) -> None:
+        """A short answer never reaches a content checkpoint; a call in it (here inside a
+        literal <think> block written into the content) still takes the resume path."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        hold = "One moment, please. Retrieving the required information."
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning("The user asks where Bob the Cat lives.", tokens=10, reasoning_tokens=10),
+              content("Sure.\n<think>\nI must obtain ", tokens=20),
+              content(f"{call}\n</think>\n{hold}", tokens=50)],
+             [content(ANSWER, tokens=60), finish(60)]])
+        self.assertEqual(len(requests), 2, "the call in the content tail must trigger the resume")
+        reasons = [entry["reason"] for entry in _ui_find(session.request_id)["llm_inputs"]]
+        self.assertEqual(reasons, ["initial", "instantrag"])
+        self.assertTrue(self._last_message(requests[1]).startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertEqual(self._content_of(response), ANSWER)
+        kinds = [card["kind"] for card in _ui_find(session.request_id)["checkpoints"]]
+        self.assertNotIn("ok", kinds[:kinds.index("instantrag_result")],
+                         "attempt 1 had no content checkpoint")
+
+    async def test_instantrag_checks_the_unchecked_reasoning_tail(self) -> None:
+        """A call written after the last thinking checkpoint, with no content following,
+        takes the resume path instead of the no-think retry."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning("The question is about the Bob series, so I need a passage first.\n\n",
+                        tokens=20, reasoning_tokens=20),
+              reasoning(f"I must obtain {call}", tokens=40, reasoning_tokens=40)],
+             [content(ANSWER, tokens=60), finish(60)]])
+        reasons = [entry["reason"] for entry in _ui_find(session.request_id)["llm_inputs"]]
+        self.assertEqual(reasons, ["initial", "instantrag"], "not the no-think retry")
+        self.assertTrue(self._last_message(requests[1]).startswith('<RESULTS><RAG id="rag-1"'))
+        self.assertEqual(self._content_of(response), ANSWER)
+
     async def test_instantrag_second_attempt_sends_system_user_results(self) -> None:
         """Pins the current behaviour: the resumed attempt gets the results as a user
         message and nothing from block 1 — no assistant prefix, no reasoning."""

@@ -609,6 +609,19 @@ class GenerationSupervisor:
             state.instantrag_call = call
             state.instantrag_results = results
 
+    def _instantrag_unchecked_tails(self, state: _Attempt) -> None:
+        """--instantrag: look for a <RAG/> call in text no checkpoint has covered.
+
+        A short answer never reaches a content checkpoint, and reasoning that ends the
+        stream after the last thinking checkpoint is never checkpointed either. A
+        supported call found there takes the same resume path (``_decide_instantrag``).
+        """
+        thinking_tail = state.thinking_text[state.prev_thinking_len:]
+        content_tail = (self.accumulated_text + state.response_text)[state.prev_cp_len:]
+        for tail in (thinking_tail, content_tail):
+            if tail.strip():
+                self._instantrag(None, tail, state)
+
     def _detect_thinking_loop(self, thinking_chunk: str, state: _Attempt) -> None:
         """Detect verbatim repeats, repetition-detector hits or verifier three-strike.
 
@@ -739,6 +752,7 @@ class GenerationSupervisor:
 
         self._preserve_thinking(attempt, state)
         self._checkpoint_unseen_thinking(attempt, state)
+        self._instantrag_unchecked_tails(state)
 
         if is_thinking_exhausted(state.thinking_text, state.response_text,
                                  self.context.thinking_budget_tokens):
