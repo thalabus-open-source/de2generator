@@ -79,17 +79,18 @@ def log_llm_input(
     """Log what one attempt sends upstream (``attempt``/``restart`` are 0-based).
 
     Only the message summary and two request settings are written; headers,
-    keys, endpoints and environment values are never read here.
+    keys, endpoints and environment values are never read here. Logged at
+    WARNING like the [TELEMETRY] records, since the server shows no INFO records.
     """
     template = request.get("chat_template_kwargs")
     enable_thinking = template.get("enable_thinking") if isinstance(template, dict) else None
-    log.info(
+    log.warning(
         f"[{session.request_id}] LLM-IN attempt {attempt + 1} (restart {restart}, {reason}): "
         f"{len(summary)} messages, enable_thinking={enable_thinking}, "
         f"max_tokens={request.get('max_tokens')}"
     )
     for index, item in enumerate(summary):
-        log.info(
+        log.warning(
             f"[{session.request_id}]   [{index}] {item['role']} ({item['chars']} chars): "
             f"{item['preview']}"
         )

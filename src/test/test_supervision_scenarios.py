@@ -512,6 +512,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                 [[content(ANSWER)]], body=body, authorization=secret)
         self.assertEqual(endpoints[0], "http://upstream.test:9000")
         llm_in = [r.getMessage() for r in captured.records if r.funcName == "log_llm_input"]
+        levels = {r.levelname for r in captured.records if r.funcName == "log_llm_input"}
+        self.assertEqual(levels, {"WARNING"}, "the server shows no INFO records")
         self.assertIn("LLM-IN attempt 1 (restart 0, initial): 1 messages, "
                       "enable_thinking=True, max_tokens=8192", llm_in[0])
         self.assertIn("[0] user (24 chars): Write a short log entry.", llm_in[1])
