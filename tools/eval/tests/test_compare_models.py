@@ -12,9 +12,12 @@ EVAL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EVAL_DIR))
 
 import compare_models as cm  # noqa: E402
+import de2generator_cli as cli  # noqa: E402 - test/ hängt compare_models an sys.path
 
 HOLD = cm.HOLD_MESSAGE
 KEY = "test-key-123"
+ENDPOINT = "http://upstream.test:9000/v1"  # erfundene Gateway-Adresse
+TOKEN_REF = "{{EVAL_TEST_TOKEN}}"
 BOB_CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
 CHARLY_CALL = ('<RAG domain="fiction" book_series_id="S-charly_the_dog" '
                'query="how many sailors did Charly help rescue"/>')
@@ -60,11 +63,11 @@ def test_reihenfolge_ist_verschraenkt():
 
 
 def test_body_nur_mit_gesetzten_parametern():
-    body = cm.request_body("m", "SYS", "Q?", None, None)
+    body = cm.request_body("m", "SYS", "Q?", None, None, model_endpoint=ENDPOINT)
     assert "max_tokens" not in body and "temperature" not in body
     assert body["messages"] == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "Q?"}]
-    assert body["de2generator"] == {"agent_name": cm.AGENT_NAME}
-    body = cm.request_body("m", "SYS", "Q?", 2048, 0.2)
+    assert body["de2generator"] == {"model_endpoint": ENDPOINT, "agent_name": cm.AGENT_NAME}
+    body = cm.request_body("m", "SYS", "Q?", 2048, 0.2, model_endpoint=ENDPOINT)
     assert body["max_tokens"] == 2048 and body["temperature"] == 0.2
 
 
@@ -186,20 +189,71 @@ class FakeServer:
         return httpx.Response(200, content=sse_history(*interactions))
 
 
-def run_main(monkeypatch, server: FakeServer, *argv: str) -> int:
+def run_main(monkeypatch, tmp_path: Path, server: FakeServer, *argv: str, token: str = TOKEN_REF) -> int:
+    """main() gegen den Mock; test/config.json im Format der CLI mit erfundenen Werten."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"llm_endpoint": ENDPOINT, "de2generator": {"endpoint": cm.DEFAULT_BASE_URL},
+                                  "token": token, "model": cm.MODELS[0]}), encoding="utf-8")
     real_client = httpx.Client
     monkeypatch.setattr(cm.httpx, "Client",
                         lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
     monkeypatch.setattr(cm, "read_env_file", lambda: {})
-    monkeypatch.setenv("LLM_API_KEY", KEY)
+    monkeypatch.setattr(cm, "CLI_CONFIG", config)
+    monkeypatch.chdir(tmp_path)  # der .env-Rückgriff der CLI liest nur im Testordner
+    monkeypatch.setenv("EVAL_TEST_TOKEN", KEY)
+    monkeypatch.setenv("LLM_API_KEY", "nicht-dieser-key")  # zählt nicht mehr
     monkeypatch.delenv("DE2_BASE_URL", raising=False)
     return cm.main(list(argv))
+
+
+def test_payload_hat_model_endpoint_und_token_wie_cli(monkeypatch, tmp_path):
+    """Ohne de2generator.model_endpoint nähme de²generator sein Standard-Backend (VLLM_BASE_URL)."""
+    out = tmp_path / "run.jsonl"
+    server = FakeServer()
+    code = run_main(monkeypatch, tmp_path, server, "--questions", "Q1", "--runs", "1",
+                    "--out", str(out), "--send")
+    assert code == cm.EXIT_OK and len(server.posts) == 2
+    for post in server.posts:
+        assert json.loads(post.content)["de2generator"] == {"model_endpoint": ENDPOINT,
+                                                            "agent_name": cm.AGENT_NAME}
+        assert post.headers["authorization"] == f"Bearer {KEY}", "Token aus {{EVAL_TEST_TOKEN}}"
+    text = out.read_text(encoding="utf-8")
+    assert KEY not in text and "upstream.test" not in text
+
+
+def test_body_wie_test_cli_bis_auf_agent_name(monkeypatch, tmp_path):
+    """Gleiche Konfiguration und Frage: Skript und test/de2generator_cli.py senden denselben Request."""
+    server = FakeServer()
+    code = run_main(monkeypatch, tmp_path, server, "--prompt", "P0", "--models", cm.MODELS[0],
+                    "--questions", "Q1", "--runs", "1", "--max-tokens", "2048",
+                    "--out", str(tmp_path / "run.jsonl"), "--send")
+    assert code == cm.EXIT_OK
+    config = cli.load_config(cm.CLI_CONFIG)
+    exit_code, _ = cli.request_completion(config["de2generator_endpoint"], config["llm_endpoint"],
+                                          config["token"], config["model"], cli.load_system_prompt(),
+                                          question("Q1").text)
+    assert exit_code == 0
+    script_post, cli_post = server.posts
+    script_body, cli_body = json.loads(script_post.content), json.loads(cli_post.content)
+    assert script_post.url == cli_post.url
+    assert script_post.headers["authorization"] == cli_post.headers["authorization"]
+    assert script_body["de2generator"] == {**cli_body["de2generator"], "agent_name": cm.AGENT_NAME}
+    assert {**script_body, "de2generator": None} == {**cli_body, "de2generator": None}
+
+
+def test_fehlender_token_stoppt_vor_dem_senden(monkeypatch, tmp_path, capsys):
+    server = FakeServer()
+    monkeypatch.delenv("EVAL_TEST_FEHLT", raising=False)
+    code = run_main(monkeypatch, tmp_path, server, "--questions", "Q5", "--runs", "1",
+                    "--out", str(tmp_path / "run.jsonl"), "--send", token="{{EVAL_TEST_FEHLT}}")
+    assert code == cm.EXIT_CONFIG and server.posts == []
+    assert "EVAL_TEST_FEHLT" in capsys.readouterr().err
 
 
 def test_send_schreibt_jsonl_ohne_key(monkeypatch, tmp_path):
     out = tmp_path / "run.jsonl"
     server = FakeServer()
-    code = run_main(monkeypatch, server, "--prompt", "P0", "--questions", "Q5", "--runs", "1",
+    code = run_main(monkeypatch, tmp_path, server, "--prompt", "P0", "--questions", "Q5", "--runs", "1",
                     "--out", str(out), "--send")
     assert code == cm.EXIT_OK
     assert len(server.posts) == 2 and len(server.ui_requests) == 2
@@ -221,7 +275,8 @@ def test_send_schreibt_jsonl_ohne_key(monkeypatch, tmp_path):
 def test_stopp_bei_status_ungleich_200(monkeypatch, tmp_path):
     out = tmp_path / "run.jsonl"
     server = FakeServer(statuses=[500])
-    code = run_main(monkeypatch, server, "--questions", "Q1", "--runs", "1", "--out", str(out), "--send")
+    code = run_main(monkeypatch, tmp_path, server, "--questions", "Q1", "--runs", "1", "--out", str(out),
+                    "--send")
     assert code == cm.EXIT_HTTP and len(server.posts) == 1
     (record,) = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert record["verdict"] == "fehler" and record["http_status"] == 500
@@ -230,7 +285,7 @@ def test_stopp_bei_status_ungleich_200(monkeypatch, tmp_path):
 
 def test_max_requests_begrenzt_hart(monkeypatch, tmp_path):
     server = FakeServer()
-    code = run_main(monkeypatch, server, "--questions", "Q5", "--runs", "2", "--max-requests", "3",
+    code = run_main(monkeypatch, tmp_path, server, "--questions", "Q5", "--runs", "2", "--max-requests", "3",
                     "--out", str(tmp_path / "run.jsonl"), "--send")
     assert code == cm.EXIT_OK and len(server.posts) == 3
 

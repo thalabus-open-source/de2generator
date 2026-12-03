@@ -17,8 +17,11 @@ SHA-256 des Prompts steht in jeder Zeile. Nach jeder Antwort liest das Skript di
 aus der History von /ui/events (Karten mit den Reasoning-Blöcken, InstantRAG-Markierung,
 LLM-IN mit Grund je Versuch). /ui/events beantwortet de²generator selbst, ohne LLM.
 
-LLM_API_KEY kommt aus der Umgebung oder .env und wird nie geschrieben. max_tokens und
-temperature gehen nur mit, wenn sie gesetzt sind; sonst gilt der Gateway-Standard.
+Gateway-Adresse und Token kommen wie in test/de2generator_cli.py aus test/config.json:
+llm_endpoint geht als de2generator.model_endpoint mit (sonst nähme de²generator sein
+Standard-Backend VLLM_BASE_URL), der Token-Verweis {{VAR}} wird aus Umgebung oder .env
+aufgelöst. Beides wird nie geschrieben. max_tokens und temperature gehen nur mit, wenn sie
+gesetzt sind; sonst gilt der Gateway-Standard (die CLI schickt fest max_tokens 2048).
 Schutz: --max-requests begrenzt die Anfragen hart; bei einem Status ungleich 200 stoppt das
 Skript sofort. Jede Anfrage kann in de²generator mehrere LLM-Aufrufe auslösen
 (InstantRAG-Neustart, Recovery).
@@ -55,6 +58,11 @@ from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt ko
 )
 from toolloop import CALL_RE, HOLD_MESSAGE, is_reference, parse_attrs  # noqa: E402
 
+sys.path.append(str(ROOT / "test"))
+# Konfiguration und Token-Auflösung genau wie die CLI von t2b, nicht nachgebaut
+from de2generator_cli import load_config as load_cli_config  # noqa: E402
+
+CLI_CONFIG = ROOT / "test" / "config.json"
 PROMPTS = {
     "P0": ROOT / "test" / "system_prompt.txt",
     "P1": ROOT / "prompts" / "system_v1_neutral.xml",
@@ -120,14 +128,15 @@ def plan_order(questions, models, runs: int) -> list[tuple[int, Question, str]]:
 
 
 def request_body(model: str, system_prompt: str, question: str,
-                 max_tokens: int | None, temperature: float | None) -> dict:
+                 max_tokens: int | None, temperature: float | None, *, model_endpoint: str) -> dict:
     body = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": question},
         ],
-        "de2generator": {"agent_name": AGENT_NAME},
+        # wie test/de2generator_cli.py; ohne model_endpoint nimmt de²generator VLLM_BASE_URL
+        "de2generator": {"model_endpoint": model_endpoint, "agent_name": AGENT_NAME},
     }
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -388,7 +397,7 @@ def selected_questions(spec: str) -> list[Question]:
     return [known[qid] for qid in wanted]
 
 
-def run_one(client: httpx.Client, api_key: str, meta: dict, prompt_text: str, args,
+def run_one(client: httpx.Client, config: dict, meta: dict, system_prompt: str, args,
             seq: int, run: int, question: Question, model: str) -> tuple[dict, int]:
     """Eine Anfrage samt Auswertung; liefert die JSONL-Zeile und einen Stopp-Code (0 = weiter)."""
     record = {
@@ -404,11 +413,12 @@ def run_one(client: httpx.Client, api_key: str, meta: dict, prompt_text: str, ar
             "temperature": args.temperature if args.temperature is not None else GATEWAY_DEFAULT,
         },
     }
-    body = request_body(model, prompt_text, question.text, args.max_tokens, args.temperature)
+    body = request_body(model, system_prompt, question.text, args.max_tokens, args.temperature,
+                        model_endpoint=config["llm_endpoint"])
     started = time.perf_counter()
     try:
         response = client.post("/v1/chat/completions", json=body,
-                               headers={"Authorization": f"Bearer {api_key}"})
+                               headers={"Authorization": f"Bearer {config['token']}"})
     except httpx.HTTPError as exc:
         record.update(http_status=None, verdict="fehler",
                       error=f"de²generator nicht erreichbar ({type(exc).__name__})")
@@ -416,7 +426,7 @@ def run_one(client: httpx.Client, api_key: str, meta: dict, prompt_text: str, ar
     record["seconds"] = round(time.perf_counter() - started, 2)
     record["http_status"] = response.status_code
     if response.status_code != 200:
-        record.update(verdict="fehler", error=redact(error_text(response), api_key))
+        record.update(verdict="fehler", error=redact(error_text(response), config["token"]))
         return record, EXIT_HTTP
     try:
         data = response.json()
@@ -465,10 +475,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Trockenlauf: nichts gesendet. Mit --send werden die Anfragen geschickt.")
         return EXIT_OK
 
+    try:
+        config = load_cli_config(CLI_CONFIG)  # löst den Token-Verweis {{VAR}} wie die CLI auf
+    except (OSError, ValueError) as exc:
+        print(f"Fehler: test/config.json: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    if not config["token"]:
+        print("Fehler: Token aus test/config.json ist leer", file=sys.stderr)
+        return EXIT_CONFIG
     env_file = read_env_file()
-    api_key = setting("LLM_API_KEY", env_file)
     base_url = (args.base_url or setting("DE2_BASE_URL", env_file, DEFAULT_BASE_URL)).rstrip("/")
-    problem = config_problem(base_url, models[0] if models else "", api_key)
+    problem = config_problem(base_url, models[0] if models else "", config["token"])
     if problem:
         print(f"Fehler: {problem}", file=sys.stderr)
         return EXIT_CONFIG
@@ -484,7 +501,8 @@ def main(argv: list[str] | None = None) -> int:
             if seq > limit:
                 print(f"--max-requests {limit} erreicht, Rest entfällt.")
                 break
-            record, stop = run_one(client, api_key, meta, prompt_text, args, seq, run, question, model)
+            record, stop = run_one(client, config, meta, prompt_text.strip(), args,  # strip wie die CLI
+                                   seq, run, question, model)
             with out_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             took = f"{record['seconds']:.1f} s" if "seconds" in record else "–"
