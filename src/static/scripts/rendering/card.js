@@ -294,10 +294,10 @@ export function renderCard(d) {
       
       // If translated, show both original (green) and translated (purple) blocks
       if (cp.original_text && cp.translation_language) {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointContent}</div>`
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`
           + `<div class="cp translated"><div class="cp-hdr"><div class="cpl">Translated (${cp.translation_language})</div><div class="cp-badges">${translationBadge}</div></div>${esc(cp.text)}</div>`;
       } else {
-        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${instantRagBadge}${semanticBadge}${entropyBadge}${statusBadge}</div></div>${checkpointContent}</div>`;
+        return `<div class="cp ${cp.kind}"><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`;
       }
     }).join('');
     
