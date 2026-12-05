@@ -52,7 +52,7 @@ from recovery import (
     is_thinking_exhausted,
 )
 from response import build_response, clip_logprobs, estimate_token_split
-from streaming import stream_from_vllm
+from streaming import ToolCallAccumulator, stream_from_vllm
 from translation import TranslationService, apply_translations
 from ui import (
     _ui_broadcast,
@@ -107,6 +107,8 @@ class _Event:
     lp: dict = field(default_factory=dict)
     prompt_tokens: int = 0
     cached_tokens: Optional[int] = None
+    tool_call_deltas: list = field(default_factory=list)
+    finish_reason: Optional[str] = None
 
 
 @dataclass
@@ -136,6 +138,8 @@ class _Attempt:
     thinking_loop:       Optional[Tuple[str, int]] = None    # (reason, thinking chars to keep)
     thinking_cp_ends:    list = field(default_factory=list)  # len(thinking_text) at each checkpoint
     chunk_seen:          dict = field(default_factory=dict)  # normalized block -> (first end, count)
+    tool_calls:          ToolCallAccumulator = field(default_factory=ToolCallAccumulator)
+    finish_reason:       Optional[str] = None   # backend's reason for this attempt
 
 
 def _entropy_display(entropy: Optional[float]) -> str:
@@ -243,7 +247,7 @@ class GenerationSupervisor:
                 "max full restarts reached — returning best output",
                 self.accumulated_text[-REJECT_EXCERPT_TAIL:],
             )
-            return await self._finalize(self.accumulated_text)
+            return await self._finalize_incomplete()
 
         log.error(
             f"[{self.session.request_id}] Unexpected: outer loop completed without "
@@ -251,13 +255,24 @@ class GenerationSupervisor:
         )
         if self.translation_svc is not None:
             self.translation_svc.shutdown()
-        return await self._finalize(self.accumulated_text)
+        return await self._finalize_incomplete()
 
     def _shutdown_background_services(self, _task: "asyncio.Task") -> None:
         """Stop the verifier/translator thread pools when the owning task goes away."""
         self.semantic.shutdown()
         if self.translation_svc is not None:
             self.translation_svc.shutdown()
+
+    async def _finalize_incomplete(self) -> Tuple[dict, GenerationSession]:
+        """Return the best output when recovery gave up: no attempt was accepted.
+
+        The text is whatever healthy checkpoints survived, so it is cut short by
+        de²generator, not finished by the model — reported as ``length``.  Tool
+        calls of discarded attempts are not returned.
+        """
+        self.session.tool_calls = []
+        self.session.finish_reason = "length"
+        return await self._finalize(self.accumulated_text)
 
     async def _finalize(self, content: str) -> Tuple[dict, GenerationSession]:
         """Close background services, flush translations and build the response."""
@@ -368,7 +383,7 @@ class GenerationSupervisor:
         """Yield backend events for the request currently held in ``current_request``."""
         async for (
             content_chunk, reasoning_chunk, tokens, reasoning_tokens, lp_items,
-            prompt_tokens, cached_tokens,
+            prompt_tokens, cached_tokens, tool_call_deltas, finish_reason,
         ) in stream_from_vllm(
             self.current_request,
             self.session.request_id,
@@ -385,6 +400,8 @@ class GenerationSupervisor:
                 lp=lp_items or {},
                 prompt_tokens=prompt_tokens,
                 cached_tokens=cached_tokens,
+                tool_call_deltas=tool_call_deltas or [],
+                finish_reason=finish_reason,
             )
 
     # ── per-chunk ingestion ──────────────────────────────────────────────────
@@ -399,6 +416,9 @@ class GenerationSupervisor:
 
         state.thinking_text += event.reasoning
         state.response_text += event.content
+        state.tool_calls.add(event.tool_call_deltas)
+        if event.finish_reason:
+            state.finish_reason = event.finish_reason
         state.pending_lp_r += event.lp.get("r") or []
         state.pending_lp_c += event.lp.get("c") or []
         state.lp_c_all += event.lp.get("c") or []
@@ -433,7 +453,8 @@ class GenerationSupervisor:
         )
 
         if not state.first_token_seen and (
-            event.content or event.reasoning or event.tokens > 0 or event.reasoning_tokens > 0
+            event.content or event.reasoning or event.tool_call_deltas
+            or event.tokens > 0 or event.reasoning_tokens > 0
         ):
             session.ttft_seconds = time.time() - session.start_time
             state.first_token_seen = True
@@ -474,7 +495,8 @@ class GenerationSupervisor:
     def _thinking_budget_reached(self, state: _Attempt) -> bool:
         """Abort early instead of waiting for a stream that will never answer."""
         budget = self.context.thinking_budget_tokens
-        if budget is None or state.response_text.strip() or not state.thinking_text.strip():
+        if (budget is None or state.response_text.strip() or state.tool_calls
+                or not state.thinking_text.strip()):
             return False
         estimate = len(state.thinking_text) / THINKING_CHARS_PER_TOKEN
         if estimate < budget * THINKING_BUDGET_EXHAUSTION_THRESHOLD:
@@ -679,8 +701,8 @@ class GenerationSupervisor:
         self._preserve_thinking(attempt, state)
         self._checkpoint_unseen_thinking(attempt, state)
 
-        if is_thinking_exhausted(state.thinking_text, state.response_text,
-                                 self.context.thinking_budget_tokens):
+        if not state.tool_calls and is_thinking_exhausted(
+                state.thinking_text, state.response_text, self.context.thinking_budget_tokens):
             self.thinking_exhausted = True
             log.info(
                 f"[{session.request_id}] Thinking budget exhausted: "
@@ -839,8 +861,8 @@ class GenerationSupervisor:
 
     async def _decide_thinking_exhausted(self, state: _Attempt) -> Optional[_Verdict]:
         """2. Reasoning filled the budget and no answer arrived → think no further."""
-        if not is_thinking_exhausted(state.thinking_text, state.response_text,
-                                     self.context.thinking_budget_tokens):
+        if state.tool_calls or not is_thinking_exhausted(
+                state.thinking_text, state.response_text, self.context.thinking_budget_tokens):
             return None
         session = self.session
         request_data = self.context.request_data
@@ -894,8 +916,8 @@ class GenerationSupervisor:
 
     async def _decide_empty_after_thinking(self, state: _Attempt) -> Optional[_Verdict]:
         """3. Thinking with no answer is wrong by definition — always retry."""
-        if not (state.thinking_text.strip() and not state.response_text.strip()):
-            return None
+        if state.tool_calls or not (state.thinking_text.strip() and not state.response_text.strip()):
+            return None  # a tool call is the answer, however short the text
         session = self.session
         print_block("empty content after thinking — must retry", False, state.response_text,
                     note=self._attempt_label)
@@ -964,7 +986,7 @@ class GenerationSupervisor:
 
     async def _decide_empty_final(self, state: _Attempt) -> Optional[_Verdict]:
         """5. Nothing usable came back at all."""
-        if state.candidate_text.strip():
+        if state.candidate_text.strip() or state.tool_calls:
             return None
         session = self.session
         print_block("empty final output — must retry", False, state.response_text,
@@ -989,6 +1011,10 @@ class GenerationSupervisor:
         session = self.session
         detection = state.detection or DetectionResult(score=100.0, severity="ok", reason="accepted")
         self.accumulated_text = state.candidate_text
+        # Only the accepted attempt's calls count: those of a rolled-back attempt
+        # were discarded with it, so a recovery can neither duplicate nor cut them.
+        session.tool_calls = state.tool_calls.build()
+        session.finish_reason = state.finish_reason
         label = (
             f"generation complete  attempts={attempt + 1}  "
             f"checkpoints={len(session.checkpoints)}  score={detection.score:.1f}"

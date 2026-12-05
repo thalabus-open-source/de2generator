@@ -55,3 +55,5 @@ class GenerationSession:
     truncation_status:     str  = "no_truncation"
     translated_checkpoints: dict = field(default_factory=dict)  # cp_idx -> translated_text
     translation_language:   str  = ""  # target language code (e.g. "IT")
+    tool_calls:             list = field(default_factory=list)  # complete calls of the accepted attempt
+    finish_reason:          Optional[str] = None  # reason to report; None = backend gave none

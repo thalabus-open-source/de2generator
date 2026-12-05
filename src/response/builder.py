@@ -89,6 +89,19 @@ def _final_content(session: GenerationSession, content: str) -> Tuple[str, bool]
     return content, False
 
 
+def _finish_reason(session: GenerationSession) -> str:
+    """The backend's finish reason for the accepted output.
+
+    A backend that reports ``stop`` next to tool calls is normalised to
+    ``tool_calls`` (the OpenAI contract); ``length`` is kept, since the calls may
+    then be cut off.  No reported reason falls back to ``stop`` as before.
+    """
+    reason = session.finish_reason or "stop"
+    if session.tool_calls and reason == "stop":
+        return "tool_calls"
+    return reason
+
+
 def build_response(session: GenerationSession, content: str,
                    thinking_exhausted: bool = False) -> dict:
     """Build the OpenAI-compatible completion object for a finished session."""
@@ -115,6 +128,10 @@ def build_response(session: GenerationSession, content: str,
     )
 
     message = {"role": "assistant", "content": final_answer}
+    if session.tool_calls:
+        message["tool_calls"] = session.tool_calls
+        if not final_answer.strip():
+            message["content"] = None  # OpenAI shape for a tool-calls-only reply
     # Only include reasoning if non-empty after stripping whitespace
     thinking_content = thinking_content.strip() if thinking_content else None
     if thinking_content:
@@ -146,7 +163,7 @@ def build_response(session: GenerationSession, content: str,
             {
                 "index":         0,
                 "message":       message,
-                "finish_reason": "stop",
+                "finish_reason": _finish_reason(session),
             }
         ],
         "usage": usage,

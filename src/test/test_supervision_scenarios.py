@@ -9,6 +9,7 @@ no GPU, no network, no verifier model.
 Run: python -m unittest src.test.test_supervision_scenarios   (or pytest)
 """
 
+import json
 import sys
 import unittest
 import uuid
@@ -44,18 +45,32 @@ LOOP_BLOCK = (
 def content(text: str, tokens: int = 40, prompts: int = 25,
             cached_tokens: Optional[int] = None) -> tuple:
     """Inhaltsereignis mit Abschluss-, Eingabe- und Cache-Tokenzaehlern."""
-    return (text, "", tokens, 0, {}, prompts, cached_tokens)
+    return (text, "", tokens, 0, {}, prompts, cached_tokens, [], None)
 
 
 def reasoning(text: str, tokens: int = 40, reasoning_tokens: int = 40,
               cached_tokens: Optional[int] = None) -> tuple:
-    return ("", text, tokens, reasoning_tokens, {}, 25, cached_tokens)
+    return ("", text, tokens, reasoning_tokens, {}, 25, cached_tokens, [], None)
+
+
+def tool_fragment(index: int, call_id: Optional[str] = None, name: Optional[str] = None,
+                  arguments: Optional[str] = None, tokens: int = 40) -> tuple:
+    """Event carrying one ``delta.tool_calls`` fragment."""
+    function = {}
+    if name is not None:
+        function["name"] = name
+    if arguments is not None:
+        function["arguments"] = arguments
+    fragment = {"index": index, "function": function}
+    if call_id is not None:
+        fragment.update(id=call_id, type="function")
+    return ("", "", tokens, 0, {}, 25, None, [fragment], None)
 
 
 def finish(tokens: int, reasoning_tokens: int = 0, prompts: int = 25,
-           cached_tokens: Optional[int] = None) -> tuple:
+           cached_tokens: Optional[int] = None, reason: Optional[str] = None) -> tuple:
     """Abschliessendes leeres Ereignis mit den exakten Backend-Zaehlern."""
-    return ("", "", tokens, reasoning_tokens, {}, prompts, cached_tokens)
+    return ("", "", tokens, reasoning_tokens, {}, prompts, cached_tokens, [], reason)
 
 
 def degenerate_stream() -> list[tuple]:
@@ -148,7 +163,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def tearDown(self) -> None:
-        for patcher in self._patches:
+        # Reverse order: a test may patch one attribute twice (a second ``_run``),
+        # and undoing in start order would restore the first patch's value.
+        for patcher in reversed(self._patches):
             patcher.stop()
 
     def _start(self, *patchers):
@@ -164,7 +181,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     detector_class = FakeSemantic
 
     async def _run(self, attempts: list[list[tuple]], *, body: Optional[dict] = None,
-                   request=None, max_attempts: int = 1, max_restarts: int = 0):
+                   request=None, max_attempts: int = 1, max_restarts: int = 0,
+                   default_finish: Optional[str] = "stop"):
         """Supervise one generation against a scripted backend.
 
         Returns ``(response, session, requests, endpoints)`` where ``requests`` /
@@ -187,7 +205,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     yield event
                 # Backends always close a stream with a usage event; repeat the
                 # counters instead of inventing one, so accounting stays honest.
-                yield finish(*counters)
+                # An attempt that scripted its own finish reason keeps it.
+                if not any(event[8] for event in attempts[index]):
+                    yield finish(*counters, reason=default_finish)
             return generate()
 
         self._start(
@@ -412,6 +432,128 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(session.recovery_attempts, 0)
         self.assertEqual(self._content_of(response), ANSWER)
+
+    # ── tool calls and finish reasons ───────────────────────────────────────
+
+    @staticmethod
+    def _weather_call(index: int, call_id: str, city: str) -> list[tuple]:
+        """One call whose arguments arrive in three deltas."""
+        half = len(city) // 2
+        return [
+            tool_fragment(index, call_id, "WeatherForecast", ""),
+            tool_fragment(index, arguments='{"city": "' + city[:half]),
+            tool_fragment(index, arguments=city[half:] + '"}'),
+        ]
+
+    @staticmethod
+    def _call_args(response: dict) -> list[str]:
+        calls = response["choices"][0]["message"]["tool_calls"]
+        return [json.loads(call["function"]["arguments"])["city"] for call in calls]
+
+    async def test_split_tool_calls_are_assembled_after_reasoning(self) -> None:
+        """Reasoning, then two calls: the answer is the calls, so nothing is retried."""
+        events = [reasoning(THOUGHT, tokens=10, reasoning_tokens=10)]
+        events += self._weather_call(0, "call_a", "Paris")
+        events += self._weather_call(1, "call_b", "Rome")
+        events.append(finish(60, 10, reason="tool_calls"))
+        response, session, requests, _ = await self._run([events])
+
+        self.assertEqual(len(requests), 1, "a tool-call answer must not be retried")
+        self.assertEqual(session.recovery_attempts, 0)
+        choice = response["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertIsNone(choice["message"]["content"])
+        calls = choice["message"]["tool_calls"]
+        self.assertEqual([c["id"] for c in calls], ["call_a", "call_b"])
+        self.assertEqual({c["type"] for c in calls}, {"function"})
+        self.assertEqual({c["function"]["name"] for c in calls}, {"WeatherForecast"})
+        self.assertEqual(self._call_args(response), ["Paris", "Rome"])
+        self.assertEqual(response["de2generator"]["truncation_status"], "no_truncation")
+
+    async def test_tool_calls_only_response_is_not_empty_or_exhausted(self) -> None:
+        events = self._weather_call(0, "call_a", "Paris") + [finish(20, reason="tool_calls")]
+        response, _, requests, _ = await self._run([events])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(self._call_args(response), ["Paris"])
+
+    async def test_reasoning_before_a_tool_call_is_not_flagged_as_exhausted(self) -> None:
+        """No budget: any reasoning with empty text counts as exhausted — unless a call came."""
+        events = [reasoning(THOUGHT * 4, tokens=50, reasoning_tokens=50)]
+        events += self._weather_call(0, "call_a", "Paris")
+        events.append(finish(60, 50, reason="tool_calls"))
+        response, _, requests, _ = await self._run([events])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(response["de2generator"]["truncation_status"], "no_truncation")
+        self.assertNotIn("TRUNCATED", response["choices"][0]["message"]["reasoning_content"])
+        self.assertEqual(self._call_args(response), ["Paris"])
+
+    async def test_text_and_tool_calls_travel_together(self) -> None:
+        events = [content(HEALTHY)] + self._weather_call(0, "call_a", "Paris")
+        events.append(finish(30, reason="tool_calls"))
+        response, _, _, _ = await self._run([events])
+        message = response["choices"][0]["message"]
+        self.assertEqual(message["content"], HEALTHY)
+        self.assertEqual(self._call_args(response), ["Paris"])
+
+    async def test_tool_calls_of_a_rolled_back_attempt_are_not_duplicated(self) -> None:
+        """Rollback discards the whole attempt; the retry's calls are the only ones."""
+        first = ([content(HEALTHY)] + self._weather_call(0, "call_old", "Paris")
+                 + degenerate_stream()[1:])
+        retry = [content(ANSWER)] + self._weather_call(0, "call_new", "Paris")
+        retry.append(finish(90, reason="tool_calls"))
+        response, session, requests, _ = await self._run([first, retry])
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(session.recovery_attempts, 1)
+        calls = response["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([c["id"] for c in calls], ["call_new"])
+        self.assertEqual(self._call_args(response), ["Paris"], "arguments are whole")
+        self.assertEqual(response["choices"][0]["finish_reason"], "tool_calls")
+
+    async def test_tool_call_without_index_or_id_is_still_assembled(self) -> None:
+        bare = [("", "", 5, 0, {}, 25, None, [frag], None) for frag in (
+            {"id": "call_a", "function": {"name": "WeatherForecast", "arguments": '{"city":'}},
+            {"function": {"arguments": ' "Paris"}'}},
+            {"id": "call_b", "function": {"name": "WeatherForecast", "arguments": '{"city": "Rome"}'}},
+        )]
+        response, _, _, _ = await self._run([bare + [finish(20, reason="tool_calls")]])
+        self.assertEqual(self._call_args(response), ["Paris", "Rome"])
+
+    async def test_finish_reason_is_the_backends(self) -> None:
+        response, _, _, _ = await self._run([[content(ANSWER)]])
+        self.assertEqual(response["choices"][0]["finish_reason"], "stop")
+
+        response, _, _, _ = await self._run(
+            [[content(ANSWER), finish(40, reason="length")]])
+        self.assertEqual(response["choices"][0]["finish_reason"], "length")
+        self.assertEqual(self._content_of(response), ANSWER)
+
+    async def test_finish_reason_falls_back_to_stop_when_the_backend_sent_none(self) -> None:
+        response, _, _, _ = await self._run([[content(ANSWER)]], default_finish=None)
+        self.assertEqual(response["choices"][0]["finish_reason"], "stop")
+
+    async def test_tool_calls_with_backend_stop_are_reported_as_tool_calls(self) -> None:
+        events = self._weather_call(0, "call_a", "Paris") + [finish(20, reason="stop")]
+        response, _, _, _ = await self._run([events])
+        self.assertEqual(response["choices"][0]["finish_reason"], "tool_calls")
+
+    async def test_cut_off_tool_calls_keep_the_length_reason(self) -> None:
+        events = self._weather_call(0, "call_a", "Paris")[:2] + [finish(20, reason="length")]
+        response, _, _, _ = await self._run([events])
+        self.assertEqual(response["choices"][0]["finish_reason"], "length")
+
+    async def test_recovered_generation_reports_the_final_attempts_reason(self) -> None:
+        response, session, _, _ = await self._run(
+            [degenerate_stream(), [content(ANSWER), finish(500, reason="stop")]])
+        self.assertEqual(session.recovery_attempts, 1)
+        self.assertEqual(response["choices"][0]["finish_reason"], "stop")
+
+    async def test_giving_up_reports_length(self) -> None:
+        """Recovery exhausted: the output was cut short by de2generator, not finished."""
+        response, session, _, _ = await self._run(
+            [[finish(0, reason="stop")]], max_attempts=1, max_restarts=0)
+        self.assertEqual(session.recovery_attempts, 2)
+        self.assertEqual(response["choices"][0]["finish_reason"], "length")
 
     # ── client behaviour and dashboards ─────────────────────────────────────
 

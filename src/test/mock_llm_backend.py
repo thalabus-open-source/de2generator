@@ -18,6 +18,11 @@ Scenarios
     mock/thinkloop    the same reasoning paragraph forever
     mock/empty        finishes without producing any text
     mock/error500     upstream failure, to check the proxy's 5xx mapping
+    mock/badrequest   400 with a LiteLLM-style error body (never retryable)
+    mock/ratelimit    429 with an error body
+    mock/toolcall     reasoning, then two tool calls with arguments split over deltas
+    mock/toolonly     one tool call, no reasoning and no text
+    mock/truncated    healthy text cut off by the token limit (finish_reason=length)
     mock/nologprobs   refuses ``logprobs`` (400) and works when they are dropped
     mock/slow         trickles tokens, for cancellation tests
 
@@ -139,8 +144,11 @@ def _sse(payload: dict) -> str:
 
 
 def _chunk(content: Optional[str] = None, reasoning: Optional[str] = None,
-           finish: Optional[str] = None, logprobs: Optional[dict] = None) -> str:
+           finish: Optional[str] = None, logprobs: Optional[dict] = None,
+           tool_calls: Optional[list] = None) -> str:
     delta: dict = {}
+    if tool_calls is not None:
+        delta["tool_calls"] = tool_calls
     if content is not None:
         delta["content"] = content
     if reasoning is not None:
@@ -149,6 +157,39 @@ def _chunk(content: Optional[str] = None, reasoning: Optional[str] = None,
     if logprobs is not None:
         choice["logprobs"] = logprobs
     return _sse({"id": "mock", "object": "chat.completion.chunk", "choices": [choice]})
+
+
+def _tool_fragment(index: int, call_id: Optional[str] = None, name: Optional[str] = None,
+                   arguments: Optional[str] = None) -> dict:
+    """One ``delta.tool_calls`` entry: id/name on the first fragment, then arguments."""
+    function: dict = {}
+    if name is not None:
+        function["name"] = name
+    if arguments is not None:
+        function["arguments"] = arguments
+    fragment: dict = {"index": index, "function": function}
+    if call_id is not None:
+        fragment.update(id=call_id, type="function")
+    return fragment
+
+
+def _tool_events(prompt_tokens: int, reasoning: Optional[str] = None,
+                 two_calls: bool = True) -> list[str]:
+    events = [_chunk(reasoning=reasoning)] if reasoning else []
+    events += [
+        _chunk(tool_calls=[_tool_fragment(0, "call_a", "WeatherForecast", "")]),
+        _chunk(tool_calls=[_tool_fragment(0, arguments='{"ci')]),
+        _chunk(tool_calls=[_tool_fragment(0, arguments='ty": "Par')]),
+        _chunk(tool_calls=[_tool_fragment(0, arguments='is"}')]),
+    ]
+    if two_calls:
+        events += [
+            _chunk(tool_calls=[_tool_fragment(1, "call_b", "WeatherForecast", '{"city": ')]),
+            _chunk(tool_calls=[_tool_fragment(1, arguments='"Rome"}')]),
+        ]
+    events += [_usage(prompt_tokens, 30, 10 if reasoning else 0),
+               _chunk(finish="tool_calls"), _done()]
+    return events
 
 
 def _usage(prompt_tokens: int, completion_tokens: int,
@@ -282,6 +323,17 @@ async def _completion(request: Request, path: str):
     if scenario == "error500":
         return JSONResponse(status_code=500, content={"error": {"message": "backend exploded"}})
 
+    if scenario == "badrequest":
+        return JSONResponse(status_code=400, content={"error": {
+            "message": 'reasoning_effort "medium" is not supported by the chat template, '
+                       "supported levels: low, high, xhigh",
+            "type": "BadRequestError", "code": 400,
+        }})
+
+    if scenario == "ratelimit":
+        return JSONResponse(status_code=429,
+                            content={"error": {"message": "slow down", "code": 429}})
+
     if scenario == "nologprobs" and want_logprobs:
         return JSONResponse(
             status_code=400,
@@ -309,6 +361,13 @@ async def _completion(request: Request, path: str):
         events = _answer_events(
             answer, prompt_tokens, logprobs=want_logprobs, cached_tokens=cached_tokens
         )
+    elif scenario == "toolcall":
+        events = _tool_events(prompt_tokens, reasoning=THOUGHT)
+    elif scenario == "toolonly":
+        events = _tool_events(prompt_tokens, two_calls=False)
+    elif scenario == "truncated":
+        events = _answer_events(HEALTHY_ANSWER, prompt_tokens, cached_tokens=cached_tokens)
+        events[-2] = _chunk(finish="length")
     elif scenario == "json":
         events = _answer_events(JSON_ANSWER, prompt_tokens, cached_tokens=cached_tokens)
     elif scenario == "degenerate":
@@ -345,7 +404,8 @@ async def models() -> JSONResponse:
             {"id": f"mock/{name}", "object": "model"}
             for name in ("healthy", "degenerate", "overthink", "empty", "json",
                          "thinkloop", "slow", "error500", "nologprobs", "cached",
-                         "cached-degenerate")
+                         "cached-degenerate", "badrequest", "ratelimit", "toolcall",
+                         "toolonly", "truncated")
         ],
     })
 
