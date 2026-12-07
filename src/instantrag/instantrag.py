@@ -39,7 +39,9 @@ RESUME_ENV = "INSTANTRAG_RESUME"            # continue | restart
 PREFILL_ENV = "INSTANTRAG_PREFILL"          # think_content | reasoning_field | im_start
 CONTINUE_FINAL_ENV = "INSTANTRAG_CONTINUE_FINAL"  # 1 | 0
 CUT_ENV = "INSTANTRAG_CUT"                  # keep_call | replace_call
+CONTENT_CALL_ENV = "INSTANTRAG_CONTENT_CALL"  # restart | into_think | as_content
 RESUME_MODES = ("continue", "restart")
+CONTENT_CALL_MODES = ("restart", "into_think", "as_content")
 PREFILL_MODES = ("think_content", "reasoning_field", "im_start")
 CUT_MODES = ("keep_call", "replace_call")
 DEFAULT_URL = "http://127.0.0.1:8357"
@@ -94,6 +96,13 @@ def cut_mode() -> str:
     """'keep_call' (default): the call stays, <RESULTS> follows on its own line;
     'replace_call': <RESULTS> takes the call's place."""
     return _choice(CUT_ENV, CUT_MODES, "keep_call")
+
+
+def content_call_mode() -> str:
+    """A call found in the content (after the thinking phase), with INSTANTRAG_RESUME=continue:
+    'restart' (default; continuing after the model's own visible tag ended in the hold message),
+    'into_think' (content part moved into the open think) or 'as_content' (after a closed think)."""
+    return _choice(CONTENT_CALL_ENV, CONTENT_CALL_MODES, "restart")
 
 
 def instantrag_url() -> str:

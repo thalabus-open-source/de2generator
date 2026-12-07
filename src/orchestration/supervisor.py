@@ -46,8 +46,8 @@ from core.constants import (
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
 from instantrag.instantrag import (
-    answers_call, continue_final, cut_mode, find_rag_call, instantrag_enabled, prefill_mode,
-    rag_results, resume_mode,
+    answers_call, content_call_mode, continue_final, cut_mode, find_rag_call, instantrag_enabled,
+    prefill_mode, rag_results, resume_mode,
 )
 from instantrag.resume import build_prefix, build_resume_request
 from recovery import (
@@ -960,8 +960,15 @@ class GenerationSupervisor:
         log_telemetry(session, session.token_count, "InstantRAG", 0.0, "rag_resume")
 
         mode = resume_mode()
+        content_call = content_call_mode() if state.instantrag_channel == "content" else None
         if mode == "continue" and state.instantrag_offset < 0:
             log.warning(f"[{session.request_id}] InstantRAG: call position unknown — restarting instead")
+            mode = "restart"
+        elif mode == "continue" and content_call == "restart":
+            # A call the model wrote in its visible answer: continuing after it ended in the
+            # hold message (2026-12-07), a fresh attempt with the results answered
+            trace.event(session.request_id, "instantrag_resume", mode="restart", channel="content",
+                        fallback="INSTANTRAG_CONTENT_CALL=restart")
             mode = "restart"
         resume_request: Optional[dict] = None
         if mode == "continue":
@@ -972,6 +979,7 @@ class GenerationSupervisor:
                 content=self.accumulated_text + state.response_text,
                 offset=state.instantrag_offset, call=state.instantrag_call,
                 results=state.instantrag_results, cut=cut_mode(),
+                content_call=content_call or "as_content",
             )
             prefill, with_params = prefill_mode(), continue_final()
             base = self._original_request()
@@ -979,7 +987,8 @@ class GenerationSupervisor:
                                                   prefill=prefill, continue_final=with_params)
             trace.event(session.request_id, "instantrag_resume", mode=mode, prefill=prefill,
                         continue_final=with_params, cut=cut_mode(), channel=prefix.channel,
-                        offset=state.instantrag_offset, prefix_chars=len(prefix.visible_reasoning))
+                        content_call=content_call, offset=state.instantrag_offset,
+                        prefix_chars=len(prefix.visible_reasoning))
 
         # The results join the conversation, so every later retry keeps them (as a user
         # message: rollbacks, no-think retries and full restarts work as before)

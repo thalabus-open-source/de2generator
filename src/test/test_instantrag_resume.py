@@ -43,6 +43,17 @@ def test_content_call_keeps_the_whole_reasoning():
     assert prefix.visible_reasoning == f"Think first.\nSure. I must obtain {CALL}\n{RESULTS}\n"
 
 
+def test_content_call_into_think_stays_in_the_open_think():
+    prefix = build_prefix(channel="content", thinking="Think first.\n", content=CONTENT,
+                          offset=CONTENT.index(CALL), call=CALL, results=RESULTS, content_call="into_think")
+    expected = f"Think first.\nSure. I must obtain {CALL}\n{RESULTS}\n"
+    assert prefix == ResumePrefix("content", expected, None)
+    assert partial_assistant(prefix)["content"] == "<think>\n" + expected
+    empty = build_prefix(channel="content", thinking="", content=CONTENT, offset=CONTENT.index(CALL),
+                         call=CALL, results=RESULTS, content_call="into_think")
+    assert empty.reasoning == f"Sure. I must obtain {CALL}\n{RESULTS}\n"
+
+
 # ── the partial assistant turn ────────────────────────────────────────────────
 
 
@@ -80,8 +91,10 @@ def test_resume_request_adds_the_turn_and_the_switch():
 
 
 def test_switch_defaults(monkeypatch):
-    for name in ("INSTANTRAG_RESUME", "INSTANTRAG_PREFILL", "INSTANTRAG_CONTINUE_FINAL", "INSTANTRAG_CUT"):
+    for name in ("INSTANTRAG_RESUME", "INSTANTRAG_PREFILL", "INSTANTRAG_CONTINUE_FINAL", "INSTANTRAG_CUT",
+                 "INSTANTRAG_CONTENT_CALL"):
         monkeypatch.delenv(name, raising=False)
+    assert instantrag_module.content_call_mode() == "restart"
     assert instantrag_module.resume_mode() == "continue"
     assert instantrag_module.prefill_mode() == "think_content"
     assert instantrag_module.continue_final() is True
@@ -93,6 +106,8 @@ def test_switch_values(monkeypatch):
     monkeypatch.setenv("INSTANTRAG_PREFILL", "reasoning_field")
     monkeypatch.setenv("INSTANTRAG_CONTINUE_FINAL", "0")
     monkeypatch.setenv("INSTANTRAG_CUT", "replace_call")
+    monkeypatch.setenv("INSTANTRAG_CONTENT_CALL", "into_think")
+    assert instantrag_module.content_call_mode() == "into_think"
     assert instantrag_module.resume_mode() == "restart"
     assert instantrag_module.prefill_mode() == "reasoning_field"
     assert instantrag_module.continue_final() is False

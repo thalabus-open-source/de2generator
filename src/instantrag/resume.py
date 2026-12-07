@@ -3,12 +3,16 @@
 Target shape of the next request: ``[system, user, assistant(partial)]``. The assistant turn
 holds block 1 up to the call, the call (``keep_call``) or nothing in its place
 (``replace_call``), then the <RESULTS> message; everything block 1 wrote after the call is
-dropped. A call in the content keeps the whole reasoning plus the content up to the call.
+dropped. A call in the content keeps the whole reasoning plus the content up to the call,
+either after a closed think (``as_content``) or inside the still open think (``into_think``);
+by default the supervisor restarts instead (INSTANTRAG_CONTENT_CALL=restart).
 
-Feasibility run 2026-12-07 (tools/eval/continuation_probe.py): with <RESULTS> directly
+Feasibility runs 2026-12-07 (tools/eval/continuation_probe.py, one independent run each;
+repeated identical requests were answered from a gateway cache): with <RESULTS> directly
 behind "I must obtain " the model read the results as its own tag and answered with the hold
-message; with the call kept and <RESULTS> on a line of its own it used them (4/4). Hence
-``keep_call`` is the default cut.
+message; with the call kept and <RESULTS> on a line of its own it used them. Hence
+``keep_call`` is the default cut. A call in the content led to the hold message in both
+content shapes, hence the restart default for those.
 
 Everything here is pure: the supervisor passes texts and positions, these functions build
 strings and the request; nothing is sent or logged.
@@ -45,15 +49,21 @@ def _insert_results(before_call: str, call: str, results: str, cut: str) -> str:
 
 
 def build_prefix(*, channel: str, thinking: str, content: str, offset: int, call: str,
-                 results: str, cut: str = "keep_call") -> ResumePrefix:
+                 results: str, cut: str = "keep_call", content_call: str = "as_content") -> ResumePrefix:
     """Cut block 1 at ``offset`` (start of ``call`` in ``thinking`` or ``content``).
 
     The text in front of the call stays as written; the call and anything after it are
-    replaced by the call (kept or not, see ``cut``) and the results.
+    replaced by the call (kept or not, see ``cut``) and the results. For a call in the
+    content, ``content_call="into_think"`` moves that content part into the open think
+    after the reasoning (``content`` is then None, so the turn stays inside <think>).
     """
     if channel == "reasoning":
         return ResumePrefix("reasoning", _insert_results(thinking[:offset], call, results, cut), None)
-    return ResumePrefix("content", thinking, _insert_results(content[:offset], call, results, cut))
+    content_part = _insert_results(content[:offset], call, results, cut)
+    if content_call == "into_think":
+        reasoning = thinking.rstrip("\n")
+        return ResumePrefix("content", (reasoning + "\n" if reasoning else "") + content_part, None)
+    return ResumePrefix("content", thinking, content_part)
 
 
 def partial_assistant(prefix: ResumePrefix, prefill: str = "think_content") -> dict:
