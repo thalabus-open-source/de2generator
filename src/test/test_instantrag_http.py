@@ -216,6 +216,7 @@ def last_message(request: dict) -> str:
 
 
 def test_supervisor_resumes_a_charly_question_with_the_service_results(service, monkeypatch) -> None:
+    monkeypatch.setenv("INSTANTRAG_RESUME", "restart")
     response, session, requests = run_supervised(monkeypatch, cut_then_answer(CHARLY_CALL))
     assert len(requests) == 2
     assert "<RESULTS>" not in str(requests[0]["messages"])
@@ -228,6 +229,7 @@ def test_supervisor_resumes_a_charly_question_with_the_service_results(service, 
 
 
 def test_supervisor_resumes_with_an_error_element_when_the_service_is_down(service, monkeypatch) -> None:
+    monkeypatch.setenv("INSTANTRAG_RESUME", "restart")
     service.raises = httpx.ConnectError
     _, session, requests = run_supervised(monkeypatch, cut_then_answer(CHARLY_CALL))
     assert len(requests) == 2, "one call per request, then the usual restart"

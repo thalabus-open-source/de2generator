@@ -18,8 +18,9 @@ from typing import Optional
 
 import httpx
 
-from utils import trace
+from utils import get_logger, trace
 
+log = get_logger()
 _RAG_TAG = re.compile(r"<RAG\b[^<>]*>")
 # A call carries arguments (query=...); a reference like <RAG id="rag-1"/> does not.
 _RAG_CALL = re.compile(r'<RAG\b[^<>]*\bquery="[^"<>]*"[^<>]*/>')
@@ -33,6 +34,14 @@ MOCK_ID = "rag-1"
 
 BACKEND_ENV = "INSTANTRAG_BACKEND"
 URL_ENV = "INSTANTRAG_URL"
+# How the attempt after the cut is built (read per call, like the backend)
+RESUME_ENV = "INSTANTRAG_RESUME"            # continue | restart
+PREFILL_ENV = "INSTANTRAG_PREFILL"          # think_content | reasoning_field | im_start
+CONTINUE_FINAL_ENV = "INSTANTRAG_CONTINUE_FINAL"  # 1 | 0
+CUT_ENV = "INSTANTRAG_CUT"                  # keep_call | replace_call
+RESUME_MODES = ("continue", "restart")
+PREFILL_MODES = ("think_content", "reasoning_field", "im_start")
+CUT_MODES = ("keep_call", "replace_call")
 DEFAULT_URL = "http://127.0.0.1:8357"
 RESULT_ID = "rag-1"            # one call per request, so always the first RAG id
 MAX_SECTIONS = 2               # tools/PROTOCOL.md section 6
@@ -55,6 +64,36 @@ def instantrag_enabled() -> bool:
 def instantrag_backend() -> str:
     """'mock' when INSTANTRAG_BACKEND says so, otherwise 'http'."""
     return "mock" if os.environ.get(BACKEND_ENV, "").strip().lower() == "mock" else "http"
+
+
+def _choice(env: str, allowed: tuple[str, ...], default: str) -> str:
+    """The environment value when it is one of ``allowed``, otherwise ``default``."""
+    value = os.environ.get(env, "").strip().lower()
+    if value and value not in allowed:
+        log.warning(f"{env}={value!r} is unknown; using {default!r} ({', '.join(allowed)})")
+    return value if value in allowed else default
+
+
+def resume_mode() -> str:
+    """'continue' (default): the next attempt continues block 1 as a partial assistant turn;
+    'restart': the results go as a user message and block 1 is dropped (former behaviour)."""
+    return _choice(RESUME_ENV, RESUME_MODES, "continue")
+
+
+def prefill_mode() -> str:
+    """How the partial assistant turn carries block 1 (see instantrag.resume)."""
+    return _choice(PREFILL_ENV, PREFILL_MODES, "think_content")
+
+
+def continue_final() -> bool:
+    """Send continue_final_message=true and add_generation_prompt=false (default on)."""
+    return _choice(CONTINUE_FINAL_ENV, ("1", "0", "true", "false", "on", "off"), "1") in ("1", "true", "on")
+
+
+def cut_mode() -> str:
+    """'keep_call' (default): the call stays, <RESULTS> follows on its own line;
+    'replace_call': <RESULTS> takes the call's place."""
+    return _choice(CUT_ENV, CUT_MODES, "keep_call")
 
 
 def instantrag_url() -> str:

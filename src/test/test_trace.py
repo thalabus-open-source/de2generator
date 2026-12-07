@@ -66,7 +66,8 @@ class FakeUpstream:
         if request.url.path.endswith("/v1/chat/completions"):
             self.chat_requests.append(request)
             messages = json.loads(request.content)["messages"]
-            resumed = any(str(m.get("content", "")).startswith("<RESULTS>") for m in messages)
+            # restart: <RESULTS> as a user message; continue: inside the partial assistant turn
+            resumed = any("<RESULTS>" in str(m.get("content", "")) for m in messages)
             chunks = ([delta(reasoning_content=SECOND_THOUGHT), delta(content=ANSWER),
                        finish(prompt_tokens=60, completion_tokens=20, reasoning_tokens=8)] if resumed
                       else [delta(reasoning_content=FIRST), delta(reasoning_content=TAIL),
@@ -118,7 +119,8 @@ def first(events: list[dict], kind: str, **match) -> int:
                 if e["event"] == kind and all(e.get(k) == v for k, v in match.items()))
 
 
-def test_trace_holds_the_whole_request_in_order(chain, tmp_path) -> None:
+def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("INSTANTRAG_RESUME", "restart")  # pins the former request order
     upstream, client = chain
     response = ask(client)
     assert response.status_code == 200

@@ -10,6 +10,7 @@ Run: python -m unittest src.test.test_supervision_scenarios   (or pytest)
 """
 
 import json
+import os
 import sys
 import threading
 import unittest
@@ -184,6 +185,10 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self._patches.append(patcher)
 
+    def _restart_mode(self) -> None:
+        """INSTANTRAG_RESUME=restart: results as a user message, block 1 dropped."""
+        self._start(patch.dict(os.environ, {"INSTANTRAG_RESUME": "restart"}))
+
     def _detector_factory(self, request_id: str) -> FakeSemantic:
         detector = self.detector_class(request_id)
         self.created_detectors.append(detector)
@@ -316,6 +321,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          "every thinking checkpoint must precede the answer checkpoints")
 
     async def test_instantrag_cuts_the_stream_and_resumes_with_results(self) -> None:
+        self._restart_mode()
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         self._start(patch.object(instantrag_module, "_enabled", True))
         response, session, requests, _ = await self._run(
@@ -381,7 +387,128 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((session.recovery_attempts, session.instantrag_rounds), (1, 1))
         llm_inputs = _ui_find(session.request_id)["llm_inputs"]
         self.assertEqual([(e["attempt"], e["reason"]) for e in llm_inputs],
-                         [(0, "initial"), (1, "instantrag"), (2, "nothink:thinking_exhausted")])
+                         [(0, "initial"), (1, "instantrag:continue"), (2, "nothink:thinking_exhausted")])
+
+    # ── InstantRAG: continue instead of restart (INSTANTRAG_RESUME=continue) ──
+
+    BOB_CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+    HOLD = "One moment, please. Retrieving the required information."
+    DEFAULT_RESUME_ENV = {"INSTANTRAG_RESUME": "continue", "INSTANTRAG_PREFILL": "think_content",
+                          "INSTANTRAG_CONTINUE_FINAL": "1", "INSTANTRAG_CUT": "keep_call"}
+
+    def _continue_mode(self, **env: str) -> None:
+        self._start(patch.object(instantrag_module, "_enabled", True),
+                    patch.dict(os.environ, {**self.DEFAULT_RESUME_ENV, **env}))
+
+    def _results(self) -> str:
+        return instantrag_module.mock_rag_results(self.BOB_CALL)
+
+    async def test_continue_sends_block_one_as_a_partial_assistant_turn(self) -> None:
+        """Default: block 1 up to the call, the call, <RESULTS> on its own line; nothing that
+        block 1 wrote after the call. The reply's reasoning is block 1 + continuation."""
+        self._continue_mode()
+        before = f"{THOUGHT} I must obtain "
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"{before}{self.BOB_CALL} so that I can answer.", tokens=20, reasoning_tokens=20),
+              content(self.HOLD)],
+             [reasoning("The passage names the address.", tokens=10, reasoning_tokens=10),
+              content(ANSWER), finish(40, 10)]])
+        first, second = requests
+        prefix = before + self.BOB_CALL + "\n" + self._results() + "\n"
+        self.assertEqual(second["messages"][:-1], first["messages"])
+        self.assertEqual(second["messages"][-1], {"role": "assistant", "content": "<think>\n" + prefix})
+        self.assertIs(second["continue_final_message"], True)
+        self.assertIs(second["add_generation_prompt"], False)
+        for left_out in ("so that I can answer", self.HOLD):
+            self.assertNotIn(left_out, json.dumps(second["messages"]))
+        self.assertNotIn("continue_final_message", first)
+        self.assertEqual(self._content_of(response), ANSWER)
+        self.assertEqual(response["choices"][0]["message"]["reasoning_content"],
+                         (prefix + "The passage names the address.").strip())
+        self.assertEqual((session.recovery_attempts, session.instantrag_rounds), (0, 1))
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                         ["initial", "instantrag:continue"])
+
+    async def test_continue_prefill_shapes_and_switches(self) -> None:
+        before = f"{THOUGHT} I must obtain "
+        results = instantrag_module.mock_rag_results(self.BOB_CALL)
+        kept = before + self.BOB_CALL + "\n" + results + "\n"
+        cases = {
+            "reasoning_field": ({"INSTANTRAG_PREFILL": "reasoning_field"},
+                                {"role": "assistant", "content": "", "reasoning_content": kept}, True),
+            "im_start": ({"INSTANTRAG_PREFILL": "im_start"},
+                         {"role": "assistant", "content": "<|im_start|>" + kept}, True),
+            "no_params": ({"INSTANTRAG_CONTINUE_FINAL": "0"},
+                          {"role": "assistant", "content": "<think>\n" + kept}, False),
+            "replace_call": ({"INSTANTRAG_CUT": "replace_call"},
+                             {"role": "assistant", "content": "<think>\n" + before + results}, True),
+        }
+        for name, (env, expected, with_params) in cases.items():
+            with self.subTest(name):
+                with patch.dict(os.environ, {**self.DEFAULT_RESUME_ENV, **env}), \
+                        patch.object(instantrag_module, "_enabled", True):
+                    _, _, requests, _ = await self._run(
+                        [[reasoning(f"{before}{self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
+                         [content(ANSWER), finish(30)]])
+                self.assertEqual(requests[1]["messages"][-1], expected)
+                self.assertEqual("continue_final_message" in requests[1], with_params)
+
+    async def test_continue_with_restart_mode_keeps_the_former_shape(self) -> None:
+        self._continue_mode(INSTANTRAG_RESUME="restart")
+        _, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
+             [content(ANSWER), finish(30)]])
+        self.assertEqual([m["role"] for m in requests[1]["messages"]], ["user", "user"])
+        self.assertNotIn("continue_final_message", requests[1])
+        self.assertEqual(_ui_find(session.request_id)["llm_inputs"][1]["reason"], "instantrag")
+
+    async def test_continue_after_a_call_in_the_content(self) -> None:
+        """A call in the content: the whole reasoning, closed, then the content up to the call."""
+        self._continue_mode()
+        _, _, requests, _ = await self._run(
+            [[reasoning(THOUGHT, tokens=10, reasoning_tokens=10),
+              content(f"Sure. I must obtain {self.BOB_CALL}\n{self.HOLD}", tokens=40)],
+             [content(ANSWER), finish(30)]])
+        expected = ("<think>\n" + THOUGHT + "\n</think>\n\nSure. I must obtain " + self.BOB_CALL
+                    + "\n" + self._results() + "\n")
+        self.assertEqual(requests[1]["messages"][-1], {"role": "assistant", "content": expected})
+
+    async def test_continue_cuts_at_a_call_in_a_later_thinking_checkpoint(self) -> None:
+        """The cut is the call's position in the whole reasoning, not in its block."""
+        self._continue_mode()
+        _, _, requests, _ = await self._run(
+            [[reasoning(f"{THOUGHT}\n\n", tokens=10, reasoning_tokens=10),
+              reasoning(f"Next I must obtain {self.BOB_CALL} now.\n\n", tokens=30, reasoning_tokens=30),
+              content(self.HOLD)],
+             [content(ANSWER), finish(30)]])
+        expected = f"<think>\n{THOUGHT}\n\nNext I must obtain {self.BOB_CALL}\n{self._results()}\n"
+        self.assertEqual(requests[1]["messages"][-1]["content"], expected)
+
+    async def test_continue_fallback_keeps_the_results_and_block_one(self) -> None:
+        """A resumed attempt that only thinks falls back to the usual no-think retry: the
+        results stay as a user message, the injected reasoning is block 1 + continuation."""
+        self._continue_mode()
+        _, _, requests, _ = await self._run(
+            [[reasoning(f"{THOUGHT} I must obtain {self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
+             [reasoning("Still weighing the passage.", tokens=30, reasoning_tokens=30)],
+             [content(ANSWER), finish(40)]])
+        self.assertEqual(len(requests), 3)
+        retry = requests[2]["messages"]
+        self.assertEqual(retry[-1], {"role": "user", "content": self._results()})
+        self.assertIn(THOUGHT, retry[0]["content"])
+        self.assertIn("Still weighing the passage.", retry[0]["content"])
+        self.assertNotIn("continue_final_message", requests[2])
+
+    async def test_continue_gives_the_verifier_block_one_as_context(self) -> None:
+        self._continue_mode()
+        self.created_detectors.clear()
+        await self._run(
+            [[reasoning(f"{THOUGHT} I must obtain {self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
+             [reasoning("The passage names the address.\n\n", tokens=10, reasoning_tokens=10),
+              content(ANSWER), finish(40, 10)]])
+        submitted = [entry for d in self.created_detectors for entry in d.submitted]
+        continuation = next(e for e in submitted if e[1].startswith("The passage names"))
+        self.assertTrue(continuation[2].startswith(f"{THOUGHT} I must obtain {self.BOB_CALL}\n<RESULTS>"))
 
     async def test_instantrag_ignores_other_series(self) -> None:
         call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'
@@ -394,6 +521,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     async def test_instantrag_checks_the_unchecked_content_tail(self) -> None:
         """A short answer never reaches a content checkpoint; a call in it (here inside a
         literal <think> block written into the content) still takes the resume path."""
+        self._restart_mode()
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         hold = "One moment, please. Retrieving the required information."
         self._start(patch.object(instantrag_module, "_enabled", True))
@@ -414,6 +542,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     async def test_instantrag_checks_the_unchecked_reasoning_tail(self) -> None:
         """A call written after the last thinking checkpoint, with no content following,
         takes the resume path instead of the no-think retry."""
+        self._restart_mode()
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         self._start(patch.object(instantrag_module, "_enabled", True))
         response, session, requests, _ = await self._run(
@@ -475,6 +604,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     async def test_instantrag_second_attempt_sends_system_user_results(self) -> None:
         """Pins the current behaviour: the resumed attempt gets the results as a user
         message and nothing from block 1 — no assistant prefix, no reasoning."""
+        self._restart_mode()
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         thought = "The question needs a passage from the Bob series."
         self._start(patch.object(instantrag_module, "_enabled", True))
@@ -510,6 +640,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     async def test_ui_cards_keep_full_thinking_and_name_the_call(self) -> None:
         """A shortened thinking card carries its full text, the InstantRAG card names the
         detected call, and the UI record holds every attempt and the full results."""
+        self._restart_mode()
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         self._start(patch.object(instantrag_module, "_enabled", True),
                     patch.object(supervisor_module, "THINKING_SNIPPET_CHARS", 40))
