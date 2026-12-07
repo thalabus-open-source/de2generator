@@ -28,7 +28,7 @@ from orchestration import (
 from orchestration.supervisor import supervise_generation
 from streaming.vllm_client import BackendTimeoutError
 from ui import ui_cancel_interaction, ui_complete_interaction, ui_fail_interaction
-from utils import get_logger, log_llm_interaction
+from utils import get_logger, log_llm_interaction, trace
 
 log = get_logger()
 router = APIRouter()
@@ -58,13 +58,24 @@ async def cancel(request: Request) -> JSONResponse:
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request) -> JSONResponse:
     """OpenAI-compatible chat completion, supervised for degeneration."""
+    request_id = str(uuid.uuid4())
+    response: JSONResponse | None = None
+    try:
+        response = await _chat_completions(request, request_id)
+        return response
+    finally:
+        # The optional trace (--trace) gets the response on every path, then closes
+        trace.finish(request_id, response)
+
+
+async def _chat_completions(request: Request, request_id: str) -> JSONResponse:
     try:
         body = await request.json()
         cancellation_token = extract_cancellation_token(body)
     except Exception as exc:
         return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
 
-    request_id = str(uuid.uuid4())
+    trace.start(request_id, body, default_endpoint=get_vllm_base_url())
     control: RequestControl | None = None
     if cancellation_token is not None:
         control = await register_request(cancellation_token, request_id)
@@ -100,6 +111,7 @@ async def chat_completions(request: Request) -> JSONResponse:
             message.get("reasoning_content", "") or "",
             stats=result.get("de2generator", {}),
             log_file_path=_interaction_log_path(session, message),
+            trace_file=trace.relative_path(request_id),
         )
         return JSONResponse(content=result)
 

@@ -70,7 +70,7 @@ from ui import (
     ui_update_token_counts,
     ui_update_ttft,
 )
-from utils import get_logger, print_block, print_thinking_block
+from utils import get_logger, print_block, print_thinking_block, trace
 
 from .request_context import RequestContext, parse_request
 from .telemetry import log_llm_input, log_telemetry, summarize_messages
@@ -392,6 +392,12 @@ class GenerationSupervisor:
             self.session.request_id, self.restart_index, self.attempt_index,
             self._request_reason, summary,
         )
+        # Request trace (--trace): the stream client writes the exact payload with this
+        trace.set_attempt(
+            self.session.request_id, restart=self.restart_index, attempt=self.attempt_index,
+            reason=self._request_reason,
+            endpoint_source="model_endpoint" if self.context.extension.get("model_endpoint") else "default",
+        )
 
     async def _stream(self) -> AsyncIterator[_Event]:
         """Yield backend events for the request currently held in ``current_request``."""
@@ -559,11 +565,13 @@ class GenerationSupervisor:
         self.last_checkpoint_token = state.thinking_char_count
 
         print_thinking_block("checkpoint", snippet)
+        label = f"thinking @ CHAR- {state.thinking_char_count}{_entropy_suffix(entropy)}"
         ui_cp_idx = ui_add_checkpoint(
-            session.request_id, "thinking",
-            f"thinking @ CHAR- {state.thinking_char_count}{_entropy_suffix(entropy)}",
+            session.request_id, "thinking", label,
             snippet, entropy, token_lps=state.pending_lp_r, full_text=thinking_chunk,
         )
+        self._trace_card(ui_cp_idx, "thinking", label, state.prev_thinking_len - len(thinking_chunk),
+                         state.prev_thinking_len, thinking_chunk)
         state.pending_lp_r = []
         log.info(f"[{session.request_id}] Checkpoint saved (entropy={_entropy_display(entropy)})")
 
@@ -580,7 +588,7 @@ class GenerationSupervisor:
         )
 
         self._detect_thinking_loop(thinking_chunk, state)
-        self._instantrag(ui_cp_idx, thinking_chunk, state)
+        self._instantrag(ui_cp_idx, thinking_chunk, state, where="thinking-checkpoint")
         if state.instantrag_call is not None:
             return True
         if state.thinking_loop is not None:
@@ -591,12 +599,14 @@ class GenerationSupervisor:
             return True
         return False
 
-    def _instantrag(self, ui_cp_idx: Optional[int], block_text: str, state: _Attempt) -> None:
+    def _instantrag(self, ui_cp_idx: Optional[int], block_text: str, state: _Attempt,
+                    where: str = "") -> None:
         """Optional last step (--instantrag): flag a <RAG> block and arm the reaction.
 
         A <RAG/> call the active backend answers (http: every call, mock: Bob only) is
         recorded on ``state``; the caller then aborts the stream and ``_decide_instantrag``
-        fetches the results and resumes with them.
+        fetches the results and resumes with them. ``where`` names the block's origin
+        (thinking-checkpoint, content-checkpoint, thinking-tail, content-tail) for the trace.
         """
         if not instantrag_enabled():
             return
@@ -604,9 +614,15 @@ class GenerationSupervisor:
         if ui_cp_idx is not None and call is not None:
             ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx, call)
         if self._instantrag_done or state.instantrag_call is not None:
+            if call is not None:
+                self._trace_instantrag(where, call, ui_cp_idx, "ignored: one call per request"
+                                       if self._instantrag_done else "ignored: a call is already armed")
             return
         if call and answers_call(call):
             state.instantrag_call = call
+        if call is not None:
+            self._trace_instantrag(where, call, ui_cp_idx, "armed" if state.instantrag_call == call
+                                   else "ignored: the backend has no answer")
 
     def _instantrag_unchecked_tails(self, state: _Attempt) -> None:
         """--instantrag: look for a <RAG/> call in text no checkpoint has covered.
@@ -614,12 +630,38 @@ class GenerationSupervisor:
         A short answer never reaches a content checkpoint, and reasoning that ends the
         stream after the last thinking checkpoint is never checkpointed either. A
         supported call found there takes the same resume path (``_decide_instantrag``).
+        A tail that holds a call gets a card of its own, so the call shows in the UI; a
+        content tail is never health-checked, so its card is "content", not "ok".
         """
-        thinking_tail = state.thinking_text[state.prev_thinking_len:]
-        content_tail = (self.accumulated_text + state.response_text)[state.prev_cp_len:]
-        for tail in (thinking_tail, content_tail):
-            if tail.strip():
-                self._instantrag(None, tail, state)
+        content_text = self.accumulated_text + state.response_text
+        tails = (
+            ("thinking", "thinking", state.thinking_text, state.prev_thinking_len),
+            ("content", "content", content_text, state.prev_cp_len),
+        )
+        for channel, kind, text, start in tails:
+            tail = text[start:]
+            if not tail.strip():
+                continue
+            ui_cp_idx = None
+            if instantrag_enabled() and find_rag_call(tail) is not None:
+                label = f"{channel} (tail)"
+                shown = tail[:THINKING_SNIPPET_CHARS] if channel == "thinking" else tail
+                ui_cp_idx = ui_add_checkpoint(self.session.request_id, kind, label, shown,
+                                              full_text=tail)
+                self._trace_card(ui_cp_idx, channel, label, start, len(text), tail)
+            self._instantrag(ui_cp_idx, tail, state, where=f"{channel}-tail")
+
+    def _trace_card(self, ui_cp_idx: Optional[int], channel: str, label: str,
+                    start: int, end: int, text: str) -> None:
+        """Request trace (--trace): a card with the character range of its block."""
+        trace.event(self.session.request_id, "checkpoint", channel=channel, label=label,
+                    ui_index=ui_cp_idx, start=start, end=end, text=text)
+
+    def _trace_instantrag(self, where: str, call: str, ui_cp_idx: Optional[int],
+                          outcome: str) -> None:
+        """Request trace (--trace): where a <RAG/> call was found and what became of it."""
+        trace.event(self.session.request_id, "instantrag", where=where, call=call,
+                    ui_index=ui_cp_idx, outcome=outcome)
 
     def _detect_thinking_loop(self, thinking_chunk: str, state: _Attempt) -> None:
         """Detect verbatim repeats, repetition-detector hits or verifier three-strike.
@@ -685,6 +727,8 @@ class GenerationSupervisor:
             session.request_id, "ok", checkpoint_label, chunk_text, entropy,
             token_lps=state.pending_lp_c,
         )
+        self._trace_card(ui_cp_idx, "content", checkpoint_label, state.prev_cp_len - len(chunk_text),
+                         state.prev_cp_len, chunk_text)
         state.pending_lp_c = []
         log.info(f"[{session.request_id}] Checkpoint saved (entropy={_entropy_display(entropy)})")
 
@@ -706,7 +750,7 @@ class GenerationSupervisor:
         )
 
         # A verifier result from an earlier checkpoint may already force a rollback
-        self._instantrag(ui_cp_idx, chunk_text, state)
+        self._instantrag(ui_cp_idx, chunk_text, state, where="content-checkpoint")
         if state.instantrag_call is not None:
             return True
         if self.semantic.rollback_triggered:
@@ -771,7 +815,11 @@ class GenerationSupervisor:
             or await self._decide_empty_final(state)
         )
         if decision is not None:
+            # Request trace (--trace); a retry's reason is the one its check just set
+            trace.event(session.request_id, "decision", verdict=decision.action.value,
+                        reason=self._request_reason if decision.action is _Action.RETRY_ATTEMPT else None)
             return decision
+        trace.event(session.request_id, "decision", verdict="complete", reason=None)
         return await self._complete(attempt, state)
 
     def _preserve_thinking(self, attempt: int, state: _Attempt) -> None:
@@ -822,12 +870,13 @@ class GenerationSupervisor:
             generated_text   = self.accumulated_text,
             metrics_snapshot = {"thinking_checkpoint": True},
         ))
+        label = f"thinking @ CHAR-{len(state.thinking_text)} (attempt {attempt + 1})"
         ui_cp_idx = ui_add_checkpoint(
-            session.request_id, "thinking",
-            f"thinking @ CHAR-{len(state.thinking_text)} (attempt {attempt + 1})", snippet,
+            session.request_id, "thinking", label, snippet,
             full_text=state.thinking_text,
         )
-        self._instantrag(ui_cp_idx, state.thinking_text, state)
+        self._trace_card(ui_cp_idx, "thinking", label, 0, len(state.thinking_text), state.thinking_text)
+        self._instantrag(ui_cp_idx, state.thinking_text, state, where="thinking-checkpoint")
         log.info(
             f"[{session.request_id}] Early thinking checkpoint added "
             f"(attempt {attempt + 1}, {len(state.thinking_text)} chars)"
@@ -852,7 +901,7 @@ class GenerationSupervisor:
         session = self.session
         self._instantrag_done = True
         # Fetched here, after the cut: the stream loop that found the call is synchronous
-        state.instantrag_results = await rag_results(state.instantrag_call)
+        state.instantrag_results = await rag_results(state.instantrag_call, request_id=session.request_id)
         detail = f"InstantRAG — stream cut at {state.instantrag_call}; resuming with RAG results"
         print_block(detail, False, state.instantrag_results, note=self._attempt_label)
         ui_add_checkpoint(session.request_id, "instantrag_result", detail,

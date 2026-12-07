@@ -3,12 +3,14 @@
 import json
 import math
 import asyncio
+import sys
+import time
 from typing import Optional
 
 import httpx
 
 from core.constants import VLLM_PREFILL_TIMEOUT, VLLM_STALL_TIMEOUT
-from utils import get_logger
+from utils import get_logger, trace
 from ui import ui_logprobs_unsupported, ui_logprobs_supported
 
 log = get_logger()
@@ -52,6 +54,17 @@ def _softmax_top(entry: dict) -> tuple[float, float, list]:
         key=lambda kv: -kv[1],
     )[:4]
     return prob, margin, ranked
+
+
+def _trace_end(error: Optional[BaseException]) -> str:
+    """How a stream ended, for the request trace."""
+    if error is None:
+        return "complete"
+    if isinstance(error, GeneratorExit):
+        return "closed by caller"
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    return "error"
 
 
 def _entry_to_compact(entry: dict) -> Optional[dict]:
@@ -154,10 +167,19 @@ async def stream_from_vllm(
             taken += len(out[-1].get("t") or "")
         return out
 
+    # Optional request trace (--trace); nothing is collected while it is off
+    tracing = trace.active(session_id)
+    trace_text: dict[str, list] = {"reasoning": [], "content": []}
+    trace_usage: Optional[dict] = None
+    trace_finish: Optional[str] = None
+    trace_status: Optional[int] = None
+    trace_started = time.monotonic()
+
     try:
         # Deadlines are enforced per line below; the httpx read timeout only bounds the wait for headers.
         timeouts = httpx.Timeout(connect=10.0, read=max(VLLM_PREFILL_TIMEOUT, VLLM_STALL_TIMEOUT), write=30.0, pool=10.0)
         async with httpx.AsyncClient(timeout=timeouts) as client:
+            trace.upstream_request(session_id, f"{vllm_endpoint}/v1/chat/completions", payload)
             resp = await client.send(
                 client.build_request(
                     "POST",
@@ -167,6 +189,7 @@ async def stream_from_vllm(
                 ),
                 stream=True,
             )
+            trace_status = resp.status_code
             if resp.status_code >= 400 and logprobs_active:
                 detail = (await resp.aread()).decode("utf-8", "replace")
                 if "logprob" in detail.lower():
@@ -182,6 +205,8 @@ async def stream_from_vllm(
                     logprobs_active = False
                     payload.pop("logprobs", None)
                     payload.pop("top_logprobs", None)
+                    trace.upstream_request(session_id, f"{vllm_endpoint}/v1/chat/completions",
+                                           payload, retry="without logprobs")
                     resp = await client.send(
                         client.build_request(
                             "POST",
@@ -191,6 +216,7 @@ async def stream_from_vllm(
                         ),
                         stream=True,
                     )
+                    trace_status = resp.status_code
 
             try:
                 resp.raise_for_status()
@@ -216,6 +242,8 @@ async def stream_from_vllm(
                         limit = VLLM_STALL_TIMEOUT if first_data_seen else VLLM_PREFILL_TIMEOUT
                         raise BackendTimeoutError(f"Backend {phase} for {limit:.0f}s — aborted") from None
                     line_count += 1
+                    if tracing and raw_line:
+                        trace.event(session_id, "upstream_sse", line=raw_line)
                     if not raw_line.startswith("data: "):
                         continue
                     first_data_seen = True
@@ -258,6 +286,7 @@ async def stream_from_vllm(
                         token_count      = usage.get("completion_tokens", token_count)
                         reasoning_tokens = usage.get("reasoning_tokens", reasoning_tokens)
                         prompt_tokens    = usage.get("prompt_tokens", prompt_tokens)
+                        trace_usage = usage
 
                     choices = chunk.get("choices", [])
                     if not choices and not usage:
@@ -265,6 +294,8 @@ async def stream_from_vllm(
 
                     delta         = (choices[0].get("delta") or {}) if choices else {}
                     finish_reason = choices[0].get("finish_reason") if choices else None
+                    if finish_reason:
+                        trace_finish = finish_reason
 
                     # Collect per-token confidence data if the backend provided it.
                     if with_logprobs and choices:
@@ -310,6 +341,9 @@ async def stream_from_vllm(
 
                     cum_thinking += len(reasoning_chunk)
                     cum_response += len(content_chunk)
+                    if tracing:
+                        trace_text["reasoning"].append(reasoning_chunk)
+                        trace_text["content"].append(content_chunk)
 
                     yield content_chunk, reasoning_chunk, token_count, reasoning_tokens, lp_items, prompt_tokens
 
@@ -330,3 +364,13 @@ async def stream_from_vllm(
                 # Toggle is on but the LLM silently ignored the request.
                 ui_logprobs_unsupported()
         log.info(f"[{session_id}] Stream closed ({line_count} lines) — thinking={cum_thinking} chars  response={cum_response} chars  tokens≈{token_count}  reasoning_tokens={reasoning_tokens}  prompt_tokens={prompt_tokens}  logprobs={'yes' if saw_logprobs else 'no'}")
+        if tracing:
+            ended_by = sys.exc_info()[1]  # the exception in flight, if any (GeneratorExit: cut)
+            trace.event(
+                session_id, "upstream_end",
+                end=_trace_end(ended_by), status=trace_status, finish_reason=trace_finish,
+                usage=trace_usage, lines=line_count,
+                duration_ms=round((time.monotonic() - trace_started) * 1000, 1),
+                error=None if ended_by is None or isinstance(ended_by, GeneratorExit) else trace.error_text(ended_by),
+                reasoning="".join(trace_text["reasoning"]), content="".join(trace_text["content"]),
+            )

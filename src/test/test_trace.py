@@ -1,0 +1,268 @@
+"""Request trace (--trace): one JSON-lines file per request through the whole chain.
+
+The chat endpoint, the supervisor and the real stream client run in-process; the LLM backend
+and the tool service are one httpx.MockTransport, so no test opens a connection. The scripted
+answer puts the <RAG/> call into the unchecked thinking tail, the case from the inkling run.
+"""
+
+import json
+import logging
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+SRC_DIR = Path(__file__).resolve().parents[1]
+for path in (SRC_DIR, Path(__file__).resolve().parent):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import api.stats as stats_module                                         # noqa: E402
+import instantrag.instantrag as instantrag_module                        # noqa: E402
+import orchestration.supervisor as supervisor_module                     # noqa: E402
+import streaming.vllm_client as vllm_client_module                       # noqa: E402
+import ui.events as events_module                                        # noqa: E402
+import utils.trace as trace_module                                       # noqa: E402
+from de2generator import create_app                                      # noqa: E402
+from test_supervision_scenarios import FakeSemantic                      # noqa: E402
+from ui import _ui_find                                                  # noqa: E402
+
+CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+FIRST = "The question is about the Bob series, so I need a passage first.\n\n"
+TAIL = f"I must obtain {CALL}"
+SECOND_THOUGHT = "The passage names the address."
+ANSWER = "Bob lives with Jane at 14 Willow Lane."
+SECTION = "Bob is a ginger cat. He lives with Jane at 14 Willow Lane."
+SOURCE = "fiction/S-bob_the_cat/B-1"
+KEY = "sk-test-secret-123"
+GATEWAY_HOST = "gateway.example.test"
+CANCEL = "cancel-me-123"
+
+
+def sse(*chunks: dict) -> bytes:
+    lines = [f"data: {json.dumps(chunk)}" for chunk in chunks] + ["data: [DONE]"]
+    return ("\n\n".join(lines) + "\n\n").encode("utf-8")
+
+
+def delta(**fields) -> dict:
+    return {"choices": [{"delta": fields, "finish_reason": None}]}
+
+
+def finish(**usage) -> dict:
+    return {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": usage}
+
+
+class FakeUpstream:
+    """LLM backend (SSE) and tool service (/rag) behind one MockTransport."""
+
+    def __init__(self) -> None:
+        self.chat_requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/chat/completions"):
+            self.chat_requests.append(request)
+            messages = json.loads(request.content)["messages"]
+            resumed = any(str(m.get("content", "")).startswith("<RESULTS>") for m in messages)
+            chunks = ([delta(reasoning_content=SECOND_THOUGHT), delta(content=ANSWER),
+                       finish(prompt_tokens=60, completion_tokens=20, reasoning_tokens=8)] if resumed
+                      else [delta(reasoning_content=FIRST), delta(reasoning_content=TAIL),
+                            finish(prompt_tokens=25, completion_tokens=40, reasoning_tokens=40)])
+            return httpx.Response(200, content=sse(*chunks), headers={"content-type": "text/event-stream"})
+        if request.url.path == "/rag":
+            return httpx.Response(200, json={"sections": [{"source": SOURCE, "text": SECTION}]})
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def chain(monkeypatch, tmp_path):
+    """Trace on, files below tmp_path, InstantRAG (http) on, every connection faked."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trace_module, "_enabled", True)
+    monkeypatch.setattr(stats_module, "LOGS_DIR", str(tmp_path / "logs"))
+    # The real stream client: earlier scenario tests can leave their fake stream behind
+    monkeypatch.setattr(supervisor_module, "stream_from_vllm", vllm_client_module.stream_from_vllm)
+    monkeypatch.setattr(supervisor_module, "SemanticProgressDetector", FakeSemantic)
+    monkeypatch.setattr(instantrag_module, "_enabled", True)
+    monkeypatch.delenv("INSTANTRAG_BACKEND", raising=False)
+    monkeypatch.delenv("INSTANTRAG_URL", raising=False)
+    upstream = FakeUpstream()
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **options: real_client(transport=httpx.MockTransport(upstream), **options))
+    return upstream, TestClient(create_app())
+
+
+def ask(client: TestClient) -> httpx.Response:
+    body = {
+        "model": "qwen-3.5-35b", "max_tokens": 2048,
+        "messages": [{"role": "system", "content": "You answer questions about the books."},
+                     {"role": "user", "content": "Where does Bob the Cat live?"}],
+        "de2generator": {"model_endpoint": f"https://{GATEWAY_HOST}", "agent_name": "trace-test",
+                         "cancellation_token": CANCEL},
+    }
+    return client.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {KEY}"})
+
+
+def read_trace(tmp_path: Path, request_id: str) -> tuple[Path, list[dict]]:
+    (path,) = (tmp_path / "logs" / "trace").glob(f"*/*_{request_id}.jsonl")
+    return path, [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def first(events: list[dict], kind: str, **match) -> int:
+    """Index of the first event of this kind whose fields match."""
+    return next(i for i, e in enumerate(events)
+                if e["event"] == kind and all(e.get(k) == v for k, v in match.items()))
+
+
+def test_trace_holds_the_whole_request_in_order(chain, tmp_path) -> None:
+    upstream, client = chain
+    response = ask(client)
+    assert response.status_code == 200
+    request_id = response.json()["de2generator"]["request_id"]
+    path, events = read_trace(tmp_path, request_id)
+
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.parent.name)
+    assert re.fullmatch(rf"\d{{6}}_{request_id}\.jsonl", path.name)
+    assert events[0]["event"] == "client_request" and events[-1]["event"] == "client_response"
+    for event in events:
+        offset = datetime.fromisoformat(event["ts"]).utcoffset()
+        assert offset in (timedelta(hours=1), timedelta(hours=2)), "Europe/Berlin"
+    assert [e["ms"] for e in events] == sorted(e["ms"] for e in events), "monotonic"
+
+    # Two upstream requests with reason, attempt and the exact payload
+    requests = [e for e in events if e["event"] == "upstream_request"]
+    assert [(e["restart"], e["attempt"], e["reason"]) for e in requests] == [(0, 0, "initial"), (0, 1, "instantrag")]
+    for e in requests:
+        assert e["endpoint_source"] == "model_endpoint"
+        assert e["url"] == "https://<GATEWAY>/v1/chat/completions"
+        assert e["payload"]["stream"] is True and e["payload"]["stream_options"] == {"include_usage": True}
+        assert "de2generator" not in e["payload"]
+    assert [m["role"] for m in requests[1]["payload"]["messages"]] == ["system", "user", "user"]
+    assert requests[1]["payload"]["messages"][2]["content"] == (
+        f'<RESULTS><RAG id="rag-1" source="{SOURCE}">{SECTION}</RAG></RESULTS>')
+
+    # Raw SSE lines, then how each stream ended
+    sse_lines = [e["line"] for e in events if e["event"] == "upstream_sse"]
+    assert sse_lines and all(line.startswith("data: ") for line in sse_lines)
+    ends = [e for e in events if e["event"] == "upstream_end"]
+    assert [(e["end"], e["status"], e["finish_reason"]) for e in ends] == [("complete", 200, "stop")] * 2
+    assert (ends[0]["reasoning"], ends[0]["content"]) == (FIRST + TAIL, "")
+    assert ends[0]["usage"]["reasoning_tokens"] == 40 and ends[0]["lines"] >= 3
+
+    # Cards with their character ranges, the call found in the thinking tail
+    thinking_cp = events[first(events, "checkpoint", channel="thinking", start=0)]
+    assert (thinking_cp["end"], thinking_cp["text"]) == (len(FIRST), FIRST)
+    tail_cp_at = first(events, "checkpoint", label="thinking (tail)")
+    tail_cp = events[tail_cp_at]
+    assert (tail_cp["start"], tail_cp["end"], tail_cp["text"]) == (len(FIRST), len(FIRST + TAIL), TAIL)
+    found_at = first(events, "instantrag")
+    assert {k: events[found_at][k] for k in ("where", "call", "outcome", "ui_index")} == {
+        "where": "thinking-tail", "call": CALL, "outcome": "armed", "ui_index": tail_cp["ui_index"]}
+
+    # Tool service round trip and the decisions
+    tool_request_at = first(events, "tool_request")
+    assert events[tool_request_at]["url"] == "http://127.0.0.1:8357/rag", "loopback stays readable"
+    assert events[tool_request_at]["arguments"] == {
+        "domain": "fiction", "book_series_id": "S-bob_the_cat", "query": "where does Bob live"}
+    tool_response_at = first(events, "tool_response")
+    assert events[tool_response_at]["status"] == 200
+    assert events[tool_response_at]["results"] == requests[1]["payload"]["messages"][2]["content"]
+    decisions = [(e["verdict"], e["reason"]) for e in events if e["event"] == "decision"]
+    assert decisions == [("retry_attempt", "instantrag"), ("complete", None)]
+
+    order = [events.index(ends[0]), tail_cp_at, found_at, tool_request_at, tool_response_at,
+             first(events, "decision"), events.index(requests[1]), events.index(ends[1]),
+             first(events, "decision", verdict="complete"), len(events) - 1]
+    assert order == sorted(order), "events in the order they happened"
+
+    # The answer as the client got it, reasoning included
+    final = events[-1]
+    assert final["status"] == 200
+    message = final["body"]["choices"][0]["message"]
+    assert message["content"] == ANSWER and SECOND_THOUGHT in message["reasoning_content"]
+
+    # Nothing secret, the gateway masked, the UI links the file
+    text = path.read_text(encoding="utf-8")
+    for secret in (KEY, "Bearer ", GATEWAY_HOST, CANCEL):
+        assert secret not in text
+    assert "<GATEWAY>" in text
+    relative = f"trace/{path.parent.name}/{path.name}"
+    assert _ui_find(request_id)["trace_file"] == relative
+    served = client.get(f"/logs/{relative}")
+    assert served.status_code == 200 and served.text == text
+
+
+def test_no_trace_without_the_switch(chain, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(trace_module, "_enabled", False)
+    _, client = chain
+    response = ask(client)
+    assert response.status_code == 200
+    assert not (tmp_path / "logs" / "trace").exists()
+    assert _ui_find(response.json()["de2generator"]["request_id"])["trace_file"] == ""
+
+
+@pytest.mark.parametrize("breakage", ["start", "write"])
+def test_a_failing_trace_never_breaks_the_request(chain, tmp_path, monkeypatch, caplog, breakage) -> None:
+    _, client = chain
+    if breakage == "start":
+        (tmp_path / "logs").write_text("a file, so no directory can be made here", encoding="utf-8")
+    else:
+        def broken(*args, **kwargs):
+            raise OSError("disk full")
+        monkeypatch.setattr(trace_module, "_clean", broken)
+    with caplog.at_level(logging.WARNING):
+        response = ask(client)
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == ANSWER
+    warnings = [r.getMessage() for r in caplog.records if "Trace " in r.getMessage()]
+    assert len(warnings) == 1, "warned once, nothing else"
+
+
+def test_link_and_route_only_while_content_is_shown(chain, tmp_path, monkeypatch) -> None:
+    _, client = chain
+    monkeypatch.setattr(events_module, "UI_SHOW_CONTENT", False)
+    response = ask(client)
+    request_id = response.json()["de2generator"]["request_id"]
+    path, _ = read_trace(tmp_path, request_id)
+    assert _ui_find(request_id)["trace_file"] == "", "no link while content is hidden"
+    relative = f"/logs/trace/{path.parent.name}/{path.name}"
+    assert client.get(relative).status_code == 200
+    monkeypatch.setattr(stats_module, "UI_SHOW_CONTENT", False)
+    assert client.get(relative).status_code == 403
+
+
+def test_route_serves_trace_files_only(chain, tmp_path) -> None:
+    _, client = chain
+    day = tmp_path / "logs" / "trace" / "2026-12-07"
+    day.mkdir(parents=True)
+    (day / "142233_abc-123.jsonl").write_bytes(b'{"event": "x"}\n')
+    (day / "notes.txt").write_text("not a trace", encoding="utf-8")
+    (tmp_path / "logs" / "secret.txt").write_text("not a trace", encoding="utf-8")
+    assert client.get("/logs/trace/2026-12-07/142233_abc-123.jsonl").text == '{"event": "x"}\n'
+    for bad in ("/logs/trace/2026-12-07/notes.txt", "/logs/trace/2026-12-7/142233_abc-123.jsonl",
+                "/logs/trace/2026-12-07/142233_abc-123.jsonl.bak", "/logs/trace/..%2F..%2Fsecret.txt/x.jsonl",
+                "/logs/trace/2026-12-07/missing_000000.jsonl"):
+        assert client.get(bad).status_code in (403, 404), bad
+
+
+def test_clean_hides_credentials_and_the_gateway_but_keeps_counters_and_loopback() -> None:
+    mask = re.compile(re.escape(GATEWAY_HOST), re.IGNORECASE)
+    value = {
+        "Authorization": "Bearer abc", "api_key": "k", "cancellation_token": "c",
+        "max_tokens": 100, "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+        "url": "https://Gateway.Example.Test/v1", "tool": "http://127.0.0.1:8357/rag",
+        "note": ["sent with Bearer xyz to gateway.example.test"],
+    }
+    assert trace_module._clean(value, mask) == {
+        "Authorization": "***", "api_key": "***", "cancellation_token": "***",
+        "max_tokens": 100, "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+        "url": "https://<GATEWAY>/v1", "tool": "http://127.0.0.1:8357/rag",
+        "note": ["sent with Bearer *** to <GATEWAY>"],
+    }
+    assert all(trace_module.is_loopback_url(url) for url in
+               ("http://127.0.0.1:8357", "http://localhost:8356", "http://[::1]:8398"))
+    assert not trace_module.is_loopback_url(f"https://{GATEWAY_HOST}")

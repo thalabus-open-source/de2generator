@@ -278,10 +278,15 @@ export function renderCard(d) {
     translationSummaryBadge = `<span class="translation-summary-badge" title="Translation: ${translationLang} (${translationSeconds}s total)">${translationLang}</span>`;
   }
   
+  // Trace file of this request (--trace); the server only sends it while content is shown
+  const traceLink = d.trace_file
+    ? `<a href="/logs/${encodeURI(d.trace_file)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Trace file of this request (JSON lines)" style="color:var(--accent);text-decoration:underline;font-size:0.85rem">trace</a>`
+    : '';
+
   hdr.innerHTML = `<span class="card-num">#${d.number}</span>`
     + `<span class="card-model">${esc(d.model || '')}</span>`
     + `<span class="transaction-metadata">${transactionMetadata || ''}</span>`
-    + `<div class="card-right-items">${thinkingBadge}${rejectionBadgeHeader}${ttftBadge}${outputDisplay}${translationSummaryBadge}`
+    + `<div class="card-right-items">${thinkingBadge}${rejectionBadgeHeader}${ttftBadge}${outputDisplay}${translationSummaryBadge}${traceLink}`
     + `<span class="badge ${d.status === 'in_progress' ? 'live' : 'done'}">${d.status === 'in_progress' ? 'live' : d.status}</span>`
     + `<button class="toggle-btn" onclick="window.toggleCard('${d.id}',event)">${d.expanded ? '▲ collapse' : '▼ expand'}</button></div>`;
   

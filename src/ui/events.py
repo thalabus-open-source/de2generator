@@ -445,21 +445,27 @@ def ui_complete_interaction(
     final_content: str,
     final_reasoning: str,
     stats: Optional[dict] = None,
-    log_file_path: Optional[str] = None
+    log_file_path: Optional[str] = None,
+    trace_file: Optional[str] = None,
 ) -> None:
-    """Mark an interaction as complete and broadcast to UI."""
+    """Mark an interaction as complete and broadcast to UI.
+
+    ``trace_file`` is the request's trace below logs/ (``--trace``). The trace holds the
+    full content, so the UI only links it while UI_SHOW_CONTENT is on.
+    """
     interaction = _ui_find(request_id)
     if interaction is None:
         return
     # Hide content if configured
     displayed_content = _hide_content_if_needed(final_content or "")
     displayed_reasoning = _hide_content_if_needed(final_reasoning or "")
-    
+
     interaction["status"] = "complete"
     interaction["final_content"] = displayed_content
     interaction["final_reasoning"] = displayed_reasoning
     interaction["stats"] = stats or {}
     interaction["log_file_path"] = log_file_path or ""  # Add log file path for frontend
+    interaction["trace_file"] = (trace_file or "") if UI_SHOW_CONTENT else ""
     interaction["completed_at"] = time.time()
     ui_record_token_usage(interaction["stats"])
     _ui_broadcast({
@@ -469,7 +475,8 @@ def ui_complete_interaction(
         "final_content": interaction["final_content"],
         "final_reasoning": interaction["final_reasoning"],
         "stats": interaction["stats"],
-        "log_file_path": interaction["log_file_path"]
+        "log_file_path": interaction["log_file_path"],
+        "trace_file": interaction["trace_file"],
     })
 
 

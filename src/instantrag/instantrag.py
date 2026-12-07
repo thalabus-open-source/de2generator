@@ -12,10 +12,13 @@ Two backends answer a detected call, chosen per call by INSTANTRAG_BACKEND:
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Optional
 
 import httpx
+
+from utils import trace
 
 _RAG_TAG = re.compile(r"<RAG\b[^<>]*>")
 # A call carries arguments (query=...); a reference like <RAG id="rag-1"/> does not.
@@ -87,11 +90,16 @@ def answers_call(call: str) -> bool:
     return True
 
 
-async def rag_results(call: str) -> str:
-    """The <RESULTS> message for a call the active backend answers (see answers_call)."""
+async def rag_results(call: str, request_id: Optional[str] = None) -> str:
+    """The <RESULTS> message for a call the active backend answers (see answers_call).
+
+    ``request_id`` only feeds the request trace (--trace): tool_request and tool_response.
+    """
     if instantrag_backend() == "mock":
-        return mock_rag_results(call) or ""
-    return await http_rag_results(call)
+        results = mock_rag_results(call) or ""
+        trace.event(request_id, "tool_response", backend="mock", results=results)
+        return results
+    return await http_rag_results(call, request_id)
 
 
 def call_arguments(call: str) -> Optional[dict[str, str]]:
@@ -120,25 +128,40 @@ def _http_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=instantrag_url(), timeout=HTTP_TIMEOUT, trust_env=False)
 
 
-async def http_rag_results(call: str) -> str:
-    """Ask the tool service for the call and build the <RESULTS> message from its answer."""
+async def http_rag_results(call: str, request_id: Optional[str] = None) -> str:
+    """Ask the tool service for the call and build the <RESULTS> message from its answer.
+
+    With a request trace (--trace), the arguments go to it as tool_request and the
+    service's answer with the resulting message as tool_response.
+    """
     arguments = call_arguments(call)
-    if arguments is None:
-        return _error_results("invalid_tag", "malformed attributes in the RAG tag")
-    if "id" in arguments:
-        return _error_results("invalid_tag", "id together with arguments")
+    if arguments is None or "id" in arguments:
+        hint = "malformed attributes in the RAG tag" if arguments is None else "id together with arguments"
+        results = _error_results("invalid_tag", hint)
+        trace.event(request_id, "tool_response", backend="http", sent=False, results=results)
+        return results
+    trace.event(request_id, "tool_request", backend="http", url=f"{instantrag_url()}/rag",
+                arguments=arguments)
+    started = time.monotonic()
+    status: Optional[int] = None
+    answer: object = None
     try:
         async with _http_client() as client:
             response = await client.post("/rag", json=arguments)
+        status = response.status_code
+        if status != 200:
+            results = _error_results("tool_unavailable", f"tool service answered HTTP {status}")
+        else:
+            try:
+                answer = response.json()
+            except ValueError:
+                answer = None
+            results = _results_from_answer(answer)
     except httpx.HTTPError as exc:
-        return _error_results("tool_unavailable", f"tool service not reachable ({type(exc).__name__})")
-    if response.status_code != 200:
-        return _error_results("tool_unavailable", f"tool service answered HTTP {response.status_code}")
-    try:
-        answer = response.json()
-    except ValueError:
-        answer = None
-    return _results_from_answer(answer)
+        results = _error_results("tool_unavailable", f"tool service not reachable ({type(exc).__name__})")
+    trace.event(request_id, "tool_response", backend="http", status=status, answer=answer,
+                results=results, duration_ms=round((time.monotonic() - started) * 1000, 1))
+    return results
 
 
 def _results_from_answer(answer: object) -> str:

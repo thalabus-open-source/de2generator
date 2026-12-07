@@ -41,6 +41,7 @@ from fastapi import FastAPI
 from api import ROUTERS
 from core import set_vllm_base_url
 from instantrag.instantrag import instantrag_backend, instantrag_url, set_instantrag_enabled
+from utils.trace import set_trace_enabled, trace_enabled
 from core.constants import (
     LISTEN_HOST,
     LISTEN_PORT,
@@ -93,7 +94,13 @@ def main() -> int:
                         help="Override VLLM_BASE_URL (env var: VLLM_BASE_URL)")
     parser.add_argument("--instantrag", action="store_true",
                         help="Enable the InstantRAG module (flags blocks containing a <RAG> tag)")
+    parser.add_argument("--trace", action="store_true",
+                        help="Write one trace file per request to logs/trace/ (env var: DE2_TRACE=1)")
     args = parser.parse_args()
+    if args.trace:
+        set_trace_enabled(True)
+    if trace_enabled():
+        log.warning("Trace enabled: one file per request under logs/trace/ (prompts and answers included)")
     if args.instantrag:
         set_instantrag_enabled(True)
         backend = instantrag_backend()

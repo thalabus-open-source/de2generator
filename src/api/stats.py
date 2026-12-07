@@ -3,13 +3,17 @@
 ``/logs/{filename}`` serves the files ``utils.logging.log_llm_interaction`` writes
 (overthinking incidents captured for tuning).  The endpoint is deliberately
 narrow: a fixed filename prefix, no subdirectories, and a canonical-path check.
+``/logs/trace/{day}/{name}`` serves the request traces ``utils.trace`` writes
+(``--trace``), equally narrow, and only while the UI shows content.
 """
 
 import os
+import re
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from core.constants import UI_SHOW_CONTENT
 from ui import ui_get_hourly_usage, ui_get_token_totals, ui_reset_token_totals
 from utils import get_logger
 
@@ -19,6 +23,9 @@ log = get_logger()
 router = APIRouter()
 
 LOG_FILE_PREFIX = "log_llm_interaction_"
+# Trace files: logs/trace/<YYYY-MM-DD>/<HHMMSS>_<request id>.jsonl
+_TRACE_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_TRACE_NAME = re.compile(r"\d{6}_[A-Za-z0-9-]{1,64}\.jsonl")
 
 
 @router.get("/ui/stats")
@@ -58,6 +65,21 @@ async def read_log_file(filename: str) -> Response:
     if not os.path.isfile(filepath):
         return JSONResponse(status_code=404, content={"error": "Log file not found"})
     return FileResponse(filepath, media_type="text/plain", filename=filename)
+
+
+@router.get("/logs/trace/{day}/{name}")
+async def read_trace_file(day: str, name: str) -> Response:
+    """Show one request trace: trace files only, and only while the UI shows content."""
+    if not UI_SHOW_CONTENT or not (_TRACE_DAY.fullmatch(day) and _TRACE_NAME.fullmatch(name)):
+        return JSONResponse(status_code=403, content={"error": "Access denied"})
+    trace_dir = os.path.abspath(os.path.join(LOGS_DIR, "trace"))
+    filepath = os.path.abspath(os.path.join(trace_dir, day, name))
+    if not filepath.startswith(trace_dir + os.sep):
+        return JSONResponse(status_code=403, content={"error": "Access denied"})
+    if not os.path.isfile(filepath):
+        return JSONResponse(status_code=404, content={"error": "Trace file not found"})
+    return FileResponse(filepath, media_type="text/plain; charset=utf-8",
+                        filename=name, content_disposition_type="inline")
 
 
 def _is_allowed_log_file(filename: str) -> bool:

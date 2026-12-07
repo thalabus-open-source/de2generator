@@ -144,6 +144,7 @@ function handleEventInner(ev) {
     d.final_reasoning = ev.final_reasoning;
     d.stats = ev.stats || {};
     d.log_file_path = ev.log_file_path || '';
+    d.trace_file = ev.trace_file || '';
     renderCard(d);
     autoScrollIfNearBottom(panel, 250);
     return;
