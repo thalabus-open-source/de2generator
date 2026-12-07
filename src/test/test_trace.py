@@ -11,6 +11,7 @@ import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
 import httpx
 import pytest
@@ -61,6 +62,7 @@ class FakeUpstream:
 
     def __init__(self) -> None:
         self.chat_requests: list[httpx.Request] = []
+        self.resumed_chunks: Optional[list[dict]] = None  # replaces the resumed attempt's stream
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/v1/chat/completions"):
@@ -72,6 +74,8 @@ class FakeUpstream:
                        finish(prompt_tokens=60, completion_tokens=20, reasoning_tokens=8)] if resumed
                       else [delta(reasoning_content=FIRST), delta(reasoning_content=TAIL),
                             finish(prompt_tokens=25, completion_tokens=40, reasoning_tokens=40)])
+            if resumed and self.resumed_chunks is not None:
+                chunks = self.resumed_chunks
             return httpx.Response(200, content=sse(*chunks), headers={"content-type": "text/event-stream"})
         if request.url.path == "/rag":
             return httpx.Response(200, json={"sections": [{"source": SOURCE, "text": SECTION}]})
@@ -268,3 +272,33 @@ def test_clean_hides_credentials_and_the_gateway_but_keeps_counters_and_loopback
     assert all(trace_module.is_loopback_url(url) for url in
                ("http://127.0.0.1:8357", "http://localhost:8356", "http://[::1]:8398"))
     assert not trace_module.is_loopback_url(f"https://{GATEWAY_HOST}")
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_continuation_written_as_content_is_read_as_thinking(chain, tmp_path, monkeypatch, split) -> None:
+    """INSTANTRAG_RESUME=continue with think_content: some backends stream the continued
+    reasoning and the closing </think> as content (feasibility run 2026-12-07). The stream
+    client reads it as reasoning; the reply has no </think> and only the answer as content."""
+    for name, value in (("INSTANTRAG_RESUME", "continue"), ("INSTANTRAG_PREFILL", "think_content"),
+                        ("INSTANTRAG_CONTINUE_FINAL", "1"), ("INSTANTRAG_CUT", "keep_call")):
+        monkeypatch.setenv(name, value)
+    upstream, client = chain
+    closing = [delta(content=" The passage names the address.\n</thi"), delta(content="nk>\n\n")] if split \
+        else [delta(content=" The passage names the address.\n</think>\n\n")]
+    upstream.resumed_chunks = [*closing, delta(content=ANSWER),
+                               finish(prompt_tokens=60, completion_tokens=20)]
+    response = ask(client)
+    assert response.status_code == 200
+    message = response.json()["choices"][0]["message"]
+    assert message["content"].strip() == ANSWER
+    assert "</think>" not in message["content"] and "</think>" not in message["reasoning_content"]
+    assert message["reasoning_content"].startswith(FIRST + TAIL)
+    assert message["reasoning_content"].endswith("The passage names the address.")
+    assert "<RESULTS>" in message["reasoning_content"]
+
+    _, events = read_trace(tmp_path, response.json()["de2generator"]["request_id"])
+    resumed = [e for e in events if e["event"] == "upstream_request"][1]["payload"]
+    assert resumed["messages"][-1]["role"] == "assistant"
+    assert resumed["messages"][-1]["content"].startswith("<think>\n" + FIRST + TAIL + "\n<RESULTS>")
+    assert resumed["continue_final_message"] is True and resumed["add_generation_prompt"] is False
+    assert any(e["event"] == "instantrag_resume" and e["prefill"] == "think_content" for e in events)

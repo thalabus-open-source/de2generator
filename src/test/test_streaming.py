@@ -91,3 +91,60 @@ class StreamingReasoningTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class StartInThinkTests(unittest.IsolatedAsyncioTestCase):
+    """start_in_think: an InstantRAG continuation whose prompt ends inside <think>.
+
+    Some backends stream the continued reasoning and the closing </think> as content,
+    without an opening tag (feasibility run 2026-12-07)."""
+
+    async def _stream(self, deltas: list[dict], **options) -> tuple[str, str]:
+        events = [{"choices": [{"delta": d, "finish_reason": None}]} for d in deltas]
+        sse_body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=sse_body)
+
+        original_async_client = httpx.AsyncClient
+        fake_httpx = SimpleNamespace(
+            AsyncClient=lambda **kwargs: original_async_client(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+            Timeout=httpx.Timeout,
+        )
+        with patch.object(vllm_client, "httpx", fake_httpx):
+            chunks = [chunk async for chunk in vllm_client.stream_from_vllm(
+                {"chat_template_kwargs": {}}, "test-session", "http://model", **options)]
+        return "".join(c[0] for c in chunks), "".join(c[1] for c in chunks)
+
+    async def test_continued_reasoning_in_content_goes_to_reasoning(self) -> None:
+        content, reasoning = await self._stream(
+            [{"content": " 4, 5, 6, 7, 8, 9, 10. The user says one line.\n</think>\n\n"},
+             {"content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10"}], start_in_think=True)
+        self.assertEqual(reasoning, " 4, 5, 6, 7, 8, 9, 10. The user says one line.\n")
+        self.assertEqual(content, "\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10")
+
+    async def test_leading_closing_tag_only_switches_to_content(self) -> None:
+        content, reasoning = await self._stream(
+            [{"content": "</think> Bob the Cat lives at 14 Willow Lane."}], start_in_think=True)
+        self.assertEqual((content, reasoning), (" Bob the Cat lives at 14 Willow Lane.", ""))
+
+    async def test_closing_tag_split_across_events(self) -> None:
+        content, reasoning = await self._stream(
+            [{"content": "The passage says so.\n</th"}, {"content": "ink>"}, {"content": "Answer."}],
+            start_in_think=True)
+        self.assertEqual((content, reasoning), ("Answer.", "The passage says so.\n"))
+
+    async def test_unfinished_tag_prefix_at_the_end_stays_reasoning(self) -> None:
+        content, reasoning = await self._stream([{"content": "Still thinking </th"}], start_in_think=True)
+        self.assertEqual((content, reasoning), ("", "Still thinking </th"))
+
+    async def test_a_backend_that_separates_reasoning_is_trusted(self) -> None:
+        content, reasoning = await self._stream(
+            [{"reasoning_content": "The passage names it."}, {"content": "Bob lives at 14 Willow Lane."}],
+            start_in_think=True)
+        self.assertEqual((content, reasoning), ("Bob lives at 14 Willow Lane.", "The passage names it."))
+
+    async def test_without_the_flag_a_lone_closing_tag_stays_content(self) -> None:
+        content, reasoning = await self._stream([{"content": "</think> Bob lives here."}])
+        self.assertEqual((content, reasoning), ("</think> Bob lives here.", ""))

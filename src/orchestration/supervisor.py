@@ -221,6 +221,7 @@ class GenerationSupervisor:
         self._instantrag_done = False       # one <RAG/> call per request is answered
         self._resume_pending = False        # the next attempt continues block 1
         self._resume_reasoning = ""         # block 1 up to the call + results, shown before the continuation
+        self._resume_in_think = False       # the continuation starts inside an open <think>
         self.restart_index: int = 0         # full restart the current attempt belongs to
         self._request_reason = "initial"    # why current_request was built (LLM-IN record)
 
@@ -361,7 +362,7 @@ class GenerationSupervisor:
     async def _run_attempt(self, attempt: int) -> _Verdict:
         """Stream once, ingest every chunk, then decide what happens next."""
         state = self._begin_attempt()
-        async for event in self._stream():
+        async for event in self._stream(start_in_think=state.resumed and self._resume_in_think):
             if await self._client_gone():
                 break
             if await self._ingest(event, state):
@@ -417,9 +418,15 @@ class GenerationSupervisor:
             endpoint_source="model_endpoint" if self.context.extension.get("model_endpoint") else "default",
         )
 
-    async def _stream(self) -> AsyncIterator[_Event]:
-        """Yield backend events for the request currently held in ``current_request``."""
+    async def _stream(self, start_in_think: bool = False) -> AsyncIterator[_Event]:
+        """Yield backend events for the request currently held in ``current_request``.
+
+        ``start_in_think``: the request ends inside an open ``<think>`` (InstantRAG
+        continuation), so the stream client reads content up to ``</think>`` as reasoning.
+        """
         self._record_llm_input()
+        # Passed only when set, so stand-in stream functions without it keep working
+        extra = {"start_in_think": True} if start_in_think else {}
         async for (
             content_chunk, reasoning_chunk, tokens, reasoning_tokens, lp_items, prompt_tokens
         ) in stream_from_vllm(
@@ -429,6 +436,7 @@ class GenerationSupervisor:
             authorization=self.authorization,
             with_logprobs=ui_logprobs_requested(),
             top_logprobs=int(get_config_value("logprobs.top_logprobs", default=5) or 5),
+            **extra,
         ):
             yield _Event(
                 content=content_chunk,
@@ -984,6 +992,9 @@ class GenerationSupervisor:
         if resume_request is not None:
             self._resume_reasoning = prefix.visible_reasoning
             self._resume_pending = True
+            # Only think_content with a call in the reasoning leaves <think> open in the
+            # prompt; the model then writes its continued reasoning and </think> as content
+            self._resume_in_think = prefill == "think_content" and prefix.content is None
             self.initial_thinking_text = self._resume_reasoning
             session.thinking_text = self._resume_reasoning
             self.current_request = resume_request

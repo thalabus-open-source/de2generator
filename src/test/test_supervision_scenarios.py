@@ -207,13 +207,15 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         requests: list[dict] = []
         endpoints: list[Optional[str]] = []
         state = {"count": 0}
+        self.start_in_think_flags: list[bool] = []  # per attempt, as passed to the stream
 
         def fake_stream(request_data, session_id, vllm_endpoint=None, authorization=None,
-                        with_logprobs=False, top_logprobs=5):
+                        with_logprobs=False, top_logprobs=5, start_in_think=False):
             async def generate():
                 index = min(state["count"], len(attempts) - 1)
                 state["count"] += 1
                 requests.append(dict(request_data))
+                self.start_in_think_flags.append(start_in_think)
                 endpoints.append(vllm_endpoint)
                 counters = (0, 0, 25)
                 for event in attempts[index]:
@@ -452,6 +454,29 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          [content(ANSWER), finish(30)]])
                 self.assertEqual(requests[1]["messages"][-1], expected)
                 self.assertEqual("continue_final_message" in requests[1], with_params)
+
+    async def test_continue_starts_the_stream_in_think_only_when_think_stays_open(self) -> None:
+        """start_in_think only for think_content with a call in the reasoning: there the
+        prompt ends inside <think>. A content call (closed think) and the other prefills,
+        and every other attempt, read the stream as usual."""
+        reasoning_call = [[reasoning(f"I must obtain {self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
+                          [content(ANSWER), finish(30)]]
+        content_call = [[reasoning(THOUGHT, tokens=10, reasoning_tokens=10),
+                         content(f"I must obtain {self.BOB_CALL}\n{self.HOLD}", tokens=40)],
+                        [content(ANSWER), finish(30)]]
+        cases = {
+            "think_content, reasoning call": ({}, reasoning_call, [False, True]),
+            "think_content, content call": ({}, content_call, [False, False]),
+            "reasoning_field": ({"INSTANTRAG_PREFILL": "reasoning_field"}, reasoning_call, [False, False]),
+            "im_start": ({"INSTANTRAG_PREFILL": "im_start"}, reasoning_call, [False, False]),
+            "restart": ({"INSTANTRAG_RESUME": "restart"}, reasoning_call, [False, False]),
+        }
+        for name, (env, attempts, expected) in cases.items():
+            with self.subTest(name):
+                with patch.dict(os.environ, {**self.DEFAULT_RESUME_ENV, **env}), \
+                        patch.object(instantrag_module, "_enabled", True):
+                    await self._run(attempts)
+                self.assertEqual(self.start_in_think_flags, expected)
 
     async def test_continue_with_restart_mode_keeps_the_former_shape(self) -> None:
         self._continue_mode(INSTANTRAG_RESUME="restart")

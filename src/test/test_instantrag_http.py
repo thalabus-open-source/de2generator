@@ -182,7 +182,7 @@ def run_supervised(monkeypatch, attempts: list[list[tuple]]) -> tuple[dict, obje
     state = {"count": 0}
 
     def fake_stream(request_data, session_id, vllm_endpoint=None, authorization=None,
-                    with_logprobs=False, top_logprobs=5):
+                    with_logprobs=False, top_logprobs=5, start_in_think=False):
         async def generate():
             index = min(state["count"], len(attempts) - 1)
             state["count"] += 1

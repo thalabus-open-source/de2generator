@@ -88,8 +88,14 @@ async def stream_from_vllm(
     authorization: Optional[str] = None,
     with_logprobs: bool = False,
     top_logprobs: int = 5,
+    start_in_think: bool = False,
 ):
     """Async generator that yields (content_chunk, reasoning_chunk, token_count, reasoning_tokens, logprobs, prompt_tokens) per SSE event.
+
+    ``start_in_think``: the request ends inside an open ``<think>`` (an InstantRAG
+    continuation prefilled with ``<think>``), so content text up to a closing
+    ``</think>`` is reasoning and the tag itself is dropped. A backend that already
+    separates reasoning (a native reasoning field before any content) is trusted instead.
 
     ``logprobs`` is ``{"r": [...], "c": [...]}``: the per-token confidence entries
     consumed by this event's reasoning (``r``) and content (``c``) chunks. Each
@@ -144,7 +150,10 @@ async def stream_from_vllm(
         ctk = payload.get("chat_template_kwargs", {})
         log.debug(f"[{session_id}] Sending to vLLM with chat_template_kwargs: {ctk}")
 
-    in_think_tag = False
+    in_think_tag = start_in_think
+    # start_in_think is only a default until the backend shows how it splits the stream
+    think_start_open = start_in_think
+    think_carry = ""  # tail that may be the start of a "</think>" split across events
     token_count  = 0
     reasoning_tokens = 0  # Track tokens consumed by thinking from vLLM usage
     prompt_tokens = 0     # Input tokens reported by the backend usage field
@@ -313,6 +322,19 @@ async def stream_from_vllm(
                     )
                     content_chunk:   str = delta.get("content") or ""
 
+                    if think_start_open and (reasoning_chunk or content_chunk):
+                        think_start_open = False
+                        if reasoning_chunk and not content_chunk:
+                            in_think_tag = False  # the backend separates reasoning itself
+                    if in_think_tag and (think_carry or content_chunk):
+                        # Hold back a possible "</think>" split across events
+                        content_chunk, think_carry = think_carry + content_chunk, ""
+                        if "</think>" not in content_chunk:
+                            for cut in range(min(len(content_chunk), len("</think>") - 1), 0, -1):
+                                if "</think>".startswith(content_chunk[-cut:]):
+                                    content_chunk, think_carry = content_chunk[:-cut], content_chunk[-cut:]
+                                    break
+
                     # Handle inline <think>…</think> in content
                     if not in_think_tag and "<think>" in content_chunk:
                         prefix, content_chunk = content_chunk.split("<think>", 1)
@@ -353,6 +375,12 @@ async def stream_from_vllm(
                         # Keep reading briefly: the usage chunk and [DONE] follow
                         # the finish chunk with include_usage enabled.
                         finish_seen = True
+                if think_carry:
+                    # A held "</think>" prefix that never completed is plain reasoning
+                    cum_thinking += len(think_carry)
+                    if tracing:
+                        trace_text["reasoning"].append(think_carry)
+                    yield "", think_carry, token_count, reasoning_tokens, {"r": [], "c": []}, prompt_tokens
             finally:
                 await resp.aclose()
 
