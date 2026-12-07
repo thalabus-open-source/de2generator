@@ -148,3 +148,37 @@ class StartInThinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_without_the_flag_a_lone_closing_tag_stays_content(self) -> None:
         content, reasoning = await self._stream([{"content": "</think> Bob lives here."}])
         self.assertEqual((content, reasoning), ("</think> Bob lives here.", ""))
+
+
+# Content deltas of a real block 1 (inkling-2-mini, 2026-12-07): the literal tags arrive in
+# pieces, "<" "think" ">" and "<" "/" "think" ">", so a per-delta check never saw them.
+SPLIT_THINK_DELTAS = [
+    '<', 'think', '>', '\n', 'I', ' must', ' obtain', ' <', 'R', 'AG', ' domain', '=', '"', 'fiction', '"',
+    ' book', '_', 'series', '_', 'id', '=', '"', 'S', '-', 'bob', '_', 'the', '_', 'cat', '"', ' query', '=',
+    '"', 'where', ' does', ' Bob', ' the', ' cat', ' live', '"', '/', '>', ' so', ' that', ' I', ' can',
+    ' answer', ' from', ' the', ' books', '.', '\n', '<', '/', 'think', '>', '\n', 'One', ' moment', ',',
+    ' please', '.', ' ', 'Retriev', 'ing', ' the', ' required', ' information', '.',
+]
+
+
+class InlineThinkSplitTests(unittest.IsolatedAsyncioTestCase):
+    """Inline <think>…</think> whose tags are split across SSE events."""
+
+    _stream = StartInThinkTests._stream
+
+    async def test_real_split_tags_are_recognised(self) -> None:
+        content, reasoning = await self._stream([{"content": d} for d in SPLIT_THINK_DELTAS])
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob the cat live"/>'
+        self.assertEqual(reasoning, f"\nI must obtain {call} so that I can answer from the books.\n")
+        self.assertEqual(content, "\nOne moment, please. Retrieving the required information.")
+
+    async def test_a_held_angle_bracket_is_released_unchanged(self) -> None:
+        content, reasoning = await self._stream([{"content": "I must obtain <"}, {"content": "RAG/> now <"}])
+        self.assertEqual((content, reasoning), ("I must obtain <RAG/> now <", ""))
+
+    def test_split_think_keeps_text_outside_and_inside(self) -> None:
+        split = vllm_client._split_think
+        self.assertEqual(split("a<think>b</think>c<think>d", False), ("ac", "bd", True, ""))
+        self.assertEqual(split("text <thi", False), ("text ", "", False, "<thi"))
+        self.assertEqual(split("still </thin", True), ("", "still ", True, "</thin"))
+        self.assertEqual(split("x < y", False), ("x < y", "", False, ""))

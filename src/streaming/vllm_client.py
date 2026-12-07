@@ -5,7 +5,7 @@ import math
 import asyncio
 import sys
 import time
-from typing import Optional
+from typing import Optional, Tuple
 
 import httpx
 
@@ -81,6 +81,33 @@ def _entry_to_compact(entry: dict) -> Optional[dict]:
     }
 
 
+_THINK_OPEN, _THINK_CLOSE = "<think>", "</think>"
+
+
+def _split_think(text: str, in_think: bool) -> Tuple[str, str, bool, str]:
+    """Split content text at inline <think> / </think> tags.
+
+    Returns ``(content, reasoning, in_think, carry)``: text outside a think block is
+    content, inside it reasoning; the tags themselves are dropped. Some models stream a
+    tag in pieces (``"<"``, ``"think"``, ``">"``), so a tail that may begin the next tag is
+    held back as ``carry`` and prepended to the next event's text.
+    """
+    content, reasoning = [], []
+    while text:
+        tag = _THINK_CLOSE if in_think else _THINK_OPEN
+        index = text.find(tag)
+        if index >= 0:
+            (reasoning if in_think else content).append(text[:index])
+            text = text[index + len(tag):]
+            in_think = not in_think
+            continue
+        hold = next((n for n in range(min(len(text), len(tag) - 1), 0, -1)
+                     if tag.startswith(text[-n:])), 0)
+        (reasoning if in_think else content).append(text[:len(text) - hold])
+        return "".join(content), "".join(reasoning), in_think, text[len(text) - hold:]
+    return "".join(content), "".join(reasoning), in_think, ""
+
+
 async def stream_from_vllm(
     request_data: dict,
     session_id: str,
@@ -153,7 +180,7 @@ async def stream_from_vllm(
     in_think_tag = start_in_think
     # start_in_think is only a default until the backend shows how it splits the stream
     think_start_open = start_in_think
-    think_carry = ""  # tail that may be the start of a "</think>" split across events
+    think_carry = ""  # tail that may be the start of a <think> / </think> split across events
     token_count  = 0
     reasoning_tokens = 0  # Track tokens consumed by thinking from vLLM usage
     prompt_tokens = 0     # Input tokens reported by the backend usage field
@@ -326,30 +353,11 @@ async def stream_from_vllm(
                         think_start_open = False
                         if reasoning_chunk and not content_chunk:
                             in_think_tag = False  # the backend separates reasoning itself
-                    if in_think_tag and (think_carry or content_chunk):
-                        # Hold back a possible "</think>" split across events
-                        content_chunk, think_carry = think_carry + content_chunk, ""
-                        if "</think>" not in content_chunk:
-                            for cut in range(min(len(content_chunk), len("</think>") - 1), 0, -1):
-                                if "</think>".startswith(content_chunk[-cut:]):
-                                    content_chunk, think_carry = content_chunk[:-cut], content_chunk[-cut:]
-                                    break
-
-                    # Handle inline <think>…</think> in content
-                    if not in_think_tag and "<think>" in content_chunk:
-                        prefix, content_chunk = content_chunk.split("<think>", 1)
-                        in_think_tag = True
-                    else:
-                        prefix = ""
-                    if in_think_tag:
-                        if "</think>" in content_chunk:
-                            in_think_tag = False
-                            parts = content_chunk.split("</think>", 1)
-                            reasoning_chunk += parts[0]
-                            content_chunk    = prefix + parts[1]
-                        else:
-                            reasoning_chunk += content_chunk
-                            content_chunk    = prefix
+                    # Inline <think>…</think> in content, also when a tag is split across events
+                    if think_carry or content_chunk:
+                        content_chunk, inline_reasoning, in_think_tag, think_carry = _split_think(
+                            think_carry + content_chunk, in_think_tag)
+                        reasoning_chunk += inline_reasoning
 
                     # Fallback token estimate when the backend sent no usage for it
                     if not usage and content_chunk:
@@ -376,11 +384,14 @@ async def stream_from_vllm(
                         # the finish chunk with include_usage enabled.
                         finish_seen = True
                 if think_carry:
-                    # A held "</think>" prefix that never completed is plain reasoning
-                    cum_thinking += len(think_carry)
+                    # A held tag prefix that never completed is plain text of its channel
+                    tail_r, tail_c = (think_carry, "") if in_think_tag else ("", think_carry)
+                    cum_thinking += len(tail_r)
+                    cum_response += len(tail_c)
                     if tracing:
-                        trace_text["reasoning"].append(think_carry)
-                    yield "", think_carry, token_count, reasoning_tokens, {"r": [], "c": []}, prompt_tokens
+                        trace_text["reasoning"].append(tail_r)
+                        trace_text["content"].append(tail_c)
+                    yield tail_c, tail_r, token_count, reasoning_tokens, {"r": [], "c": []}, prompt_tokens
             finally:
                 await resp.aclose()
 
