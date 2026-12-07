@@ -330,7 +330,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Jane, a 12-year-old girl", self._last_message(requests[1]))
         self.assertIn("small yellow house at 14 Willow Lane", self._last_message(requests[1]))
         self.assertEqual(self._content_of(response), ANSWER)
-        self.assertEqual(session.recovery_attempts, 1)
+        self.assertEqual(session.recovery_attempts, 0, "a resume is no recovery")
+        self.assertEqual(session.instantrag_rounds, 1)
+        self.assertEqual(response["de2generator"]["instantrag_rounds"], 1)
         ui_checkpoints = _ui_find(session.request_id)["checkpoints"]
         self.assertTrue(any(cp["kind"] == "instantrag_result" for cp in ui_checkpoints))
         result_checkpoint = next(cp for cp in ui_checkpoints if cp["kind"] == "instantrag_result")
@@ -340,6 +342,46 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
             cp.get("instantrag") and '<RAG id="rag-1"/>' in cp["text"]
             for cp in ui_checkpoints
         ))
+
+    async def test_instantrag_resume_adds_no_stall_marker(self) -> None:
+        """A stream cut at a call in the reasoning is no exhausted thinking phase: the
+        reply carries no [AUTOMATIC-RETRY-…] marker and no truncation status."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, _, _ = await self._run(
+            [[reasoning(f"I must obtain {call} now.", tokens=20, reasoning_tokens=20)],
+             [reasoning("The passage names the address.", tokens=10, reasoning_tokens=10),
+              content(ANSWER), finish(40, 10)]])
+        reasoning_text = response["choices"][0]["message"].get("reasoning_content") or ""
+        self.assertNotIn("AUTOMATIC-RETRY", reasoning_text)
+        self.assertNotIn("TRUNCATED-BECAUSE", reasoning_text)
+        self.assertEqual(response["de2generator"]["truncation_status"], "no_truncation")
+        self.assertEqual(self._content_of(response), ANSWER)
+
+    async def test_exhausted_thinking_without_instantrag_still_marks_the_reply(self) -> None:
+        """The marker stays for a real stall: thinking only, no call, then a recovered answer."""
+        response, _, requests, _ = await self._run(
+            [[reasoning(THOUGHT, tokens=200, reasoning_tokens=200)],
+             [content(ANSWER), finish(300, 200)]])
+        self.assertEqual(len(requests), 2)
+        self.assertIn("[AUTOMATIC-RETRY-SUCCESSFUL-AFTER-THINKING-STALL]",
+                      response["choices"][0]["message"]["reasoning_content"])
+
+    async def test_instantrag_resume_uses_no_recovery_slot(self) -> None:
+        """With one recovery slot, a failed resumed attempt can still be retried: block 1,
+        the resume and one recovery make three upstream calls."""
+        call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
+        self._start(patch.object(instantrag_module, "_enabled", True))
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {call} now.", tokens=20, reasoning_tokens=20)],
+             [reasoning(THOUGHT, tokens=30, reasoning_tokens=30)],   # thinking, no answer
+             [content(ANSWER), finish(40)]], max_attempts=1)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(self._content_of(response), ANSWER)
+        self.assertEqual((session.recovery_attempts, session.instantrag_rounds), (1, 1))
+        llm_inputs = _ui_find(session.request_id)["llm_inputs"]
+        self.assertEqual([(e["attempt"], e["reason"]) for e in llm_inputs],
+                         [(0, "initial"), (1, "instantrag"), (2, "nothink:thinking_exhausted")])
 
     async def test_instantrag_ignores_other_series(self) -> None:
         call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'

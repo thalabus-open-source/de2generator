@@ -87,6 +87,7 @@ REJECT_EXCERPT_TAIL = 500
 class _Action(Enum):
     FINISH = "finish"
     RETRY_ATTEMPT = "retry_attempt"
+    RESUME = "resume"  # InstantRAG: next attempt carries the results, uses no recovery slot
 
 
 @dataclass
@@ -230,12 +231,19 @@ class GenerationSupervisor:
         for full_restart in range(max_restarts + 1):
             self._begin_restart(full_restart)
 
-            for attempt in range(max_attempts + 1):
+            # ``attempt`` numbers every upstream call; ``used`` counts recovery slots.
+            # An InstantRAG resume is not a recovery: its attempt takes no slot.
+            attempt = 0
+            used = 0
+            while used <= max_attempts:
                 self.attempt_index = attempt
-                self._attempt_label = _chunk_label(attempt, max_attempts)
+                self._attempt_label = _chunk_label(used, max_attempts)
                 verdict = await self._run_attempt(attempt)
                 if verdict.is_final:
                     return await self._finalize(verdict.content)
+                attempt += 1
+                if verdict.action is not _Action.RESUME:
+                    used += 1
 
             # All recovery attempts failed; a full restart is still a distinct option
             if full_restart < max_restarts:
@@ -797,8 +805,10 @@ class GenerationSupervisor:
         self._checkpoint_unseen_thinking(attempt, state)
         self._instantrag_unchecked_tails(state)
 
-        if is_thinking_exhausted(state.thinking_text, state.response_text,
-                                 self.context.thinking_budget_tokens):
+        # A stream cut at an InstantRAG call ends in reasoning with no content by design;
+        # that is no exhausted thinking phase (it would add a stall marker to the reply).
+        if state.instantrag_call is None and is_thinking_exhausted(
+                state.thinking_text, state.response_text, self.context.thinking_budget_tokens):
             self.thinking_exhausted = True
             log.info(
                 f"[{session.request_id}] Thinking budget exhausted: "
@@ -815,9 +825,9 @@ class GenerationSupervisor:
             or await self._decide_empty_final(state)
         )
         if decision is not None:
-            # Request trace (--trace); a retry's reason is the one its check just set
+            # Request trace (--trace); a retry's or resume's reason is the one its check just set
             trace.event(session.request_id, "decision", verdict=decision.action.value,
-                        reason=self._request_reason if decision.action is _Action.RETRY_ATTEMPT else None)
+                        reason=self._request_reason if decision.action is not _Action.FINISH else None)
             return decision
         trace.event(session.request_id, "decision", verdict="complete", reason=None)
         return await self._complete(attempt, state)
@@ -919,8 +929,8 @@ class GenerationSupervisor:
         self._restart_translation_service()
         self.current_request = self._original_request()
         self._request_reason = "instantrag"
-        session.recovery_attempts += 1
-        return _Verdict(_Action.RETRY_ATTEMPT)
+        session.instantrag_rounds += 1  # its own counter: a resume is not a recovery
+        return _Verdict(_Action.RESUME)
 
     async def _decide_aborted(self, state: _Attempt) -> Optional[_Verdict]:
         """1. Degeneration detected mid-stream: roll back to a healthy checkpoint."""

@@ -38,6 +38,7 @@ class GenerationSession:
     thinking_tokens:       int  = 0  # Tokens consumed by thinking phase (from vLLM usage)
     checkpoints:           list = field(default_factory=list)
     recovery_attempts:     int  = 0
+    instantrag_rounds:     int  = 0  # InstantRAG resumes; they use no recovery slot
     thinking_text:         str  = ""
     original_request:      dict = field(default_factory=dict)  # Original request for logging
     thinking_was_requested: bool = False  # Whether thinking was requested via thinking_budget > 0

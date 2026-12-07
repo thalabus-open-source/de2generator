@@ -172,7 +172,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path) -> None:
     assert events[tool_response_at]["status"] == 200
     assert events[tool_response_at]["results"] == requests[1]["payload"]["messages"][2]["content"]
     decisions = [(e["verdict"], e["reason"]) for e in events if e["event"] == "decision"]
-    assert decisions == [("retry_attempt", "instantrag"), ("complete", None)]
+    assert decisions == [("resume", "instantrag"), ("complete", None)]
 
     order = [events.index(ends[0]), tail_cp_at, found_at, tool_request_at, tool_response_at,
              first(events, "decision"), events.index(requests[1]), events.index(ends[1]),

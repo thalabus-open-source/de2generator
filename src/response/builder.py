@@ -147,6 +147,7 @@ def build_response(session: GenerationSession, content: str,
         "de2generator": {
             "request_id":                    session.request_id,
             "recovery_attempts":             session.recovery_attempts,
+            "instantrag_rounds":             session.instantrag_rounds,
             "checkpoints":                   len(session.checkpoints),
             "elapsed_total_seconds":         elapsed_total,
             "tokens_per_second":             round(tokens_per_second, 2),

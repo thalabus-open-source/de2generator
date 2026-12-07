@@ -222,7 +222,9 @@ def test_supervisor_resumes_a_charly_question_with_the_service_results(service, 
     assert last_message(requests[1]) == CHARLY_RESULTS
     assert service.bodies == [CHARLY_ARGS]
     assert response["choices"][0]["message"]["content"] == ANSWER
-    assert session.recovery_attempts == 1
+    assert session.recovery_attempts == 0, "a resume is no recovery"
+    assert session.instantrag_rounds == 1
+    assert response["de2generator"]["instantrag_rounds"] == 1
 
 
 def test_supervisor_resumes_with_an_error_element_when_the_service_is_down(service, monkeypatch) -> None:
@@ -230,4 +232,5 @@ def test_supervisor_resumes_with_an_error_element_when_the_service_is_down(servi
     _, session, requests = run_supervised(monkeypatch, cut_then_answer(CHARLY_CALL))
     assert len(requests) == 2, "one call per request, then the usual restart"
     assert last_message(requests[1]) == error_element("tool_unavailable", "tool service not reachable (ConnectError)")
-    assert session.recovery_attempts == 1
+    assert session.recovery_attempts == 0
+    assert session.instantrag_rounds == 1
