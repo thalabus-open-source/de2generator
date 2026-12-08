@@ -386,3 +386,46 @@ def test_wiederholung_und_standard_ohne_t2b():
     assert cp.parse_args([]).tests == "T1,T2"
     order = cp.plan_order(["m"], ["T2B"], ["V1", "V2"], repeat=2)
     assert order == [("T2B", "V1", "m"), ("T2B", "V2", "m")] * 2
+
+
+def test_t3_call_im_content_mit_und_ohne_geschlossenes_thinking(cases):
+    a, b = cases["T3A"], cases["T3B"]
+    content_call = cp.T3_CONTENT_BEFORE_CALL + cp.T2B_CALL + "\n" + cp.bob_results(2) + "\n"
+    assert a.prefix == cp.T3_REASONING + "\n</think>\n\n" + content_call
+    assert b.prefix == cp.T3_REASONING + "\n" + content_call and "</think>" not in b.prefix
+    assert a.system == b.system == cp.P1_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()
+    assert a.system_label == "prompts/system_v1_neutral.xml" and a.user == "Where does bob the cat live?"
+    messages, extra = cp.build_messages(b, "V1")
+    assert messages[2]["content"].startswith("<think>\n" + cp.T3_REASONING + "\nI must obtain <RAG ")
+    assert extra == cp.CONTINUE_PARAMS
+    assert cp.bob_results(2).count("Willow Lane") >= 2 and cp.bob_results(2).endswith("</RAG></RESULTS>")
+    assert cp.answer_ok("T3B", {"content": "He lives at 14 Willow Lane."}) is True
+
+
+def test_gateway_standard_ohne_temperature_und_template_kwargs(cases):
+    messages, extra = cp.build_messages(cases["T3A"], "V1")
+    body = cp.request_body("m", messages, extra, 2048, 0.1, gateway_defaults=True)
+    assert "temperature" not in body and "chat_template_kwargs" not in body
+    assert body["continue_final_message"] is True and body["max_tokens"] == 2048
+    assert cp.parse_args(["--gateway-defaults"]).gateway_defaults is True
+
+
+def test_no_cache_und_cache_header(cases, tmp_path):
+    def respond(body):
+        response = ok_stream(body)
+        response.headers["x-litellm-cache-key"] = "abc123"
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["x-other"] = "ignored"
+        return response
+
+    gateway = Gateway(respond)
+    _, records, printed, _ = run(cases, gateway, tmp_path, cache="no-cache", tests="T1", variants="V0",
+                                 models="inkling-2-mini")
+    assert gateway.bodies[0]["cache"] == {"no-cache": True}
+    assert records[0]["cache_headers"] == {"x-litellm-cache-key": "abc123", "cache-control": "no-store"}
+    assert records[0]["params"]["cache"] == {"no-cache": True}
+    assert records[0]["tokens_per_s"] is not None and "Cache-Header" in printed[0]
+
+    gateway = Gateway(ok_stream)
+    run(cases, gateway, tmp_path, tests="T1", variants="V0", models="inkling-2-mini")
+    assert "cache" not in gateway.bodies[0], "ohne --cache no-cache bleibt der Body unverändert"

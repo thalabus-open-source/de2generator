@@ -17,6 +17,13 @@ Testfälle:
         Fortsetzung = die Ausgabe beginnt mit 4
     T2  Bob-Fall: Reasoning bis zum RAG-Aufruf, Aufruf ersetzt durch einen echten <RESULTS>-Block
         aus data/ (Abschnitt 1 von B-1, wie ihn der Tool-Dienst liefert)
+    T2B wie T2, aber der Aufruf bleibt stehen, <RESULTS> folgt in einer eigenen Zeile
+    T3A Aufruf im Content (P1): Thinking geschlossen, Content bis zum Aufruf + <RESULTS>
+    T3B wie T3A, der Content-Teil steht im offenen Thinking
+T2B und T3 nur auf Anforderung (--tests); --gateway-defaults sendet wie de²generator für den
+Playground ohne temperature und chat_template_kwargs; --cache no-cache bittet das Gateway, die
+Antwort nicht aus seinem Cache zu lesen. Je Lauf werden Tokens/s und Antwort-Header mit „cache“
+im Namen mitgeschrieben (ein Replay aus dem Cache ist viel schneller als frisch erzeugt).
 
 Ohne --send ist es ein Trockenlauf: Er zeigt Plan und Anfrageform und schickt nichts.
 
@@ -83,17 +90,20 @@ MODEL_REJECTED_RE = re.compile(r"invalid model|model not found|does not exist|no
 
 MODELS = ("qwen-3.5-35b", "inkling-2-mini")
 VARIANTS = ("V0", "V1", "V2", "V3", "V4")
-TESTS = ("T1", "T2", "T2B")
-DEFAULT_TESTS = ("T1", "T2")  # T2B nur auf Anforderung (--tests T2B)
+TESTS = ("T1", "T2", "T2B", "T3A", "T3B")
+DEFAULT_TESTS = ("T1", "T2")  # T2B und T3 nur auf Anforderung (--tests …)
+ANSWER_TESTS = ("T2", "T2B", "T3A", "T3B")  # Antwort muss die Adresse aus <RESULTS> nennen
 TEMPERATURE = 0.1
 MAX_TOKENS = 2048
 MAX_REQUESTS = 24
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 T2_SYSTEM_PROMPT = ROOT / "test" / "system_prompt.txt"  # InstantRAG-Prompt (P0 im Modellvergleich)
+P1_SYSTEM_PROMPT = ROOT / "prompts" / "system_v1_neutral.xml"  # P1 im Modellvergleich und Playground
 PREVIEW_CHARS = 200
 STOP_ALL = (401, 403, 429)
 
 CONTINUE_PARAMS = {"continue_final_message": True, "add_generation_prompt": False}
+NO_CACHE = {"no-cache": True}  # LiteLLM: Antwort nicht aus dem Cache lesen
 
 # --- Testfälle ------------------------------------------------------------------------------
 
@@ -114,14 +124,25 @@ T2_REASONING = (
 # „I must obtain “ las inkling die Ergebnisse wie den eigenen Tag)
 T2B_CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob the Cat live"/>'
 
+# T3: Call im Content (Block 1 wie im Playground-Lauf mit P1: Reasoning ohne Call, dann
+# „I must obtain <RAG …/>“ im Content). T3A = heutige Form von de²generator (Thinking
+# geschlossen, Content bis zum Call + <RESULTS>); T3B = derselbe Content-Teil im offenen Thinking.
+T3_USER = "Where does bob the cat live?"
+T3_REASONING = (
+    "The user asks where Bob the Cat lives. I need to search the books. The series is "
+    "S-bob_the_cat. Query: where Bob the Cat lives. No book named, so search the series."
+)
+T3_CONTENT_BEFORE_CALL = "I must obtain "
 
-def bob_results() -> str:
-    """<RESULTS> mit Abschnitt 1 von B-1, wie ihn der Tool-Dienst liefert (rag_element, 800 Zeichen)."""
-    for section in build_sections():
-        if section.source == "fiction/S-bob_the_cat/B-1" and section.section == 1:
-            item = {"source": section.source, "text": truncate(section.text)}
-            return "<RESULTS>" + rag_element("rag-1", [item]) + "</RESULTS>"
-    raise RuntimeError("Abschnitt 1 von B-1 nicht gefunden (data/)")
+
+def bob_results(sections: int = 1) -> str:
+    """<RESULTS> mit den ersten ``sections`` Abschnitten von B-1, wie sie der Tool-Dienst
+    liefert (rag_element, je höchstens 800 Zeichen)."""
+    found = [s for s in build_sections() if s.source == "fiction/S-bob_the_cat/B-1"][:sections]
+    if len(found) < sections:
+        raise RuntimeError("Abschnitte von B-1 nicht gefunden (data/)")
+    items = [{"source": s.source, "text": truncate(s.text)} for s in found]
+    return "<RESULTS>" + rag_element("rag-1", items) + "</RESULTS>"
 
 
 @dataclass(frozen=True)
@@ -135,12 +156,20 @@ class Case:
 
 def build_cases() -> dict[str, Case]:
     system_t2 = T2_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # strip wie die CLI
+    system_p1 = P1_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # so sendet ihn der Playground
+    p1_label = P1_SYSTEM_PROMPT.relative_to(ROOT).as_posix()
+    # Content bis einschließlich Call, <RESULTS> (2 Abschnitte wie im Lauf) in eigener Zeile
+    content_call = T3_CONTENT_BEFORE_CALL + T2B_CALL + "\n" + bob_results(2) + "\n"
     return {
         "T1": Case("T1", T1_SYSTEM, "inline", T1_USER, T1_PREFIX),
         "T2": Case("T2", system_t2, T2_SYSTEM_PROMPT.relative_to(ROOT).as_posix(), T2_USER,
                    T2_REASONING + bob_results()),
         "T2B": Case("T2B", system_t2, T2_SYSTEM_PROMPT.relative_to(ROOT).as_posix(), T2_USER,
                     T2_REASONING + T2B_CALL + "\n" + bob_results() + "\n"),
+        # Präfix ohne führendes "<think>\n", das setzt die Variante (V1/V2) davor
+        "T3A": Case("T3A", system_p1, p1_label, T3_USER,
+                    T3_REASONING + "\n</think>\n\n" + content_call),
+        "T3B": Case("T3B", system_p1, p1_label, T3_USER, T3_REASONING + "\n" + content_call),
     }
 
 
@@ -162,16 +191,19 @@ def build_messages(case: Case, variant: str) -> tuple[list[dict], dict]:
 
 
 def request_body(model: str, messages: list[dict], extra: dict, max_tokens: int,
-                 temperature: float) -> dict:
+                 temperature: float, gateway_defaults: bool = False) -> dict:
+    """Anfrage wie client/chat.py; mit ``gateway_defaults`` wie de²generator sie für den
+    Playground sendet: ohne temperature und ohne chat_template_kwargs (Gateway-Standard)."""
     body = {
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": temperature,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "chat_template_kwargs": {"enable_thinking": True},  # wie client/chat.py
     }
+    if not gateway_defaults:
+        body["temperature"] = temperature
+        body["chat_template_kwargs"] = {"enable_thinking": True}  # wie client/chat.py
     body.update(extra)
     return body
 
@@ -300,7 +332,7 @@ def stream_flags(record: dict) -> dict:
 
 def answer_ok(test: str, record: dict) -> bool | None:
     """Nur T2: nennt der Content die Adresse aus dem Abschnitt?"""
-    if test not in ("T2", "T2B"):
+    if test not in ANSWER_TESTS:
         return None
     content = record.get("content", "").lower()
     return "willow lane" in content and "14" in content
@@ -329,11 +361,20 @@ def cli_route() -> tuple[str, str]:
     return base.rstrip("/") + "/v1/chat/completions", config["token"]
 
 
+def cache_headers(headers) -> dict:
+    """Antwort-Header mit „cache“ im Namen (z. B. Cache-Treffer des Gateways); nie Auth-Header."""
+    return {name.lower(): value for name, value in headers.items()
+            if "cache" in name.lower() and "auth" not in name.lower()}
+
+
 def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: str, model: str,
             args, seq: int) -> tuple[dict, str]:
     """Eine Anfrage; liefert die JSONL-Zeile und 'weiter', 'modell' (Rest überspringen) oder 'alle'."""
     messages, extra = build_messages(case, variant)
-    body = request_body(model, messages, extra, args.max_tokens, args.temperature)
+    body = request_body(model, messages, extra, args.max_tokens, args.temperature,
+                        getattr(args, "gateway_defaults", False))
+    if getattr(args, "cache", "default") == "no-cache":
+        body["cache"] = dict(NO_CACHE)
     assistant = messages[2] if len(messages) > 2 else None
     record = {
         "ts": datetime.now().isoformat(timespec="seconds"),
@@ -353,6 +394,7 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
     try:
         with client.stream("POST", url, json=body, headers=headers) as response:
             record["http_status"] = response.status_code
+            record["cache_headers"] = cache_headers(response.headers)
             if response.status_code != 200:
                 response.read()
                 record["error"] = redact(error_text(response), api_key)
@@ -363,7 +405,11 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
         record.update(http_status=None, error=f"Gateway nicht erreichbar ({type(exc).__name__})",
                       seconds=round(time.perf_counter() - started, 2))
         return record, "modell"
-    record["seconds"] = round(time.perf_counter() - started, 2)
+    elapsed = time.perf_counter() - started
+    record["seconds"] = round(elapsed, 2)
+    completion = (record.get("usage") or {}).get("completion_tokens")
+    # Frisch erzeugt sind es ca. 20–40 Tokens/s; ein Replay aus dem Gateway-Cache ist viel schneller
+    record["tokens_per_s"] = round(completion / elapsed) if completion and elapsed > 0 else None
     verdict, note = classify(case.test, variant, case, record)
     record.update(channel=channel_of(record), verdict=verdict, note=note,
                   answer_ok=answer_ok(case.test, record), **stream_flags(record))
@@ -373,13 +419,17 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Machbarkeitstest Fortsetzung statt Neustart")
     parser.add_argument("--models", default=",".join(MODELS), help="Modell-IDs, mit Komma getrennt")
-    parser.add_argument("--tests", default=",".join(DEFAULT_TESTS), help="T1, T2, T2B (Standard: T1,T2)")
+    parser.add_argument("--tests", default=",".join(DEFAULT_TESTS), help="T1, T2, T2B, T3A, T3B (Standard: T1,T2)")
     parser.add_argument("--repeat", type=int, default=1, help="ganzen Plan n-mal wiederholen")
     parser.add_argument("--variants", default=",".join(VARIANTS), help="z. B. V1,V2 (Standard: alle)")
     parser.add_argument("--route", choices=ROUTES, default="tools",
                         help="tools: config/llm_config.json + LLM_API_KEY; cli: test/config.json")
     parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     parser.add_argument("--temperature", type=float, default=TEMPERATURE)
+    parser.add_argument("--gateway-defaults", action="store_true",
+                        help="ohne temperature und chat_template_kwargs, wie de²generator für den Playground")
+    parser.add_argument("--cache", choices=("default", "no-cache"), default="default",
+                        help='no-cache: "cache": {"no-cache": true} mitsenden (Gateway-Cache nicht lesen)')
     parser.add_argument("--timeout", type=float, default=300.0, help="Sekunden je Anfrage")
     parser.add_argument("--max-requests", type=int, default=MAX_REQUESTS, help="harte Obergrenze")
     parser.add_argument("--out", default="", help="JSONL-Datei (Standard: tools/eval/results/)")
@@ -434,7 +484,10 @@ def run_probe(client: httpx.Client, url: str, api_key: str, order, limit: int,
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         status = record.get("http_status")
         detail = record.get("verdict") or record.get("error") or ""
-        echo(f"{seq:>3}  {test}  {variant}  {model}: HTTP {status}, {record.get('seconds', '–')} s, {detail}")
+        speed = (f", {record['tokens_per_s']} Tok/s, Reasoning {len(record.get('reasoning') or '')} Zeichen"
+                 if record.get("tokens_per_s") is not None else "")
+        cache = f", Cache-Header {record['cache_headers']}" if record.get("cache_headers") else ""
+        echo(f"{seq:>3}  {test}  {variant}  {model}: HTTP {status}, {record.get('seconds', '–')} s{speed}{cache}, {detail}")
         if action == "alle":
             echo(f"Gestoppt nach Anfrage {seq}: HTTP {status}.")
             return EXIT_HTTP
@@ -458,7 +511,9 @@ def main(argv: list[str] | None = None, transport: httpx.BaseTransport | None = 
     order = plan_order(models, tests, variants, args.repeat)
     limit = max(0, args.max_requests)
     print(f"Modelle: {', '.join(models)} | Tests: {', '.join(tests)} | Varianten: {', '.join(variants)}")
-    print(f"temperature={args.temperature}, max_tokens={args.max_tokens}, Stream mit usage")
+    sampling = ("Gateway-Standard (ohne temperature, ohne chat_template_kwargs)" if args.gateway_defaults
+                else f"temperature={args.temperature}")
+    print(f"{sampling}, max_tokens={args.max_tokens}, Stream mit usage")
     print(f"Geplante Anfragen: {len(order)}, Obergrenze: {limit}")
     if not args.send:
         return dry_run(order, limit, cases, args)
