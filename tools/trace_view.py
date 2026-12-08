@@ -1,0 +1,237 @@
+r"""Liest eine Trace-Datei von de²generator (``--trace`` bzw. ``DE2_TRACE=1``) als Zeitleiste.
+
+Jede Trace-Datei liegt unter ``logs/trace/<JJJJ-MM-TT>/<HHMMSS>_<request_id>.jsonl``; jede
+Zeile ist ein Ereignis mit ``ms`` seit Anfragebeginn (Format: src/utils/trace.py). Die
+Zeitleiste zeigt je Ereignis ms, Versuch, Ereignis und das Wesentliche:
+
+    upstream_request   Grund und Rollen der gesendeten messages
+    upstream_end       usage, Dauer und Tokens/s (ein Replay aus dem Gateway-Cache ist auffällig schnell)
+    checkpoint         Label und die ersten 120 Zeichen Text
+    sonst              reason / where / verdict / label / outcome / fallback, soweit vorhanden
+
+Die rohen SSE-Zeilen (``upstream_sse``) sind ausgeblendet; ``--sse N`` zeigt sie für Versuch N.
+Das Skript liest nur, es schickt nichts und ändert nichts. Der Trace enthält keine Keys und
+statt der Gateway-Adresse ``<GATEWAY>``; ausgegeben werden zudem nur gekürzte Texte.
+
+Aufruf im Repo-Root:
+    .venv\Scripts\python.exe tools\trace_view.py --latest
+    .venv\Scripts\python.exe tools\trace_view.py logs\trace\<Datum>\<Datei>.jsonl
+    .venv\Scripts\python.exe tools\trace_view.py --latest --sse 2          rohe SSE von Versuch 2
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TRACE_DIR = ROOT / "logs" / "trace"
+TEXT_CHARS = 120      # Text eines Checkpoints in der Zeitleiste
+SHORT_CHARS = 80      # Aufrufe, Ergebnisse, Argumente
+CORE_FIELDS = ("reason", "where", "verdict", "label", "outcome", "fallback")
+EXIT_OK, EXIT_NO_TRACE = 0, 2
+
+
+# --- Einlesen ---------------------------------------------------------------------------------
+
+
+def latest_trace(trace_dir: Path = TRACE_DIR) -> Path | None:
+    """Die neueste Trace-Datei: Datumsordner und Dateiname beginnen mit Datum bzw. Uhrzeit."""
+    files = sorted(trace_dir.glob("*/*.jsonl"), key=lambda p: (p.parent.name, p.name))
+    return files[-1] if files else None
+
+
+def load_events(path: Path) -> tuple[list[dict], int]:
+    """Alle Ereignisse der Datei und die Zahl unlesbarer Zeilen (z. B. abgebrochen geschrieben)."""
+    events, broken = [], 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            broken += 1
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+        else:
+            broken += 1
+    return events, broken
+
+
+# --- Darstellung ------------------------------------------------------------------------------
+
+
+def short(text, limit: int = SHORT_CHARS) -> str:
+    """Einzeilig und gekürzt; Zeilenumbrüche als ⏎."""
+    flat = str(text if text is not None else "").replace("\r\n", "\n").replace("\n", "⏎")
+    return flat if len(flat) <= limit else flat[:limit] + " …"
+
+
+def attempt_label(event: dict) -> str:
+    """Versuch wie in der UI (1-basiert), bei einem vollständigen Neustart mit dessen Nummer."""
+    if "attempt" not in event:
+        return "–"
+    label = str(int(event["attempt"]) + 1)
+    restart = int(event.get("restart") or 0)
+    return f"{label} (N{restart})" if restart else label
+
+
+def roles(messages) -> str:
+    return ",".join(str(m.get("role", "?")) for m in messages or [] if isinstance(m, dict)) or "–"
+
+
+def usage_text(usage: dict | None) -> str:
+    if not isinstance(usage, dict):
+        return "usage –"
+    parts = [f"prompt={usage.get('prompt_tokens', '–')}", f"completion={usage.get('completion_tokens', '–')}"]
+    details = usage.get("completion_tokens_details") or {}
+    reasoning = usage.get("reasoning_tokens", details.get("reasoning_tokens") if isinstance(details, dict) else None)
+    if reasoning is not None:
+        parts.append(f"reasoning={reasoning}")
+    return "usage " + " ".join(parts)
+
+
+def tokens_per_second(usage: dict | None, duration_ms) -> int | None:
+    completion = (usage or {}).get("completion_tokens") if isinstance(usage, dict) else None
+    if not completion or not duration_ms:
+        return None
+    return round(completion / (duration_ms / 1000))
+
+
+def core_fields(event: dict, skip: tuple[str, ...] = ()) -> list[str]:
+    return [f"{key}={short(event[key])}" for key in CORE_FIELDS
+            if key not in skip and event.get(key) not in (None, "")]
+
+
+def details(event: dict) -> str:
+    """Das Wesentliche eines Ereignisses in einer Zeile."""
+    kind = event.get("event")
+    if kind == "client_request":
+        body = event.get("body") or {}
+        return f"model={body.get('model', '–')}, messages={roles(body.get('messages'))}"
+    if kind == "upstream_request":
+        payload = event.get("payload") or {}
+        parts = [f"reason={event.get('reason', '–')}", f"messages={roles(payload.get('messages'))}"]
+        for key in ("continue_final_message", "add_generation_prompt"):
+            if key in payload:
+                parts.append(f"{key}={payload[key]}")
+        if event.get("retry"):
+            parts.append(f"retry={short(event['retry'])}")
+        return ", ".join(parts)
+    if kind == "upstream_end":
+        duration = event.get("duration_ms")
+        rate = tokens_per_second(event.get("usage"), duration)
+        parts = [usage_text(event.get("usage")),
+                 f"Dauer {duration / 1000:.2f} s" if isinstance(duration, (int, float)) else "Dauer –",
+                 f"{rate} Tok/s" if rate is not None else "Tok/s –",
+                 f"reasoning {len(event.get('reasoning') or '')} Z.",
+                 f"content {len(event.get('content') or '')} Z.",
+                 f"end={event.get('end', '–')}", f"finish={event.get('finish_reason') or '–'}"]
+        if event.get("status") not in (None, 200):
+            parts.append(f"HTTP {event['status']}")
+        if event.get("error"):
+            parts.append(f"error={short(event['error'])}")
+        return ", ".join(parts)
+    if kind == "checkpoint":
+        return (f"{event.get('channel', '–')} label={short(event.get('label'))} "
+                f"[{event.get('start', '–')}:{event.get('end', '–')}] | {short(event.get('text'), TEXT_CHARS)}")
+    if kind == "decision":
+        return ", ".join([f"verdict={event.get('verdict', '–')}"] + core_fields(event, skip=("verdict",)))
+    if kind == "instantrag":
+        return ", ".join(core_fields(event) + [f"call={short(event.get('call'))}"])
+    if kind == "instantrag_resume":
+        extra = [f"{key}={event[key]}" for key in ("mode", "channel", "prefill", "content_call", "cut",
+                                                    "continue_final", "prefix_chars")
+                 if event.get(key) not in (None, "")]
+        return ", ".join(extra + core_fields(event))
+    if kind == "tool_request":
+        arguments = json.dumps(event.get("arguments"), ensure_ascii=False)
+        return f"backend={event.get('backend', '–')}, arguments={short(arguments)}"
+    if kind == "tool_response":
+        parts = [f"backend={event.get('backend', '–')}", f"status={event.get('status', '–')}"]
+        if event.get("duration_ms") is not None:
+            parts.append(f"{event['duration_ms']} ms")
+        parts.append(f"results={short(event.get('results'))}")
+        return ", ".join(parts)
+    if kind == "client_response":
+        body = event.get("body") or {}
+        message = ((body.get("choices") or [{}])[0] or {}).get("message") or {}
+        stats = body.get("de2generator") or {}
+        parts = [f"status={event.get('status', '–')}"]
+        for key in ("recovery_attempts", "instantrag_rounds"):
+            if key in stats:
+                parts.append(f"{key}={stats[key]}")
+        if event.get("note"):
+            parts.append(f"note={short(event['note'])}")
+        parts.append(f"content={short(message.get('content'), TEXT_CHARS)}")
+        return ", ".join(parts)
+    return ", ".join(core_fields(event)) or "–"
+
+
+def timeline(events: list[dict]) -> list[str]:
+    """Kopfzeile und je Ereignis (ohne upstream_sse) eine Zeile."""
+    lines = [f"{'ms':>9}  {'Versuch':<8} {'Ereignis':<18} Details"]
+    for event in events:
+        if event.get("event") == "upstream_sse":
+            continue
+        ms = event.get("ms")
+        ms_text = f"{ms:>9.1f}" if isinstance(ms, (int, float)) else f"{'–':>9}"
+        lines.append(f"{ms_text}  {attempt_label(event):<8} {str(event.get('event')):<18} {details(event)}")
+    return lines
+
+
+def sse_lines(events: list[dict], attempt: int, restart: int = 0) -> list[str]:
+    """Rohe SSE-Zeilen von Versuch ``attempt`` (1-basiert wie in der Zeitleiste)."""
+    lines = []
+    for event in events:
+        if (event.get("event") == "upstream_sse" and event.get("attempt") == attempt - 1
+                and int(event.get("restart") or 0) == restart):
+            ms = event.get("ms")
+            ms_text = f"{ms:>9.1f}" if isinstance(ms, (int, float)) else f"{'–':>9}"
+            lines.append(f"{ms_text}  {event.get('line', '')}")
+    return lines
+
+
+# --- Ablauf -----------------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Trace-Datei von de²generator als Zeitleiste lesen")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("file", nargs="?", help="Trace-Datei (.jsonl)")
+    source.add_argument("--latest", action="store_true", help="neueste Datei unter logs/trace/")
+    parser.add_argument("--sse", type=int, metavar="N", help="rohe SSE-Zeilen von Versuch N statt der Zeitleiste")
+    parser.add_argument("--restart", type=int, default=0, help="Neustart, zu dem Versuch N gehört (Standard 0)")
+    parser.add_argument("--dir", default=str(TRACE_DIR), help="Ordner für --latest (Standard: logs/trace)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None, out=None) -> int:
+    out = out or sys.stdout
+    if hasattr(out, "reconfigure"):
+        out.reconfigure(errors="replace")  # Windows-Konsole: nie an Sonderzeichen scheitern
+    args = parse_args(argv)
+    path = latest_trace(Path(args.dir)) if args.latest else Path(args.file)
+    if path is None or not path.is_file():
+        where = args.dir if args.latest else args.file
+        print(f"Keine Trace-Datei gefunden: {where}", file=sys.stderr)
+        return EXIT_NO_TRACE
+    events, broken = load_events(path)
+    sse_count = sum(1 for event in events if event.get("event") == "upstream_sse")
+    print(f"Datei: {path}", file=out)
+    note = f", {broken} unlesbare Zeile(n)" if broken else ""
+    if args.sse is not None:
+        lines = sse_lines(events, args.sse, args.restart)
+        print(f"Rohe SSE-Zeilen von Versuch {args.sse} (Neustart {args.restart}): {len(lines)}{note}", file=out)
+        for line in lines:
+            print(line, file=out)
+        return EXIT_OK
+    print(f"{len(events)} Ereignisse, davon {sse_count} SSE-Zeilen ausgeblendet{note}", file=out)
+    for line in timeline(events):
+        print(line, file=out)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

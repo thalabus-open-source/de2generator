@@ -199,7 +199,8 @@ def run(cases, gateway, tmp_path, **overrides):
     out = tmp_path / "probe.jsonl"
     printed = []
     a = args(**overrides)
-    order = cp.plan_order(a.models.split(","), cp.pick(a.tests, cp.TESTS, "x"), cp.pick(a.variants, cp.VARIANTS, "x"))
+    order = cp.plan_order(a.models.split(","), cp.pick(a.tests, cp.TESTS, "x"), cp.pick(a.variants, cp.VARIANTS, "x"),
+                          a.repeat)
     with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
         code = cp.run_probe(client, URL, KEY, order, a.max_requests, cases, a, out, echo=printed.append)
     records = cp.load_records([out]) if out.exists() else []
@@ -429,3 +430,28 @@ def test_no_cache_und_cache_header(cases, tmp_path):
     gateway = Gateway(ok_stream)
     run(cases, gateway, tmp_path, tests="T1", variants="V0", models="inkling-2-mini")
     assert "cache" not in gateway.bodies[0], "ohne --cache no-cache bleibt der Body unverändert"
+
+
+def test_t3c_ist_t3b_mit_satz_nach_regel_4(cases):
+    b, c = cases["T3B"], cases["T3C"]
+    assert c.prefix == b.prefix and c.user == b.user
+    lines_b, lines_c = b.system.split("\n"), c.system.split("\n")
+    rule_4 = next(i for i, line in enumerate(lines_b) if line.startswith(cp.P1_RULE_4_START))
+    assert lines_c[:rule_4 + 1] == lines_b[:rule_4 + 1]
+    assert lines_c[rule_4 + 1] == cp.P1_RESULTS_SENTENCE
+    assert lines_c[rule_4 + 2:] == lines_b[rule_4 + 1:]
+    assert lines_c[rule_4 + 2].startswith("5) ")
+    assert "Testkopie" in c.system_label
+    assert cp.P1_RESULTS_SENTENCE not in cp.P1_SYSTEM_PROMPT.read_text(encoding="utf-8"), "Datei unverändert"
+
+
+def test_fragen_variieren_je_wiederholung(cases, tmp_path):
+    gateway = Gateway(ok_stream)
+    _, records, _, _ = run(cases, gateway, tmp_path, tests="T3C", variants="V1", models="inkling-2-mini",
+                           repeat=2, vary_question=True)
+    asked = [body["messages"][1]["content"] for body in gateway.bodies]
+    assert asked == list(cp.T3_USER_VARIANTS[:2]) and len(set(asked)) == 2
+    assert [r["user"] for r in records] == asked
+    gateway = Gateway(ok_stream)
+    run(cases, gateway, tmp_path, tests="T3C", variants="V1", models="inkling-2-mini", repeat=2)
+    assert len({body["messages"][1]["content"] for body in gateway.bodies}) == 1, "ohne Schalter gleich"

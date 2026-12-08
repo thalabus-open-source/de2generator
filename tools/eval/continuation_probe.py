@@ -90,9 +90,9 @@ MODEL_REJECTED_RE = re.compile(r"invalid model|model not found|does not exist|no
 
 MODELS = ("qwen-3.5-35b", "inkling-2-mini")
 VARIANTS = ("V0", "V1", "V2", "V3", "V4")
-TESTS = ("T1", "T2", "T2B", "T3A", "T3B")
+TESTS = ("T1", "T2", "T2B", "T3A", "T3B", "T3C")
 DEFAULT_TESTS = ("T1", "T2")  # T2B und T3 nur auf Anforderung (--tests …)
-ANSWER_TESTS = ("T2", "T2B", "T3A", "T3B")  # Antwort muss die Adresse aus <RESULTS> nennen
+ANSWER_TESTS = ("T2", "T2B", "T3A", "T3B", "T3C")  # Antwort muss die Adresse aus <RESULTS> nennen
 TEMPERATURE = 0.1
 MAX_TOKENS = 2048
 MAX_REQUESTS = 24
@@ -133,6 +133,15 @@ T3_REASONING = (
     "S-bob_the_cat. Query: where Bob the Cat lives. No book named, so search the series."
 )
 T3_CONTENT_BEFORE_CALL = "I must obtain "
+# Leicht variierte Fragen (--vary-question): identische Anfragen kämen sonst aus dem Gateway-Cache
+T3_USER_VARIANTS = (T3_USER, "Where does Bob the cat live?", "Where does Bob the Cat live?",
+                    "where does bob the cat live?")
+# T3C = T3B mit einem Satz nach Regel 4 von P1 (nur in dieser Testkopie, die Datei bleibt)
+P1_RESULTS_SENTENCE = (
+    "When you write a tool tag, the system inserts its results into your reasoning directly "
+    "after the tag, wrapped in <RESULTS>…</RESULTS>; use them immediately."
+)
+P1_RULE_4_START = "4) Tool tags belong only in your reasoning phase"
 
 
 def bob_results(sections: int = 1) -> str:
@@ -145,6 +154,15 @@ def bob_results(sections: int = 1) -> str:
     return "<RESULTS>" + rag_element("rag-1", items) + "</RESULTS>"
 
 
+def p1_with_results_sentence(system: str) -> str:
+    """Testkopie von P1: P1_RESULTS_SENTENCE als eigene Zeile direkt nach Regel 4."""
+    lines = system.split("\n")
+    index = next((i for i, line in enumerate(lines) if line.lstrip().startswith(P1_RULE_4_START)), None)
+    if index is None:
+        raise RuntimeError("Regel 4 in P1 nicht gefunden")
+    return "\n".join(lines[:index + 1] + [P1_RESULTS_SENTENCE] + lines[index + 1:])
+
+
 @dataclass(frozen=True)
 class Case:
     test: str
@@ -152,6 +170,13 @@ class Case:
     system_label: str  # Datei oder "inline"; der Text selbst steht nicht im Mitschnitt
     user: str
     prefix: str  # Reasoning bis zum Aufruf (bei T2 mit <RESULTS> statt Aufruf)
+    user_variants: tuple = ()  # für --vary-question; leer = immer ``user``
+
+    def user_for(self, repeat_index: int, vary: bool) -> str:
+        """Die Frage des ``repeat_index``-ten Laufs dieser Zelle (mit --vary-question variiert)."""
+        if not vary or not self.user_variants:
+            return self.user
+        return self.user_variants[repeat_index % len(self.user_variants)]
 
 
 def build_cases() -> dict[str, Case]:
@@ -168,14 +193,19 @@ def build_cases() -> dict[str, Case]:
                     T2_REASONING + T2B_CALL + "\n" + bob_results() + "\n"),
         # Präfix ohne führendes "<think>\n", das setzt die Variante (V1/V2) davor
         "T3A": Case("T3A", system_p1, p1_label, T3_USER,
-                    T3_REASONING + "\n</think>\n\n" + content_call),
-        "T3B": Case("T3B", system_p1, p1_label, T3_USER, T3_REASONING + "\n" + content_call),
+                    T3_REASONING + "\n</think>\n\n" + content_call, T3_USER_VARIANTS),
+        "T3B": Case("T3B", system_p1, p1_label, T3_USER, T3_REASONING + "\n" + content_call,
+                    T3_USER_VARIANTS),
+        "T3C": Case("T3C", p1_with_results_sentence(system_p1),
+                    p1_label + " + Satz nach Regel 4 (Testkopie)", T3_USER,
+                    T3_REASONING + "\n" + content_call, T3_USER_VARIANTS),
     }
 
 
-def build_messages(case: Case, variant: str) -> tuple[list[dict], dict]:
-    """Nachrichten und Zusatzparameter je Variante."""
-    messages = [{"role": "system", "content": case.system}, {"role": "user", "content": case.user}]
+def build_messages(case: Case, variant: str, user: str | None = None) -> tuple[list[dict], dict]:
+    """Nachrichten und Zusatzparameter je Variante; ``user`` ersetzt die Frage des Falls."""
+    messages = [{"role": "system", "content": case.system},
+                {"role": "user", "content": user if user is not None else case.user}]
     if variant == "V0":
         return messages, {}
     if variant == "V1":
@@ -368,9 +398,10 @@ def cache_headers(headers) -> dict:
 
 
 def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: str, model: str,
-            args, seq: int) -> tuple[dict, str]:
+            args, seq: int, repeat_index: int = 0) -> tuple[dict, str]:
     """Eine Anfrage; liefert die JSONL-Zeile und 'weiter', 'modell' (Rest überspringen) oder 'alle'."""
-    messages, extra = build_messages(case, variant)
+    user = case.user_for(repeat_index, getattr(args, "vary_question", False))
+    messages, extra = build_messages(case, variant, user)
     body = request_body(model, messages, extra, args.max_tokens, args.temperature,
                         getattr(args, "gateway_defaults", False))
     if getattr(args, "cache", "default") == "no-cache":
@@ -385,7 +416,7 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
         "route": getattr(args, "route", "tools"),
         "system": case.system_label,
         "system_sha256": hashlib.sha256(case.system.encode("utf-8")).hexdigest(),
-        "user": case.user,
+        "user": user,
         "assistant": assistant,  # Präfix gehört zur Messung; enthält keine Secrets
         "params": {k: v for k, v in body.items() if k not in ("model", "messages")},
     }
@@ -419,7 +450,7 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Machbarkeitstest Fortsetzung statt Neustart")
     parser.add_argument("--models", default=",".join(MODELS), help="Modell-IDs, mit Komma getrennt")
-    parser.add_argument("--tests", default=",".join(DEFAULT_TESTS), help="T1, T2, T2B, T3A, T3B (Standard: T1,T2)")
+    parser.add_argument("--tests", default=",".join(DEFAULT_TESTS), help="T1, T2, T2B, T3A, T3B, T3C (Standard: T1,T2)")
     parser.add_argument("--repeat", type=int, default=1, help="ganzen Plan n-mal wiederholen")
     parser.add_argument("--variants", default=",".join(VARIANTS), help="z. B. V1,V2 (Standard: alle)")
     parser.add_argument("--route", choices=ROUTES, default="tools",
@@ -428,6 +459,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--temperature", type=float, default=TEMPERATURE)
     parser.add_argument("--gateway-defaults", action="store_true",
                         help="ohne temperature und chat_template_kwargs, wie de²generator für den Playground")
+    parser.add_argument("--vary-question", action="store_true",
+                        help="Frage je Wiederholung leicht variieren (T3), damit kein Cache-Replay kommt")
     parser.add_argument("--cache", choices=("default", "no-cache"), default="default",
                         help='no-cache: "cache": {"no-cache": true} mitsenden (Gateway-Cache nicht lesen)')
     parser.add_argument("--timeout", type=float, default=300.0, help="Sekunden je Anfrage")
@@ -470,6 +503,7 @@ def run_probe(client: httpx.Client, url: str, api_key: str, order, limit: int,
               cases: dict[str, Case], args, out_path: Path,
               echo: Callable[[str], None] = print) -> int:
     skipped_models: set[str] = set()
+    seen_cells: dict[tuple, int] = {}  # Wiederholungen je Zelle, für --vary-question
     sent = 0
     for seq, (test, variant, model) in enumerate(order, 1):
         if model in skipped_models:
@@ -478,7 +512,9 @@ def run_probe(client: httpx.Client, url: str, api_key: str, order, limit: int,
         if sent >= limit:
             echo(f"--max-requests {limit} erreicht, Rest entfällt.")
             break
-        record, action = run_one(client, url, api_key, cases[test], variant, model, args, seq)
+        repeat_index = seen_cells.get((test, variant, model), 0)
+        seen_cells[(test, variant, model)] = repeat_index + 1
+        record, action = run_one(client, url, api_key, cases[test], variant, model, args, seq, repeat_index)
         sent += 1
         with out_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
