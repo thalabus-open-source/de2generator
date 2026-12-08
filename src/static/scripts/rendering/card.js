@@ -2,7 +2,7 @@
  * Card rendering functions
  */
 
-import { THINKING_CHARS_PER_TOKEN } from '/ui/scripts/config.js';
+import { THINKING_CHARS_PER_TOKEN, TTFT_SLOW_SECONDS } from '/ui/scripts/config.js';
 import { panel, emptyEl, store } from '/ui/scripts/state.js';
 import { checkpointHtml, LP } from '/ui/scripts/utils/logprobs.js';
 import { esc, autoScrollIfNeeded } from '/ui/scripts/utils/dom.js';
@@ -10,16 +10,18 @@ import { tokenPillHtml, resetTotals } from '/ui/scripts/utils/totals.js';
 
 function prefillStatus(d) {
   if (d.stats?.ttft_seconds != null) {
-    const ttft = d.stats.ttft_seconds.toFixed(1);
+    const ttftValue = d.stats.ttft_seconds;
+    const ttft = ttftValue.toFixed(1);
     const elapsed = d.stats.elapsed_total_seconds != null
       ? d.stats.elapsed_total_seconds.toFixed(1)
       : null;
     const tooltip = elapsed
       ? `Time to first token: ${ttft}s\nTotal elapsed time: ${elapsed}s`
       : `Time to first token: ${ttft}s`;
+    const slow = parseFloat(ttft) > TTFT_SLOW_SECONDS;
     const value = elapsed
-      ? `<span class="ttft-value">${ttft}s</span> <span class="elapsed-value">${elapsed}s</span>`
-      : `<span class="ttft-value">${ttft}s</span>`;
+      ? `<span class="ttft-value${slow ? ' ttft-slow' : ''}">${ttft}s</span> <span class="elapsed-value">${elapsed}s</span>`
+      : `<span class="ttft-value${slow ? ' ttft-slow' : ''}">${ttft}s</span>`;
     return `<span class="token-display ttft-badge" title="${tooltip}">${value}</span>`;
   }
   const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - (d.started_at || Date.now() / 1000)));

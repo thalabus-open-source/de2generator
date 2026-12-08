@@ -20,6 +20,22 @@ class BackendTimeoutError(RuntimeError):
     """The backend produced no first token (prefill) or went silent mid-stream."""
 
 
+class BackendHTTPError(RuntimeError):
+    """The backend answered with an HTTP error status.
+
+    Carries the status and the raw body so the API layer can hand a 4xx (a
+    request that can never succeed) back to the client instead of masking it.
+    """
+
+    def __init__(self, status_code: int, body: str, url: str = "") -> None:
+        self.status_code = status_code
+        self.body = body
+        super().__init__(
+            f"Backend returned HTTP {status_code}" + (f" for {url}" if url else "")
+            + (f": {body[:500]}" if body else "")
+        )
+
+
 # Grace period for the trailing usage chunk / [DONE] line after finish_reason.
 _POST_FINISH_GRACE = 5.0
 
@@ -117,7 +133,12 @@ async def stream_from_vllm(
     top_logprobs: int = 5,
     start_in_think: bool = False,
 ):
-    """Async generator that yields (content_chunk, reasoning_chunk, token_count, reasoning_tokens, logprobs, prompt_tokens) per SSE event.
+    """Yield content, reasoning, usage, logprobs, prompt tokens, cache hits,
+    tool-call fragments and the backend's finish reason.
+
+    ``tool_call_deltas`` is the raw ``delta.tool_calls`` list of the event (empty
+    when there is none); fragments of one call share an ``index`` and are merged
+    by the consumer.  ``finish_reason`` is set only on the event that carries it.
 
     ``start_in_think``: the request ends inside an open ``<think>`` (an InstantRAG
     continuation prefilled with ``<think>``), so content text up to a closing
@@ -141,7 +162,9 @@ async def stream_from_vllm(
         vllm_endpoint: vLLM endpoint URL (e.g., "http://localhost:8000")
     
     Yields:
-        Tuple of (content_chunk, reasoning_chunk, token_count, reasoning_tokens)
+        Tupel aus Inhalt, Reasoning, Nutzungszaehlern, Logprobs, Eingabetokens,
+        zwischengespeicherten Eingabetokens, Tool-Call-Fragmenten und
+        finish_reason pro SSE-Ereignis.
     """
     # Pass through all client parameters (transparent proxy).
     # Only strip de2generator internal markers (keys starting with "_").
@@ -184,6 +207,7 @@ async def stream_from_vllm(
     token_count  = 0
     reasoning_tokens = 0  # Track tokens consumed by thinking from vLLM usage
     prompt_tokens = 0     # Input tokens reported by the backend usage field
+    cached_tokens: Optional[int] = None
     line_count   = 0
     cum_thinking = 0
     cum_response = 0
@@ -255,7 +279,10 @@ async def stream_from_vllm(
                     trace_status = resp.status_code
 
             try:
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    # A streamed body is unavailable until read; do it before raising.
+                    detail = (await resp.aread()).decode("utf-8", "replace")
+                    raise BackendHTTPError(resp.status_code, detail, str(resp.url))
 
                 lines = resp.aiter_lines().__aiter__()
                 first_data_seen = False
@@ -323,6 +350,9 @@ async def stream_from_vllm(
                         reasoning_tokens = usage.get("reasoning_tokens", reasoning_tokens)
                         prompt_tokens    = usage.get("prompt_tokens", prompt_tokens)
                         trace_usage = usage
+                        cached_tokens    = (
+                            usage.get("prompt_tokens_details") or {}
+                        ).get("cached_tokens", cached_tokens)
 
                     choices = chunk.get("choices", [])
                     if not choices and not usage:
@@ -348,6 +378,10 @@ async def stream_from_vllm(
                         or ""
                     )
                     content_chunk:   str = delta.get("content") or ""
+                    tool_call_deltas = [
+                        fragment for fragment in (delta.get("tool_calls") or [])
+                        if isinstance(fragment, dict)
+                    ]
 
                     if think_start_open and (reasoning_chunk or content_chunk):
                         think_start_open = False
@@ -375,7 +409,17 @@ async def stream_from_vllm(
                         trace_text["reasoning"].append(reasoning_chunk)
                         trace_text["content"].append(content_chunk)
 
-                    yield content_chunk, reasoning_chunk, token_count, reasoning_tokens, lp_items, prompt_tokens
+                    yield (
+                        content_chunk,
+                        reasoning_chunk,
+                        token_count,
+                        reasoning_tokens,
+                        lp_items,
+                        prompt_tokens,
+                        cached_tokens,
+                        tool_call_deltas,
+                        finish_reason,
+                    )
 
                     if finish_reason:
                         if usage:

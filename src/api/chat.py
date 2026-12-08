@@ -26,7 +26,7 @@ from orchestration import (
     validate_cancellation_token,
 )
 from orchestration.supervisor import supervise_generation
-from streaming.vllm_client import BackendTimeoutError
+from streaming.vllm_client import BackendHTTPError, BackendTimeoutError
 from ui import ui_cancel_interaction, ui_complete_interaction, ui_fail_interaction
 from utils import get_logger, log_llm_interaction, trace
 
@@ -130,6 +130,16 @@ async def _chat_completions(request: Request, request_id: str) -> JSONResponse:
             status_code=504,
             content={"error": {"message": f"Backend timeout: {detail}"}},
         )
+    except BackendHTTPError as exc:
+        if exc.status_code >= 500:
+            log.error(f"[{request_id}] Backend error: {exc}")
+            ui_fail_interaction(request_id, f"backend error: {exc}")
+            return JSONResponse(status_code=500, content={"error": {"message": str(exc)}})
+        # 4xx: the request itself was rejected, so tell the client why and with the
+        # backend's own status — a 500 would invite pointless retries.
+        log.warning(f"[{request_id}] Backend rejected the request: {exc}")
+        ui_fail_interaction(request_id, f"backend rejected request ({exc.status_code}): {exc.body[:300]}")
+        return JSONResponse(status_code=exc.status_code, content=_backend_error_body(exc))
     except Exception as exc:
         log.exception(f"Unhandled error: {exc}")
         ui_fail_interaction(request_id, f"error: {exc}")
@@ -137,6 +147,17 @@ async def _chat_completions(request: Request, request_id: str) -> JSONResponse:
     finally:
         if cancellation_token is not None and control is not None:
             await unregister_request(cancellation_token, control)
+
+
+def _backend_error_body(exc: BackendHTTPError) -> dict:
+    """The backend's error body when it is a JSON object, else a wrapped message."""
+    try:
+        body = json.loads(exc.body)
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        return body
+    return {"error": {"message": exc.body or f"Backend returned HTTP {exc.status_code}"}}
 
 
 async def _run_generation(body: dict, request: Request, request_id: str,

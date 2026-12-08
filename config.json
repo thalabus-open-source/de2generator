@@ -53,7 +53,8 @@
   "ui": {
     "enabled": true,
     "max_history": 100,
-    "show_content": true
+    "show_content": true,
+    "ttft_slow_seconds": 3.0
   },
   "server": {
     "protocol": "http",

@@ -96,6 +96,9 @@ Standard OpenAI fields:
 - `id`: Unique completion ID
 - `created`: Unix timestamp
 - `choices`: Array with message and finish reason
+  - `message.tool_calls`: the model's tool calls, complete (`content` is `null` when there is only tool calls). `tools` / `tool_choice` are forwarded unchanged.
+  - `finish_reason`: the backend's own (`stop`, `length`, `tool_calls`, ...) from the accepted generation. `tool_calls` is reported when calls are present and the backend said `stop`. `length` is also reported when recovery gave up and de²generator returned its best partial output.
+- Backend errors: an HTTP 4xx from the backend is returned with the same status and its error body (e.g. a 400 for an unsupported `reasoning_effort`). 5xx stays 500, connection errors 502, timeouts 504.
 - `usage`: Token counts
 
 de²generator fields (in `de2generator` object):

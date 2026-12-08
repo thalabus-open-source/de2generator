@@ -17,6 +17,59 @@ from streaming import vllm_client
 
 
 class StreamingReasoningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cached_prompt_tokens_are_extracted_when_reported(self) -> None:
+        usage = {
+            "prompt_tokens": 20,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 8},
+        }
+        event = {"choices": [], "usage": usage}
+        sse_body = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n"
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=sse_body)
+
+        original_async_client = httpx.AsyncClient
+        fake_httpx = SimpleNamespace(
+            AsyncClient=lambda **kwargs: original_async_client(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+            Timeout=httpx.Timeout,
+        )
+        with patch.object(vllm_client, "httpx", fake_httpx):
+            chunks = [
+                chunk
+                async for chunk in vllm_client.stream_from_vllm(
+                    {"chat_template_kwargs": {}}, "test-session", "http://model"
+                )
+            ]
+
+        self.assertEqual(chunks[-1][6], 8)
+
+    async def test_cached_prompt_tokens_remain_unknown_when_not_reported(self) -> None:
+        event = {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 5}}
+        sse_body = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n"
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=sse_body)
+
+        original_async_client = httpx.AsyncClient
+        fake_httpx = SimpleNamespace(
+            AsyncClient=lambda **kwargs: original_async_client(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+            Timeout=httpx.Timeout,
+        )
+        with patch.object(vllm_client, "httpx", fake_httpx):
+            chunks = [
+                chunk
+                async for chunk in vllm_client.stream_from_vllm(
+                    {"chat_template_kwargs": {}}, "test-session", "http://model"
+                )
+            ]
+
+        self.assertIsNone(chunks[-1][6])
+
     async def test_native_reasoning_field_variants_are_extracted(self) -> None:
         responses = {
             "reasoning": "Qwen 3.5 reasoning",

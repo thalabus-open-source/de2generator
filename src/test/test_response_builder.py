@@ -74,6 +74,12 @@ def test_build_response_reports_consistent_usage() -> None:
     assert response["id"] == "chatcmpl-req-1"
     assert response["object"] == "chat.completion"
     assert response["choices"][0]["finish_reason"] == "stop"
+    assert "prompt_tokens_details" not in usage
+
+
+def test_build_response_includes_reported_cached_prompt_tokens() -> None:
+    response = build_response(_session(cached_input_tokens=12), "hello")
+    assert response["usage"]["prompt_tokens_details"] == {"cached_tokens": 12}
 
 
 def test_build_response_stores_accounting_on_the_session() -> None:
