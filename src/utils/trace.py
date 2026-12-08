@@ -12,6 +12,7 @@ credentials. The host of a non-loopback LLM endpoint (the gateway) is written as
 loopback addresses (tool service, local backends) stay readable.
 """
 
+import html
 import ipaddress
 import json
 import os
@@ -192,6 +193,70 @@ def error_text(exc: Optional[BaseException]) -> Optional[str]:
         return None
     message = str(exc)
     return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
+# ── HTML view (served by /logs/trace/…) ──────────────────────────────────────
+
+_PAGE_STYLE = (
+    "body{background:#12131a;color:#cdd6f4;font-family:'Segoe UI',sans-serif;margin:16px}"
+    "h1,h2{font-size:1rem;color:#89b4fa}table{border-collapse:collapse;width:100%;font-size:.82rem}"
+    "th,td{border-bottom:1px solid #313244;padding:3px 6px;text-align:left;vertical-align:top}"
+    "th{color:#6c7086}td.ms{text-align:right;white-space:nowrap}td.ev{white-space:nowrap}"
+    "pre{background:#1e2030;border:1px solid #313244;padding:8px;white-space:pre-wrap;"
+    "word-break:break-all;font-size:.75rem}"
+)
+
+
+def summary(event: dict) -> str:
+    """The key field of one event for the timeline (upstream_sse is not shown there)."""
+    kind = event.get("event")
+    if kind == "upstream_request":
+        roles = ",".join(str(m.get("role")) for m in (event.get("payload") or {}).get("messages") or []
+                         if isinstance(m, dict))
+        return f"reason={event.get('reason')} roles=[{roles}] url={event.get('url')}"
+    if kind == "upstream_end":
+        usage = event.get("usage") or {}
+        seconds = (event.get("duration_ms") or 0) / 1000
+        tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        rate = f"{tokens / seconds:.1f} tok/s" if tokens and seconds else "– tok/s"
+        return (f"end={event.get('end')} finish={event.get('finish_reason')} usage={json.dumps(usage)} "
+                f"{event.get('duration_ms')} ms {rate}")
+    if kind == "checkpoint":
+        return f"{event.get('label')} | {str(event.get('text') or '')[:120]}"
+    if kind == "instantrag":
+        return f"where={event.get('where')} outcome={event.get('outcome')} {event.get('call')}"
+    if kind == "tool_request":
+        return f"{event.get('url')} {json.dumps(event.get('arguments'), ensure_ascii=False)}"
+    if kind == "tool_response":
+        return f"status={event.get('status')} {str(event.get('results') or '')[:120]}"
+    if kind == "decision":
+        return f"verdict={event.get('verdict')} reason={event.get('reason')}"
+    if kind in ("client_request", "client_response"):
+        return f"status={event.get('status')}" if kind == "client_response" else \
+            f"model={(event.get('body') or {}).get('model')}"
+    return ""
+
+
+def render_html(raw: str, name: str) -> str:
+    """A trace as a page: readable timeline on top, the raw JSON lines unchanged below."""
+    rows = []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") == "upstream_sse":
+            continue
+        attempt = f"{event.get('restart')}/{event.get('attempt')}" if "attempt" in event else ""
+        cells = (event.get("ms", ""), attempt, event.get("event", ""), summary(event))
+        rows.append("<tr><td class='ms'>{}</td><td>{}</td><td class='ev'>{}</td><td>{}</td></tr>".format(
+            *(html.escape(str(cell)) for cell in cells)))
+    title = html.escape(name)
+    return (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Trace {title}</title>"
+            f"<style>{_PAGE_STYLE}</style></head><body><h1>Trace {title}</h1>"
+            "<table><thead><tr><th>ms</th><th>restart/attempt</th><th>event</th><th>details</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table><h2>Raw JSON lines</h2>"
+            f"<pre>{html.escape(raw)}</pre></body></html>")
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

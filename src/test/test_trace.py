@@ -5,6 +5,7 @@ and the tool service are one httpx.MockTransport, so no test opens a connection.
 answer puts the <RAG/> call into the unchecked thinking tail, the case from the inkling run.
 """
 
+import html
 import json
 import logging
 import re
@@ -199,7 +200,11 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     relative = f"trace/{path.parent.name}/{path.name}"
     assert _ui_find(request_id)["trace_file"] == relative
     served = client.get(f"/logs/{relative}")
-    assert served.status_code == 200 and served.text == text
+    assert served.status_code == 200 and served.headers["content-type"].startswith("text/html")
+    timeline, raw_part = served.text.split("<pre>", 1)
+    assert "thinking-tail" in timeline and "upstream_sse" not in timeline
+    assert "reason=instantrag roles=[system,user,user]" in timeline and "tok/s" in timeline
+    assert html.escape(text) in raw_part, "the raw JSON lines, escaped and unchanged"
 
 
 def test_no_trace_without_the_switch(chain, tmp_path, monkeypatch) -> None:
@@ -248,11 +253,24 @@ def test_route_serves_trace_files_only(chain, tmp_path) -> None:
     (day / "142233_abc-123.jsonl").write_bytes(b'{"event": "x"}\n')
     (day / "notes.txt").write_text("not a trace", encoding="utf-8")
     (tmp_path / "logs" / "secret.txt").write_text("not a trace", encoding="utf-8")
-    assert client.get("/logs/trace/2026-12-07/142233_abc-123.jsonl").text == '{"event": "x"}\n'
+    page = client.get("/logs/trace/2026-12-07/142233_abc-123.jsonl").text
+    assert "<pre>{&quot;event&quot;: &quot;x&quot;}\n</pre>" in page
     for bad in ("/logs/trace/2026-12-07/notes.txt", "/logs/trace/2026-12-7/142233_abc-123.jsonl",
                 "/logs/trace/2026-12-07/142233_abc-123.jsonl.bak", "/logs/trace/..%2F..%2Fsecret.txt/x.jsonl",
                 "/logs/trace/2026-12-07/missing_000000.jsonl"):
         assert client.get(bad).status_code in (403, 404), bad
+
+
+def test_trace_page_escapes_content_in_timeline_and_raw_lines() -> None:
+    raw = json.dumps({"ms": 1.5, "event": "checkpoint", "restart": 0, "attempt": 0, "label": "thinking (tail)",
+                      "text": "<script>alert(1)</script> & more"}) + "\n" + \
+        json.dumps({"ms": 2.0, "event": "upstream_sse", "line": "data: <b>x</b>"}) + "\n"
+    page = trace_module.render_html(raw, "x<y>.jsonl")
+    assert "<script>" not in page and "<b>x</b>" not in page
+    timeline, raw_part = page.split("<pre>", 1)
+    assert "thinking (tail) | &lt;script&gt;alert(1)&lt;/script&gt; &amp; more" in timeline
+    assert "upstream_sse" not in timeline and "data: &lt;b&gt;x&lt;/b&gt;" in raw_part
+    assert "Trace x&lt;y&gt;.jsonl" in page
 
 
 def test_clean_hides_credentials_and_the_gateway_but_keeps_counters_and_loopback() -> None:

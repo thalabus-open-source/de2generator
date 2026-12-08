@@ -11,11 +11,12 @@ import os
 import re
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from core.constants import UI_SHOW_CONTENT
 from ui import ui_get_hourly_usage, ui_get_token_totals, ui_reset_token_totals
 from utils import get_logger
+from utils.trace import render_html as render_trace_html
 
 from .paths import LOGS_DIR, STATIC_DIR
 
@@ -78,8 +79,9 @@ async def read_trace_file(day: str, name: str) -> Response:
         return JSONResponse(status_code=403, content={"error": "Access denied"})
     if not os.path.isfile(filepath):
         return JSONResponse(status_code=404, content={"error": "Trace file not found"})
-    return FileResponse(filepath, media_type="text/plain; charset=utf-8",
-                        filename=name, content_disposition_type="inline")
+    with open(filepath, encoding="utf-8", newline="") as handle:
+        raw = handle.read()
+    return HTMLResponse(render_trace_html(raw, name))
 
 
 def _is_allowed_log_file(filename: str) -> bool:
