@@ -407,6 +407,23 @@ nicht mehr geschnitten.
 | `INSTANTRAG_PARALLEL` | `1`, `0` | gleichzeitige oder serielle Ausführung (11.4) |
 | `TOOL_DELAY_MS` (Tool-Dienst) | `0` | künstliche Verzögerung je Antwort (11.4) |
 
+Pro Anfrage überschreibbar (für Messläufe in einem Serverlauf): Das Objekt `instantrag` im Feld
+`de2generator` der Anfrage darf genau diese Schlüssel setzen, für diese Anfrage allein:
+
+| Schlüssel | Werte | ersetzt |
+|---|---|---|
+| `resume` | `continue`, `restart` | `INSTANTRAG_RESUME` |
+| `content_call` | `restart`, `into_think`, `as_content` | `INSTANTRAG_CONTENT_CALL` |
+| `block_window` | ganze Zahl ≥ 0 | `INSTANTRAG_BLOCK_WINDOW` |
+| `parallel` | `1`/`0`, `true`/`false` | `INSTANTRAG_PARALLEL` |
+
+Andere Schlüssel und ungültige Werte werden ignoriert (Warnung im Log); es gilt dann die Umgebung.
+`instantrag_settings` im Trace nennt die wirksamen Werte, die übernommenen (`overrides`) und die
+ignorierten Einträge (`ignored`). Das Feld `de2generator` geht nie an das Modell.
+
+Beispiel: `"de2generator": {"agent_name": "…", "instantrag": {"resume": "continue",
+"content_call": "into_think", "block_window": 0, "parallel": 1}}`
+
 ### 11.11 Messwerte im Trace
 
 Mit `--trace` schreibt der Proxy je Runde:

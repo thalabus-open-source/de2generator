@@ -52,7 +52,7 @@ from instantrag.calls import (
 from instantrag.execution import run_block
 from instantrag.instantrag import (
     backend_answers, block_window, content_call_mode, continue_final, cut_mode, effective_settings,
-    instantrag_backend,
+    instantrag_backend, overrides_applied, request_overrides,
     instantrag_enabled, max_rounds, parallel_calls, prefill_mode, resume_mode,
 )
 from instantrag.resume import ResumePrefix, build_resume_request, build_round_prefix
@@ -261,7 +261,15 @@ class GenerationSupervisor:
     # ── lifecycle ────────────────────────────────────────────────────────────
 
     async def run(self) -> Tuple[dict, GenerationSession]:
-        """Supervise the generation and return ``(response, session)``."""
+        """Supervise the generation and return ``(response, session)``; per-request InstantRAG
+        switches from the de2generator block apply to this request only (PROTOCOL.md 11.10)."""
+        accepted, ignored = ({}, [])
+        if instantrag_enabled():
+            accepted, ignored = request_overrides(self.context.extension.get("instantrag"))
+        with overrides_applied(accepted):
+            return await self._supervise(accepted, ignored)
+
+    async def _supervise(self, overrides: dict, ignored: list) -> Tuple[dict, GenerationSession]:
         owner_task = asyncio.current_task()
         if owner_task is not None:
             owner_task.add_done_callback(self._shutdown_background_services)
@@ -269,7 +277,8 @@ class GenerationSupervisor:
         max_attempts = MAX_RECOVERY_ATTEMPTS
         max_restarts = MAX_FULL_RESTARTS
         if instantrag_enabled():  # the condition of this request, for measurements
-            trace.event(self.session.request_id, "instantrag_settings", **effective_settings())
+            trace.event(self.session.request_id, "instantrag_settings", **effective_settings(),
+                        overrides=overrides, ignored=ignored)
 
         for full_restart in range(max_restarts + 1):
             self._begin_restart(full_restart)

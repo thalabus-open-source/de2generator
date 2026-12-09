@@ -13,8 +13,10 @@ Two backends answer a detected call, chosen per call by INSTANTRAG_BACKEND:
 import os
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import httpx
 
@@ -74,9 +76,73 @@ def instantrag_backend() -> str:
     return "mock" if os.environ.get(BACKEND_ENV, "").strip().lower() == "mock" else "http"
 
 
+# Per-request switches (PROTOCOL.md 11.10): the "instantrag" object of the de2generator block may
+# set these keys for one request; anything else is ignored. A ContextVar keeps them to the
+# request's task, so concurrent requests never see each other's values.
+OVERRIDE_KEYS = {"resume": RESUME_ENV, "content_call": CONTENT_CALL_ENV,
+                 "block_window": BLOCK_WINDOW_ENV, "parallel": PARALLEL_ENV}
+_overrides: ContextVar[dict] = ContextVar("instantrag_overrides", default={})
+
+
+def _raw(env: str) -> str:
+    """The request's override for ``env`` if there is one, otherwise the environment."""
+    value = _overrides.get().get(env)
+    return os.environ.get(env, "") if value is None else value
+
+
+def _override_value(key: str, value: object) -> Optional[str]:
+    """The value as the environment would carry it, or None when it is not allowed."""
+    if key in ("resume", "content_call"):
+        allowed = RESUME_MODES if key == "resume" else CONTENT_CALL_MODES
+        text = value.strip().lower() if isinstance(value, str) else ""
+        return text if text in allowed else None
+    if key == "block_window":
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
+            number = int(value)
+            return str(number) if number >= 0 else None
+        return None
+    if key == "parallel":
+        if isinstance(value, bool) or value in (0, 1):
+            return "1" if value else "0"
+        text = value.strip().lower() if isinstance(value, str) else ""
+        return {"1": "1", "true": "1", "on": "1", "0": "0", "false": "0", "off": "0"}.get(text)
+    return None
+
+
+def request_overrides(block: object) -> tuple[dict, list]:
+    """``de2generator.instantrag`` of a request: (accepted key -> value, ignored entries)."""
+    if block is None:
+        return {}, []
+    if not isinstance(block, dict):
+        return {}, [f"instantrag={str(block)[:40]!r}"]
+    accepted, ignored = {}, []
+    for key, value in block.items():
+        normalized = _override_value(key, value) if key in OVERRIDE_KEYS else None
+        if normalized is None:
+            ignored.append(f"{str(key)[:30]}={str(value)[:30]!r}")
+        else:
+            accepted[key] = normalized
+    if ignored:
+        log.warning(f"InstantRAG: ignored per-request switches {ignored} (allowed: "
+                    f"{', '.join(OVERRIDE_KEYS)})")
+    return accepted, ignored
+
+
+@contextmanager
+def overrides_applied(accepted: dict) -> Iterator[None]:
+    """The accepted per-request switches in effect for the code inside the block."""
+    token = _overrides.set({OVERRIDE_KEYS[key]: value for key, value in accepted.items()})
+    try:
+        yield
+    finally:
+        _overrides.reset(token)
+
+
 def _choice(env: str, allowed: tuple[str, ...], default: str) -> str:
-    """The environment value when it is one of ``allowed``, otherwise ``default``."""
-    value = os.environ.get(env, "").strip().lower()
+    """The request's or environment's value when it is one of ``allowed``, else ``default``."""
+    value = _raw(env).strip().lower()
     if value and value not in allowed:
         log.warning(f"{env}={value!r} is unknown; using {default!r} ({', '.join(allowed)})")
     return value if value in allowed else default
@@ -112,8 +178,8 @@ def content_call_mode() -> str:
 
 
 def _int_setting(env: str, default: int, minimum: int = 0) -> int:
-    """A whole number from the environment, at least ``minimum``; otherwise ``default``."""
-    raw = os.environ.get(env, "").strip()
+    """A whole number from the request or the environment, at least ``minimum``; else ``default``."""
+    raw = _raw(env).strip()
     if not raw:
         return default
     try:

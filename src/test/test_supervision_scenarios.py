@@ -760,6 +760,27 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n")
         self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 2))
 
+    async def test_switches_from_the_request_override_the_environment(self) -> None:
+        """de2generator.instantrag: block_window 0 for this request although the environment
+        says 200; unknown keys are ignored, the trace names the condition in effect."""
+        self._rounds_mode()
+        events = self._trace_events()
+        body = request_body(de2generator={"agent_name": "test", "instantrag": {
+            "block_window": 0, "parallel": 0, "cut": "replace_call"}})
+        response, session, requests, _ = await self._run(
+            [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+             [reasoning(f" Next I must obtain {self.ADD_45}.", tokens=20, reasoning_tokens=20)],
+             [reasoning(f" Now I must obtain {self.MUL_39}.", tokens=20, reasoning_tokens=20)],
+             [content("27"), finish(10)]], body=body)
+        self.assertEqual((len(requests), session.instantrag_rounds), (4, 3), "one round per call")
+        self.assertNotIn("de2generator", requests[0], "the block never reaches the backend")
+        (settings,) = [f for kind, f in events if kind == "instantrag_settings"]
+        self.assertEqual((settings["block_window"], settings["parallel"], settings["cut"]), (0, False, "keep_call"))
+        self.assertEqual(settings["overrides"], {"block_window": "0", "parallel": "0"})
+        self.assertEqual(settings["ignored"], ["cut='replace_call'"])
+        self.assertEqual(instantrag_module.block_window(), 200, "the environment again after the request")
+        self.assertEqual(self._content_of(response), "27")
+
     LABELLED = (" The product is 27.\nAssistant, visible answer:\n(1 + 2) * (4 + 5) = 27.")
 
     async def test_open_think_without_answer_is_closed_once(self) -> None:
