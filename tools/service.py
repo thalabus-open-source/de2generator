@@ -12,6 +12,10 @@ kein XML; das Element für <RESULTS> baut der Client.
 Fachliche Fehler kommen mit HTTP 200 als {"error": "<code>", "message": "..."}.
 Gerechnet wird dezimal, damit 0.1 + 0.2 genau 0.3 ergibt.
 
+Messhilfe (tools/PROTOCOL.md 11.4): TOOL_DELAY_MS (Standard 0) verzögert jede Antwort von
+/mul, /add und /rag um so viele Millisekunden, um langsame Werkzeuge kontrolliert
+nachzubilden. Der Wert wird je Anfrage gelesen; ungültige oder negative Werte gelten als 0.
+
 Start (im Repo-Root, nur an 127.0.0.1:8357):
     .venv\Scripts\python.exe -m tools.service
 
@@ -22,6 +26,8 @@ Beim Start hängt der Dienst die Mini-RAG aus tools/rag ein (Index vorher bauen:
 python -m tools.rag.build_index); ohne Start, etwa im TestClient, bleibt der Platzhalter.
 """
 
+import asyncio
+import os
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -36,6 +42,7 @@ PORT = 8357
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 MAX_NUMBER_CHARS = 100  # Schutz vor riesigen Eingaben; das Ergebnis bleibt exakt
 ARITHMETIC_ARGS = ("x1", "x2")
+DELAY_ENV = "TOOL_DELAY_MS"
 
 RagHandler = Callable[[dict], dict]
 _rag_handler: RagHandler | None = None
@@ -64,6 +71,21 @@ app = FastAPI(
     openapi_url=None,
     lifespan=lifespan,
 )
+
+
+def tool_delay_ms() -> int:
+    """Künstliche Verzögerung je Antwort in ms aus TOOL_DELAY_MS; ungültig oder negativ = 0."""
+    try:
+        return max(0, int(os.environ.get(DELAY_ENV, "0").strip() or "0"))
+    except ValueError:
+        return 0
+
+
+async def tool_delay() -> None:
+    """Wartet TOOL_DELAY_MS, ohne andere Anfragen zu blockieren (gleichzeitige Aufrufe messbar)."""
+    delay = tool_delay_ms()
+    if delay:
+        await asyncio.sleep(delay / 1000)
 
 
 def error(code: str, message: str) -> dict:
@@ -136,16 +158,19 @@ async def health() -> dict:
 
 @app.post("/mul")
 async def mul(request: Request) -> dict:
+    await tool_delay()
     return compute("mul", await read_json(request))
 
 
 @app.post("/add")
 async def add(request: Request) -> dict:
+    await tool_delay()
     return compute("add", await read_json(request))
 
 
 @app.post("/rag")
 async def rag(request: Request) -> dict:
+    await tool_delay()
     payload = await read_json(request)
     handler = _rag_handler
     if handler is None:

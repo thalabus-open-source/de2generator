@@ -1,0 +1,372 @@
+"""Tool calls of the proxy mode (tools/PROTOCOL.md section 11, V2): detection, placeholders,
+ids per request, planning of a block and the result elements.
+
+Everything here is pure: no I/O, no clock. ``instantrag.execution`` runs a planned block
+against the tool service (or the mock) and hands the outcome back to ``CallRegistry.commit``.
+
+A block's calls are planned in text order:
+
+- ``execute``: a new call, run by the backend; it gets the next id of its tool;
+- ``cached``: identical (same name, same arguments after <DEP>) to a call already answered in
+  this request; it keeps that id and result and is not run again;
+- ``error``: answered locally with an error element (malformed tag, reserved tool, ambiguous
+  <DEP>, more than MAX_CALLS_PER_BLOCK new calls).
+
+Placeholder calls (a required argument empty or only dots and ellipses, e.g. a quoted prompt
+example) and references (only an ``id``) are never planned.
+"""
+
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, localcontext
+from typing import Optional
+
+TOOL_NAMES = ("MUL", "ADD", "RAG", "SUB", "DIV")
+ARITHMETIC_TOOLS = ("MUL", "ADD")
+RESERVED_TOOLS = ("SUB", "DIV")
+REQUIRED_ARGUMENTS = {"MUL": ("x1", "x2"), "ADD": ("x1", "x2"), "SUB": ("x1", "x2"),
+                      "DIV": ("x1", "x2"), "RAG": ("domain", "query")}
+DEP = "<DEP>"
+MAX_CALLS_PER_BLOCK = 4            # new calls per block (section 11.3)
+MAX_RAG_SECTIONS = 2               # section 6
+
+# A tool tag: name, then anything but angle brackets (or a literal <DEP>), then "/>". Loose on
+# purpose: a call with broken attribute syntax is still a call and gets an invalid_tag error.
+_TAG = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<DEP>)*?)/>")
+# Well-formed attributes only (section 2): name="value" pairs, values without quotes/brackets.
+_WELL_FORMED = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]*|<DEP>)")*\s*')
+_ATTRIBUTE = re.compile(r'([a-z][a-z0-9_]*)="([^"<>]*|<DEP>)"')
+# Something that looks like an argument; a tag without one ("<RAG …/>") is prose, not a call.
+_ASSIGNMENT = re.compile(r"[a-z][a-z0-9_]*\s*=")
+_PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_MAX_NUMBER_CHARS = 100            # as tools/service.py
+
+
+# --- detection ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FoundCall:
+    """A tool tag that is a call (not a reference), with its position in the searched text."""
+
+    name: str
+    raw: str
+    start: int
+    end: int
+    arguments: Optional[tuple[tuple[str, str], ...]]  # None: broken attribute syntax
+    problem: str = ""   # "", "malformed" or "id_with_arguments"
+
+    @property
+    def args(self) -> dict[str, str]:
+        return dict(self.arguments or ())
+
+
+def find_calls(text: str, base: int = 0) -> list[FoundCall]:
+    """All calls in ``text`` in order; ``base`` is added to the positions."""
+    calls = []
+    for match in _TAG.finditer(text):
+        name, body = match.group(1), match.group(2)
+        start, end = base + match.start(), base + match.end()
+        if _WELL_FORMED.fullmatch(body):
+            pairs = _ATTRIBUTE.findall(body)
+            arguments = dict(pairs)
+            if len(arguments) != len(pairs):
+                calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
+            elif not arguments or set(arguments) == {"id"}:
+                continue  # empty tag or reference: never executed
+            elif "id" in arguments:
+                calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs), "id_with_arguments"))
+            else:
+                calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs)))
+        elif _ASSIGNMENT.search(body):
+            calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
+    return calls
+
+
+def is_placeholder(call: FoundCall) -> bool:
+    """A required argument is empty or only dots, ellipses and spaces (section 11.3)."""
+    if call.arguments is None:
+        return False
+    args = call.args
+    return any(name in args and _PLACEHOLDER_VALUE.fullmatch(args[name])
+               for name in REQUIRED_ARGUMENTS.get(call.name, ()))
+
+
+def call_key(call: FoundCall, arguments: Optional[dict[str, str]] = None) -> tuple:
+    """Identity of a call within a request: name and arguments (after <DEP>), or the raw tag."""
+    if call.arguments is None or call.problem:
+        return ("raw", call.raw)
+    return (call.name, tuple(sorted((arguments if arguments is not None else call.args).items())))
+
+
+# --- elements (sections 3 and 5) ----------------------------------------------------------------
+
+
+def clean(text: str) -> str:
+    """Element text and attribute values carry no angle brackets or double quotes."""
+    return str(text).replace("<", "(").replace(">", ")").replace('"', "'")
+
+
+def error_element(name: str, tool_id: str, code: str, message: str) -> str:
+    return f'<{name} id="{tool_id}" error="{clean(code)}">{clean(message) or clean(code)}</{name}>'
+
+
+def value_element(name: str, tool_id: str, value: str) -> str:
+    return f'<{name} id="{tool_id}">{clean(value)}</{name}>'
+
+
+def rag_element(tool_id: str, answer: object) -> str:
+    """{"sections": [...]} or {"error": ..., "message": ...} from the tool service as an element."""
+    if not isinstance(answer, dict):
+        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent no JSON object")
+    if answer.get("error"):
+        code = str(answer["error"])
+        return error_element("RAG", tool_id, code, str(answer.get("message") or code))
+    sections = answer.get("sections")
+    if not isinstance(sections, list) or not all(
+            isinstance(section, dict) and isinstance(section.get("source"), str)
+            and isinstance(section.get("text"), str) for section in sections):
+        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent an unexpected answer")
+    sections = [section for section in sections if section["text"].strip()][:MAX_RAG_SECTIONS]
+    if not sections:
+        return error_element("RAG", tool_id, "no_results", "no matching section")
+    # Several sections: blank line between texts, sources space-separated in their order
+    sources = list(dict.fromkeys(clean(section["source"].strip()) for section in sections))
+    text = "\n\n".join(clean(section["text"].strip()) for section in sections)
+    return f'<RAG id="{tool_id}" source="{" ".join(sources)}">{text}</RAG>'
+
+
+def arithmetic_element(name: str, tool_id: str, answer: object) -> tuple[str, Optional[str]]:
+    """{"value": ...} or {"error": ...} from /mul or /add as an element, plus the number."""
+    if not isinstance(answer, dict):
+        return error_element(name, tool_id, "tool_unavailable", "tool service sent no JSON object"), None
+    if answer.get("error"):
+        code = str(answer["error"])
+        return error_element(name, tool_id, code, str(answer.get("message") or code)), None
+    value = answer.get("value")
+    if not isinstance(value, str) or not _NUMBER.fullmatch(value):
+        return error_element(name, tool_id, "tool_unavailable", "tool service sent an unexpected answer"), None
+    return value_element(name, tool_id, value), value
+
+
+def results_line(elements: list[str]) -> str:
+    return "<RESULTS>" + " ".join(elements) + "</RESULTS>"
+
+
+# --- arithmetic as tools/service.py (for the mock backend) ---------------------------------------
+
+
+def _format_number(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def compute(name: str, arguments: dict[str, str]) -> dict:
+    """MUL or ADD like the tool service: exactly x1 and x2, decimal, same error texts."""
+    for argument in ("x1", "x2"):
+        if argument not in arguments:
+            return {"error": "invalid_arguments", "message": f"missing argument {argument}"}
+    extra = sorted(key for key in arguments if key not in ("x1", "x2"))
+    if extra:
+        return {"error": "invalid_arguments", "message": f"unexpected argument {extra[0]}"}
+    numbers = []
+    for argument in ("x1", "x2"):
+        value = arguments[argument]
+        if len(value) > _MAX_NUMBER_CHARS or not _NUMBER.fullmatch(value):
+            return {"error": "invalid_arguments", "message": f"{argument} is not a number"}
+        numbers.append(Decimal(value))
+    with localcontext() as context:
+        context.prec = 4 * _MAX_NUMBER_CHARS
+        try:
+            value = numbers[0] * numbers[1] if name == "MUL" else numbers[0] + numbers[1]
+        except InvalidOperation:
+            return {"error": "invalid_arguments", "message": "numbers out of range"}
+    return {"value": _format_number(value)}
+
+
+# --- ids, planning, registry ---------------------------------------------------------------------
+
+
+@dataclass
+class Entry:
+    """A call answered in this request."""
+
+    tool_id: str
+    name: str
+    element: str
+    number: Optional[str] = None   # result of a successful MUL/ADD
+    round: int = 0
+
+
+@dataclass
+class PlannedCall:
+    call: FoundCall
+    kind: str                       # "execute", "cached" or "error"
+    tool_id: str
+    arguments: dict[str, str] = field(default_factory=dict)  # after <DEP>
+    element: str = ""               # for "cached" and "error"
+    key: tuple = ()
+    cacheable: bool = True          # False for errors that depend on the round (DEP, limits)
+
+
+@dataclass
+class BlockPlan:
+    """The block's calls in text order; a call written twice appears twice (same item)."""
+
+    items: list[PlannedCall]
+
+    def _unique(self, kinds: tuple[str, ...]) -> list[PlannedCall]:
+        seen, unique = set(), []
+        for item in self.items:
+            if item.kind in kinds and item.tool_id not in seen:
+                seen.add(item.tool_id)
+                unique.append(item)
+        return unique
+
+    @property
+    def new_calls(self) -> list[PlannedCall]:
+        """Calls that get a new id (executed or answered locally), each once."""
+        return self._unique(("execute", "error"))
+
+    @property
+    def to_execute(self) -> list[PlannedCall]:
+        """Calls for the backend, each once, in text order."""
+        return self._unique(("execute",))
+
+
+class CallRegistry:
+    """Ids and results of one request (section 11.3): ids per tool in order of appearance,
+    identical calls answered from here, the numbers of the last round for <DEP>."""
+
+    def __init__(self) -> None:
+        self._counters: dict[str, int] = {}
+        self._by_key: dict[tuple, Entry] = {}
+        self.entries: list[Entry] = []
+        self.round = 0
+        self.last_round_numbers: list[str] = []
+
+    def _next_id(self, name: str) -> str:
+        self._counters[name] = self._counters.get(name, 0) + 1
+        return f"{name.lower()}-{self._counters[name]}"
+
+    def known(self, call: FoundCall) -> Optional[Entry]:
+        """The entry of an identical call answered earlier (calls with <DEP> never match)."""
+        if DEP in (call.args.values() if call.arguments else ()):
+            return None
+        return self._by_key.get(call_key(call))
+
+    def new_call_count(self, calls: list[FoundCall]) -> int:
+        """Distinct calls of a block that are not answered yet (each <DEP> call counts)."""
+        distinct, with_dep = set(), 0
+        for call in calls:
+            if self.known(call) is not None:
+                continue
+            if call.arguments is not None and DEP in call.args.values():
+                with_dep += 1
+            else:
+                distinct.add(call_key(call))
+        return len(distinct) + with_dep
+
+    def plan(self, calls: list[FoundCall], max_new: int = MAX_CALLS_PER_BLOCK,
+             limit_reached: bool = False) -> BlockPlan:
+        """Ids and kinds for a block's calls in text order; placeholders must be filtered out.
+
+        ``limit_reached``: the round limit is used up, every new call is answered with a
+        ``round_limit`` error (section 11.8); identical calls are still answered from here.
+        """
+        new_count = self.new_call_count(calls)
+        items: list[PlannedCall] = []
+        planned: dict[tuple, PlannedCall] = {}
+        new_seen = 0
+        for call in calls:
+            arguments = call.args
+            dep_problem = ""
+            if call.arguments is not None and not call.problem and DEP in arguments.values():
+                arguments, dep_problem = self._substitute(call, new_count)
+            # A <DEP> error depends on the round: never reused, never merged
+            key = ("dep", call.raw, call.start) if dep_problem else call_key(call, arguments)
+            if key in planned:                          # same call twice in this block
+                items.append(planned[key])
+                continue
+            entry = None if dep_problem else self._by_key.get(key)
+            if entry is not None:
+                item = PlannedCall(call, "cached", entry.tool_id, arguments, entry.element, key)
+            else:
+                new_seen += 1
+                tool_id = self._next_id(call.name)
+                problem, cacheable = self._local_problem(call, dep_problem, new_seen > max_new,
+                                                         limit_reached)
+                if problem:
+                    item = PlannedCall(call, "error", tool_id, arguments,
+                                       error_element(call.name, tool_id, *problem), key, cacheable)
+                else:
+                    item = PlannedCall(call, "execute", tool_id, arguments, "", key)
+            planned[key] = item
+            items.append(item)
+        return BlockPlan(items)
+
+    def _substitute(self, call: FoundCall, new_count: int) -> tuple[dict[str, str], str]:
+        """<DEP> per section 11.7: only one result in the last round and one new call."""
+        arguments = call.args
+        if call.name == "RAG":
+            return arguments, "DEP is not allowed in RAG"
+        if not self.entries:
+            return arguments, "no previous result for DEP"
+        if len(self.last_round_numbers) != 1 or new_count != 1:
+            return arguments, "DEP is ambiguous, use the numbers from RESULTS"
+        value = self.last_round_numbers[0]
+        return {key: (value if item == DEP else item) for key, item in arguments.items()}, ""
+
+    @staticmethod
+    def _local_problem(call: FoundCall, dep_problem: str, too_many: bool,
+                       limit_reached: bool) -> tuple[Optional[tuple[str, str]], bool]:
+        """(code, message) of an error answered without the backend, and whether it may be
+        reused for an identical call later (only errors that do not depend on the round)."""
+        if limit_reached:
+            return ("round_limit", "no more tool rounds; answer with the results you have"), False
+        if too_many:
+            return ("too_many_calls", f"more than {MAX_CALLS_PER_BLOCK} new calls in one block"), False
+        if call.problem == "malformed":
+            return ("invalid_tag", f"malformed attributes in the {call.name} tag"), True
+        if call.problem == "id_with_arguments":
+            return ("invalid_tag", "id together with arguments"), True
+        if call.name in RESERVED_TOOLS:
+            return ("unknown_tool", f"{call.name} is reserved and not available"), True
+        if dep_problem:
+            return ("invalid_arguments", dep_problem), False
+        return None, True
+
+    def commit(self, plan: BlockPlan, outcomes: dict[str, tuple[str, Optional[str]]]) -> list[str]:
+        """Store a finished round; ``outcomes`` maps the executed ids to (element, number).
+
+        Returns the round's elements in text order, each id once (section 11.5).
+        """
+        self.round += 1
+        elements, numbers, listed = [], [], set()
+        for item in plan.items:
+            if item.tool_id in listed:
+                continue
+            listed.add(item.tool_id)
+            if item.kind == "cached":
+                entry = self._by_key[item.key]
+            else:
+                element, number = outcomes.get(item.tool_id, (item.element, None))
+                if not element:  # an executed call without outcome: never leave a gap
+                    element = error_element(item.call.name, item.tool_id, "tool_unavailable",
+                                            "no answer from the tool service")
+                entry = Entry(item.tool_id, item.call.name, element, number, self.round)
+                self.entries.append(entry)
+                if item.cacheable:
+                    self._by_key[item.key] = entry
+            elements.append(entry.element)
+            if entry.number is not None:
+                numbers.append(entry.number)
+        self.last_round_numbers = numbers
+        return elements
+
+    def all_results_line(self) -> str:
+        """Every result of the request in the order of its id (restart form, section 11.5)."""
+        return results_line([entry.element for entry in self.entries])

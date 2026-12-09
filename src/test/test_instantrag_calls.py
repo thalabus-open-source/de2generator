@@ -1,0 +1,221 @@
+"""Pure tests for instantrag.calls (PROTOCOL.md section 11): detection, placeholders, ids,
+planning of a block, <DEP>, limits, elements and the switches. No network, no LLM."""
+
+import logging
+import sys
+from pathlib import Path
+
+import pytest
+
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import instantrag.instantrag as instantrag_module  # noqa: E402
+from instantrag.calls import (  # noqa: E402
+    CallRegistry, compute, error_element, find_calls, is_placeholder, rag_element,
+    arithmetic_element, results_line,
+)
+
+ADD_12 = '<ADD x1="1" x2="2"/>'
+ADD_45 = '<ADD x1="4" x2="5"/>'
+MUL_39 = '<MUL x1="3" x2="9"/>'
+
+
+def plan_round(registry: CallRegistry, text: str, outcomes=None, **options):
+    """Plan a block, answer every executed call like the tool service, commit the round."""
+    plan = registry.plan(find_calls(text), **options)
+    answers = {}
+    for item in plan.to_execute:
+        element, number = arithmetic_element(item.call.name, item.tool_id,
+                                             compute(item.call.name, item.arguments))
+        answers[item.tool_id] = (outcomes or {}).get(item.tool_id, (element, number))
+    return plan, registry.commit(plan, answers)
+
+
+# ── detection ────────────────────────────────────────────────────────────────
+
+
+def test_finds_calls_of_all_tools_with_positions():
+    text = f"I must obtain {ADD_12} and {ADD_45}, then <MUL x1=\"<DEP>\" x2=\"2\"/>."
+    calls = find_calls(text, base=100)
+    assert [(c.name, c.raw) for c in calls] == [("ADD", ADD_12), ("ADD", ADD_45),
+                                                ("MUL", '<MUL x1="<DEP>" x2="2"/>')]
+    assert calls[0].start == 100 + text.index(ADD_12) and calls[0].end == calls[0].start + len(ADD_12)
+    assert calls[2].args == {"x1": "<DEP>", "x2": "2"} and not calls[2].problem
+
+
+@pytest.mark.parametrize("text", [
+    '<ADD id="add-1"/>', '<RAG id="rag-1"/>',          # references
+    "<RAG/>", "<RAG …/>", "<TOOL x1=\"1\"/>",           # no call
+    '<ADD id="add-1">3</ADD>',                          # a result element
+    '<RAG domain="fiction" query="unfinished',          # incomplete
+])
+def test_references_results_and_prose_are_no_calls(text):
+    assert find_calls(text) == []
+
+
+@pytest.mark.parametrize("raw, problem", [
+    ('<RAG domain=fiction query="where is Charly"/>', "malformed"),
+    ('<RAG domain="fiction" query="a" query="b"/>', "malformed"),
+    ('<RAG id="rag-1" domain="fiction" query="where"/>', "id_with_arguments"),
+    ('<SUB x1="3" x2="1"/>', ""),
+])
+def test_broken_calls_are_still_found(raw, problem):
+    (call,) = find_calls(f"I must obtain {raw} now.")
+    assert call.raw == raw and call.problem == problem
+
+
+@pytest.mark.parametrize("raw, placeholder", [
+    ('<RAG domain="fiction" query="..."/>', True),
+    ('<RAG domain="fiction" book_series_id="S-bob_the_cat" query="…"/>', True),
+    ('<RAG domain="" query="where does Bob live"/>', True),
+    ('<MUL x1="..." x2="4"/>', True),
+    ('<ADD x1=" . . " x2="4"/>', True),
+    ('<RAG domain="fiction" book_id="..." query="where"/>', False),   # optional argument
+    ('<RAG domain="fiction" query="where does Bob live"/>', False),
+    ('<MUL x1="<DEP>" x2="4"/>', False),
+])
+def test_placeholders_concern_required_arguments(raw, placeholder):
+    (call,) = find_calls(raw)
+    assert is_placeholder(call) is placeholder
+
+
+# ── ids, cache hits, limits ──────────────────────────────────────────────────
+
+
+def test_two_calls_in_one_block_get_their_own_ids():
+    registry = CallRegistry()
+    plan, elements = plan_round(registry, f"I must obtain {ADD_12} and {ADD_45}")
+    assert [(i.kind, i.tool_id) for i in plan.items] == [("execute", "add-1"), ("execute", "add-2")]
+    assert results_line(elements) == '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>'
+    assert registry.round == 1 and registry.last_round_numbers == ["3", "9"]
+
+
+def test_an_identical_call_is_a_cache_hit_and_listed_again():
+    registry = CallRegistry()
+    plan_round(registry, f"{ADD_12} {ADD_45}")
+    plan, elements = plan_round(registry, f"Again {ADD_12}, now {MUL_39}")
+    assert [(i.kind, i.tool_id) for i in plan.items] == [("cached", "add-1"), ("execute", "mul-1")]
+    assert elements == ['<ADD id="add-1">3</ADD>', '<MUL id="mul-1">27</MUL>']
+    assert registry.new_call_count(find_calls(f"Again {ADD_12}")) == 0, "no round for it alone"
+    assert registry.all_results_line() == (
+        '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD> <MUL id="mul-1">27</MUL></RESULTS>')
+
+
+def test_the_same_call_twice_in_a_block_runs_once_and_is_listed_once():
+    registry = CallRegistry()
+    plan, elements = plan_round(registry, f"{ADD_12} and again {ADD_12}")
+    assert [i.tool_id for i in plan.items] == ["add-1", "add-1"] and len(plan.to_execute) == 1
+    assert elements == ['<ADD id="add-1">3</ADD>']
+
+
+def test_more_than_four_new_calls_get_too_many_calls():
+    registry = CallRegistry()
+    text = " ".join(f'<ADD x1="{n}" x2="1"/>' for n in range(1, 6))
+    plan, elements = plan_round(registry, text)
+    assert [i.kind for i in plan.items] == ["execute"] * 4 + ["error"]
+    assert elements[4] == '<ADD id="add-5" error="too_many_calls">more than 4 new calls in one block</ADD>'
+    _, later = plan_round(registry, '<ADD x1="5" x2="1"/>')
+    assert later == ['<ADD id="add-6">6</ADD>'], "the limit error is not reused later"
+
+
+def test_round_limit_answers_new_calls_but_keeps_cache_hits():
+    registry = CallRegistry()
+    plan_round(registry, ADD_12)
+    plan, elements = plan_round(registry, f"{ADD_12} {MUL_39}", limit_reached=True)
+    assert [i.kind for i in plan.items] == ["cached", "error"]
+    assert elements[1] == ('<MUL id="mul-1" error="round_limit">'
+                           "no more tool rounds; answer with the results you have</MUL>")
+
+
+@pytest.mark.parametrize("raw, element", [
+    ('<RAG domain=fiction query="where"/>', '<RAG id="rag-1" error="invalid_tag">malformed attributes in the RAG tag</RAG>'),
+    ('<ADD id="add-9" x1="1" x2="2"/>', '<ADD id="add-1" error="invalid_tag">id together with arguments</ADD>'),
+    ('<SUB x1="3" x2="1"/>', '<SUB id="sub-1" error="unknown_tool">SUB is reserved and not available</SUB>'),
+])
+def test_local_errors_never_reach_the_backend(raw, element):
+    registry = CallRegistry()
+    plan, elements = plan_round(registry, raw)
+    assert plan.to_execute == [] and elements == [element]
+    again, _ = plan_round(registry, raw)
+    assert again.items[0].kind == "cached", "a malformed tag stays malformed"
+
+
+# ── <DEP> (section 11.7) ─────────────────────────────────────────────────────
+
+
+def test_dep_needs_a_previous_result():
+    _, elements = plan_round(CallRegistry(), '<ADD x1="5" x2="<DEP>"/>')
+    assert elements == ['<ADD id="add-1" error="invalid_arguments">no previous result for DEP</ADD>']
+
+
+def test_dep_is_used_after_exactly_one_result_and_one_call():
+    registry = CallRegistry()
+    plan_round(registry, ADD_12)
+    plan, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert plan.items[0].arguments == {"x1": "3", "x2": "9"} and elements == ['<MUL id="mul-1">27</MUL>']
+
+
+def test_dep_is_ambiguous_after_two_results_and_may_work_later():
+    registry = CallRegistry()
+    plan_round(registry, f"{ADD_12} {ADD_45}")
+    _, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert elements == ['<MUL id="mul-1" error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>']
+    plan_round(registry, '<ADD x1="20" x2="7"/>')          # one number in the last round
+    plan, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert plan.items[0].kind == "execute", "the earlier DEP error is not reused"
+    assert elements == ['<MUL id="mul-2">243</MUL>']
+
+
+def test_dep_is_ambiguous_with_a_second_new_call_and_never_in_rag():
+    registry = CallRegistry()
+    plan_round(registry, ADD_12)
+    _, elements = plan_round(registry, f'<MUL x1="<DEP>" x2="9"/> {ADD_45}')
+    assert "DEP is ambiguous" in elements[0] and elements[1] == '<ADD id="add-2">9</ADD>'
+    _, elements = plan_round(registry, '<RAG domain="fiction" query="<DEP>"/>')
+    assert elements == ['<RAG id="rag-1" error="invalid_arguments">DEP is not allowed in RAG</RAG>']
+
+
+# ── elements and arithmetic ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name, args, answer", [
+    ("ADD", {"x1": "0.1", "x2": "0.2"}, {"value": "0.3"}),
+    ("MUL", {"x1": "8798", "x2": "10104"}, {"value": "88894992"}),
+    ("MUL", {"x1": "2.50", "x2": "4"}, {"value": "10"}),
+    ("ADD", {"x1": "-2", "x2": "2"}, {"value": "0"}),
+    ("ADD", {"x1": "1"}, {"error": "invalid_arguments", "message": "missing argument x2"}),
+    ("ADD", {"x1": "1", "x2": "2", "x3": "3"}, {"error": "invalid_arguments", "message": "unexpected argument x3"}),
+    ("MUL", {"x1": "five", "x2": "2"}, {"error": "invalid_arguments", "message": "x1 is not a number"}),
+])
+def test_compute_matches_the_tool_service(name, args, answer):
+    assert compute(name, args) == answer
+
+
+def test_elements_are_cleaned_and_errors_named_by_tool():
+    assert error_element("MUL", "mul-2", "invalid_arguments", 'x2 "<5>"') == (
+        "<MUL id=\"mul-2\" error=\"invalid_arguments\">x2 '(5)'</MUL>")
+    assert arithmetic_element("ADD", "add-1", {"value": "12"}) == ('<ADD id="add-1">12</ADD>', "12")
+    assert arithmetic_element("ADD", "add-1", {"value": "12 apples"})[0].endswith(
+        'error="tool_unavailable">tool service sent an unexpected answer</ADD>')
+    assert rag_element("rag-2", {"sections": []}) == '<RAG id="rag-2" error="no_results">no matching section</RAG>'
+
+
+# ── switches ─────────────────────────────────────────────────────────────────
+
+
+def test_switch_defaults_and_values(monkeypatch, caplog):
+    for name in ("INSTANTRAG_MAX_ROUNDS", "INSTANTRAG_BLOCK_WINDOW", "INSTANTRAG_PARALLEL"):
+        monkeypatch.delenv(name, raising=False)
+    assert (instantrag_module.max_rounds(), instantrag_module.block_window(),
+            instantrag_module.parallel_calls()) == (4, 200, True)
+    monkeypatch.setenv("INSTANTRAG_MAX_ROUNDS", "2")
+    monkeypatch.setenv("INSTANTRAG_BLOCK_WINDOW", "0")
+    monkeypatch.setenv("INSTANTRAG_PARALLEL", "0")
+    assert (instantrag_module.max_rounds(), instantrag_module.block_window(),
+            instantrag_module.parallel_calls()) == (2, 0, False)
+    monkeypatch.setenv("INSTANTRAG_BLOCK_WINDOW", "-5")
+    with caplog.at_level(logging.WARNING):
+        assert instantrag_module.block_window() == 200
+    assert any("INSTANTRAG_BLOCK_WINDOW" in r.getMessage() for r in caplog.records)

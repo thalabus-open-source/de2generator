@@ -18,6 +18,9 @@ from typing import Optional
 
 import httpx
 
+from instantrag.calls import (
+    ARITHMETIC_TOOLS, FoundCall, clean as _clean, error_element, rag_element,
+)
 from utils import get_logger, trace
 
 log = get_logger()
@@ -40,13 +43,16 @@ PREFILL_ENV = "INSTANTRAG_PREFILL"          # think_content | reasoning_field | 
 CONTINUE_FINAL_ENV = "INSTANTRAG_CONTINUE_FINAL"  # 1 | 0
 CUT_ENV = "INSTANTRAG_CUT"                  # keep_call | replace_call
 CONTENT_CALL_ENV = "INSTANTRAG_CONTENT_CALL"  # restart | into_think | as_content
+# Several calls per request (tools/PROTOCOL.md section 11)
+MAX_ROUNDS_ENV = "INSTANTRAG_MAX_ROUNDS"    # tool rounds per request (default 4)
+BLOCK_WINDOW_ENV = "INSTANTRAG_BLOCK_WINDOW"  # chars without a new call that end a block (200; 0 = first call)
+PARALLEL_ENV = "INSTANTRAG_PARALLEL"        # 1 = calls of a block at once, 0 = one after the other
 RESUME_MODES = ("continue", "restart")
 CONTENT_CALL_MODES = ("restart", "into_think", "as_content")
 PREFILL_MODES = ("think_content", "reasoning_field", "im_start")
 CUT_MODES = ("keep_call", "replace_call")
 DEFAULT_URL = "http://127.0.0.1:8357"
 RESULT_ID = "rag-1"            # one call per request, so always the first RAG id
-MAX_SECTIONS = 2               # tools/PROTOCOL.md section 6
 # Short on purpose: an unreachable tool service must not stall the request.
 HTTP_TIMEOUT = httpx.Timeout(5.0, connect=1.0)
 
@@ -105,6 +111,37 @@ def content_call_mode() -> str:
     return _choice(CONTENT_CALL_ENV, CONTENT_CALL_MODES, "restart")
 
 
+def _int_setting(env: str, default: int, minimum: int = 0) -> int:
+    """A whole number from the environment, at least ``minimum``; otherwise ``default``."""
+    raw = os.environ.get(env, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = minimum - 1
+    if value < minimum:
+        log.warning(f"{env}={raw!r} is not a whole number >= {minimum}; using {default}")
+        return default
+    return value
+
+
+def max_rounds() -> int:
+    """Tool rounds per request (section 11.8); after them new calls get round_limit errors."""
+    return _int_setting(MAX_ROUNDS_ENV, 4)
+
+
+def block_window() -> int:
+    """Characters after the last call without a new one that end a block (section 11.2);
+    0 cuts right after the first complete call (one round per call)."""
+    return _int_setting(BLOCK_WINDOW_ENV, 200)
+
+
+def parallel_calls() -> bool:
+    """Run the new calls of a block at once (default) or one after the other (section 11.4)."""
+    return _choice(PARALLEL_ENV, ("1", "0", "true", "false", "on", "off"), "1") in ("1", "true", "on")
+
+
 def instantrag_url() -> str:
     """Base address of the tool service (INSTANTRAG_URL, default 127.0.0.1:8357)."""
     return (os.environ.get(URL_ENV, "").strip() or DEFAULT_URL).rstrip("/")
@@ -121,20 +158,33 @@ def find_rag_call(text: str) -> Optional[str]:
     return match.group(0) if match else None
 
 
+def mock_passage(call: str) -> Optional[str]:
+    """The Bob the Cat story as the mock's passage for a Bob call, otherwise None."""
+    if "bob" in call.lower() and MOCK_FILE.is_file():
+        return _clean(MOCK_FILE.read_text(encoding="utf-8").strip())
+    return None
+
+
 def mock_rag_results(call: str) -> Optional[str]:
     """The <RESULTS> message for a supported call, or None when the mockup has no answer."""
-    results: Optional[str] = None
-    if "bob" in call.lower() and MOCK_FILE.is_file():
-        passage = MOCK_FILE.read_text(encoding="utf-8").strip()
-        passage = passage.replace("<", "(").replace(">", ")").replace('"', "'")
-        results = f'<RESULTS><RAG id="{MOCK_ID}" source="{MOCK_SOURCE}">{passage}</RAG></RESULTS>'
-    return results
+    passage = mock_passage(call)
+    if passage is None:
+        return None
+    return f'<RESULTS><RAG id="{MOCK_ID}" source="{MOCK_SOURCE}">{passage}</RAG></RESULTS>'
 
 
 def answers_call(call: str) -> bool:
     """True when the active backend answers this call (http: every call; mock: Bob only)."""
     if instantrag_backend() == "mock":
         return mock_rag_results(call) is not None
+    return True
+
+
+def backend_answers(call: FoundCall) -> bool:
+    """Whether the active backend answers a call of any tool: http every call; the mock
+    computes MUL/ADD and answers RAG only for the Bob the Cat series."""
+    if instantrag_backend() == "mock" and call.name not in ARITHMETIC_TOOLS:
+        return call.name == "RAG" and mock_passage(call.raw) is not None
     return True
 
 
@@ -160,15 +210,9 @@ def call_arguments(call: str) -> Optional[dict[str, str]]:
     return arguments if len(arguments) == len(pairs) else None
 
 
-def _clean(text: str) -> str:
-    """Element text and attribute values carry no angle brackets or double quotes."""
-    return text.replace("<", "(").replace(">", ")").replace('"', "'")
-
-
 def _error_results(code: str, message: str) -> str:
     """tools/PROTOCOL.md section 5: an element with id, error code and a short hint."""
-    return (f'<RESULTS><RAG id="{RESULT_ID}" error="{_clean(code)}">'
-            f'{_clean(message) or code}</RAG></RESULTS>')
+    return f"<RESULTS>{error_element('RAG', RESULT_ID, code, message)}</RESULTS>"
 
 
 def _http_client() -> httpx.AsyncClient:
@@ -214,20 +258,4 @@ async def http_rag_results(call: str, request_id: Optional[str] = None) -> str:
 
 def _results_from_answer(answer: object) -> str:
     """{"sections": [...]} or {"error": ..., "message": ...} as the <RESULTS> message."""
-    if not isinstance(answer, dict):
-        return _error_results("tool_unavailable", "tool service sent no JSON object")
-    if answer.get("error"):
-        code = str(answer["error"])
-        return _error_results(code, str(answer.get("message") or code))
-    sections = answer.get("sections")
-    if not isinstance(sections, list) or not all(
-            isinstance(section, dict) and isinstance(section.get("source"), str)
-            and isinstance(section.get("text"), str) for section in sections):
-        return _error_results("tool_unavailable", "tool service sent an unexpected answer")
-    sections = [section for section in sections if section["text"].strip()][:MAX_SECTIONS]
-    if not sections:
-        return _error_results("no_results", "no matching section")
-    # Several sections: blank line between texts, sources space-separated in their order
-    sources = list(dict.fromkeys(_clean(section["source"].strip()) for section in sections))
-    text = "\n\n".join(_clean(section["text"].strip()) for section in sections)
-    return f'<RESULTS><RAG id="{RESULT_ID}" source="{" ".join(sources)}">{text}</RAG></RESULTS>'
+    return f"<RESULTS>{rag_element(RESULT_ID, answer)}</RESULTS>"

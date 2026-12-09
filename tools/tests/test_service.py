@@ -137,3 +137,28 @@ def test_format_number(value, text):
     from decimal import Decimal
 
     assert service.format_number(Decimal(value)) == text
+
+
+# --- TOOL_DELAY_MS (Messhilfe, PROTOCOL.md 11.4) ---------------------------------------
+
+
+@pytest.mark.parametrize("raw, expected", [(None, 0), ("", 0), ("80", 80), ("-5", 0), ("abc", 0)])
+def test_tool_delay_ms_wird_gelesen(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("TOOL_DELAY_MS", raising=False)
+    else:
+        monkeypatch.setenv("TOOL_DELAY_MS", raw)
+    assert service.tool_delay_ms() == expected
+
+
+def test_tool_delay_verzoegert_werkzeuge_aber_nicht_health(monkeypatch):
+    import time
+
+    monkeypatch.setenv("TOOL_DELAY_MS", "120")
+    started = time.perf_counter()
+    response = client.post("/add", json={"x1": "2", "x2": "3"})
+    elapsed = time.perf_counter() - started
+    assert response.json() == {"value": "5"} and elapsed >= 0.11
+    started = time.perf_counter()
+    assert client.get("/health").json() == {"status": "ok"}
+    assert time.perf_counter() - started < 0.11
