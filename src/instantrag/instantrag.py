@@ -142,6 +142,13 @@ def parallel_calls() -> bool:
     return _choice(PARALLEL_ENV, ("1", "0", "true", "false", "on", "off"), "1") in ("1", "true", "on")
 
 
+def effective_settings() -> dict:
+    """The switches in effect for this request (trace event instantrag_settings)."""
+    return {"resume": resume_mode(), "prefill": prefill_mode(), "continue_final": continue_final(),
+            "cut": cut_mode(), "content_call": content_call_mode(), "block_window": block_window(),
+            "parallel": parallel_calls(), "max_rounds": max_rounds(), "backend": instantrag_backend()}
+
+
 def instantrag_url() -> str:
     """Base address of the tool service (INSTANTRAG_URL, default 127.0.0.1:8357)."""
     return (os.environ.get(URL_ENV, "").strip() or DEFAULT_URL).rstrip("/")

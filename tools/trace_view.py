@@ -129,6 +129,8 @@ def details(event: dict) -> str:
                  f"{rate} Tok/s" if rate is not None else "Tok/s –",
                  f"reasoning {len(event.get('reasoning') or '')} Z.",
                  f"content {len(event.get('content') or '')} Z.",
+                 *([f"Deltas reasoning {event['deltas'].get('reasoning')}, "
+                    f"content {event['deltas'].get('content')}"] if event.get("deltas") else []),
                  f"end={event.get('end', '–')}", f"finish={event.get('finish_reason') or '–'}"]
         if event.get("status") not in (None, 200):
             parts.append(f"HTTP {event['status']}")
@@ -144,6 +146,10 @@ def details(event: dict) -> str:
         return ", ".join(core_fields(event) + [f"call={short(event.get('call'))}"])
     if kind == "instantrag_placeholder":
         return f"Platzhalter ignoriert, where={event.get('where', '–')}, call={short(event.get('call'))}"
+    if kind == "instantrag_settings":
+        keys = ("resume", "content_call", "block_window", "parallel", "prefill", "cut",
+                "continue_final", "max_rounds", "backend", "overrides")
+        return ", ".join(f"{key}={event[key]}" for key in keys if key in event)
     if kind == "instantrag_forged":
         action = "Schnitt" if event.get("cut") else "kein Block, kein Schnitt"
         return (f"Ergebnisse vom Modell gefälscht, Runde {event.get('round', '–')}, "

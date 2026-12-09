@@ -159,6 +159,11 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     assert [(e["end"], e["status"], e["finish_reason"]) for e in ends] == [("complete", 200, "stop")] * 2
     assert (ends[0]["reasoning"], ends[0]["content"]) == (FIRST + TAIL, "")
     assert ends[0]["usage"]["reasoning_tokens"] == 40 and ends[0]["lines"] >= 3
+    assert ends[0]["deltas"]["content"] == 0 and ends[0]["deltas"]["reasoning"] >= 2
+    (settings,) = [e for e in events if e["event"] == "instantrag_settings"]
+    assert {k: settings[k] for k in ("resume", "block_window", "parallel", "content_call")} == {
+        "resume": "restart", "block_window": 200, "parallel": True, "content_call": "restart"}
+    assert events.index(settings) < events.index(requests[0]), "the condition comes first"
 
     # Cards with their character ranges; the call is collected from the stream (section 11.2)
     thinking_cp = events[first(events, "checkpoint", channel="thinking", start=0)]
@@ -324,6 +329,10 @@ def test_continuation_written_as_content_is_read_as_thinking(chain, tmp_path, mo
     assert "<RESULTS>" in message["reasoning_content"]
 
     _, events = read_trace(tmp_path, response.json()["de2generator"]["request_id"])
+    # Own count: the continued reasoning arrives as content but counts as reasoning; a delta
+    # holding both (the closing tag, then a line break) counts for both channels
+    continued = [e for e in events if e["event"] == "upstream_end"][1]
+    assert continued["deltas"] == {"reasoning": 1, "content": 2}
     resumed = [e for e in events if e["event"] == "upstream_request"][1]["payload"]
     assert resumed["messages"][-1]["role"] == "assistant"
     assert resumed["messages"][-1]["content"].startswith("<think>\n" + FIRST + TAIL + "\n<RESULTS>")
@@ -353,6 +362,11 @@ def test_timeline_summary_of_tool_rounds() -> None:
               "text": '<RESULTS><MUL id="mul-1">28'}
     assert trace_module.summary(forged) == (
         'forged results round=2 channel=reasoning at=41 cut | <RESULTS><MUL id="mul-1">28')
+    settings = {"event": "instantrag_settings", "ms": 0.1, "resume": "continue", "block_window": 0}
+    assert trace_module.summary(settings) == "resume=continue block_window=0"
+    ended = {"event": "upstream_end", "end": "complete", "finish_reason": "stop", "usage": {},
+             "duration_ms": 10.0, "deltas": {"reasoning": 7, "content": 3}}
+    assert trace_module.summary(ended).endswith("deltas r=7 c=3")
     placeholder = {"event": "instantrag_placeholder", "where": "content", "call": '<MUL x1="..." x2="4"/>'}
     assert trace_module.summary(placeholder) == 'ignored placeholder where=content <MUL x1="..." x2="4"/>'
     resume = {"event": "instantrag_resume", "mode": "restart", "channel": "content",

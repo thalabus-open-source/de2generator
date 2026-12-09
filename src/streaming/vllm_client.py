@@ -231,6 +231,9 @@ async def stream_from_vllm(
     # Optional request trace (--trace); nothing is collected while it is off
     tracing = trace.active(session_id)
     trace_text: dict[str, list] = {"reasoning": [], "content": []}
+    # Own count per channel after the think split: non-empty stream deltas (about one token
+    # each). The backend's reasoning_tokens is 0 for a continuation whose <think> is in the prefix.
+    trace_deltas: dict[str, int] = {"reasoning": 0, "content": 0}
     trace_usage: Optional[dict] = None
     trace_finish: Optional[str] = None
     trace_status: Optional[int] = None
@@ -412,6 +415,8 @@ async def stream_from_vllm(
                     if tracing:
                         trace_text["reasoning"].append(reasoning_chunk)
                         trace_text["content"].append(content_chunk)
+                        trace_deltas["reasoning"] += bool(reasoning_chunk)
+                        trace_deltas["content"] += bool(content_chunk)
 
                     yield (
                         content_chunk,
@@ -462,4 +467,5 @@ async def stream_from_vllm(
                 duration_ms=round((time.monotonic() - trace_started) * 1000, 1),
                 error=None if ended_by is None or isinstance(ended_by, GeneratorExit) else trace.error_text(ended_by),
                 reasoning="".join(trace_text["reasoning"]), content="".join(trace_text["content"]),
+                deltas=trace_deltas,
             )

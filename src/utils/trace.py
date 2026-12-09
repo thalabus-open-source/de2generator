@@ -225,14 +225,19 @@ def summary(event: dict) -> str:
         seconds = (event.get("duration_ms") or 0) / 1000
         tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
         rate = f"{tokens / seconds:.1f} tok/s" if tokens and seconds else "– tok/s"
+        deltas = event.get("deltas") or {}
+        own = f" deltas r={deltas.get('reasoning')} c={deltas.get('content')}" if deltas else ""
         return (f"end={event.get('end')} finish={event.get('finish_reason')} usage={json.dumps(usage)} "
-                f"{event.get('duration_ms')} ms {rate}")
+                f"{event.get('duration_ms')} ms {rate}{own}")
     if kind == "checkpoint":
         return f"{event.get('label')} | {str(event.get('text') or '')[:120]}"
     if kind == "instantrag":
         return f"where={event.get('where')} outcome={event.get('outcome')} {event.get('call')}"
     if kind == "instantrag_placeholder":
         return f"ignored placeholder where={event.get('where')} {event.get('call')}"
+    if kind == "instantrag_settings":
+        return " ".join(f"{key}={value}" for key, value in event.items()
+                        if key not in ("event", "ms", "ts", "restart", "attempt"))
     if kind == "instantrag_forged":
         action = "cut" if event.get("cut") else "no block, not cut"
         return (f"forged results round={event.get('round')} channel={event.get('channel')} "

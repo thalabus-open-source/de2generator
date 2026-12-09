@@ -51,7 +51,8 @@ from instantrag.calls import (
 )
 from instantrag.execution import run_block
 from instantrag.instantrag import (
-    backend_answers, block_window, content_call_mode, continue_final, cut_mode, instantrag_backend,
+    backend_answers, block_window, content_call_mode, continue_final, cut_mode, effective_settings,
+    instantrag_backend,
     instantrag_enabled, max_rounds, parallel_calls, prefill_mode, resume_mode,
 )
 from instantrag.resume import ResumePrefix, build_resume_request, build_round_prefix
@@ -267,6 +268,8 @@ class GenerationSupervisor:
 
         max_attempts = MAX_RECOVERY_ATTEMPTS
         max_restarts = MAX_FULL_RESTARTS
+        if instantrag_enabled():  # the condition of this request, for measurements
+            trace.event(self.session.request_id, "instantrag_settings", **effective_settings())
 
         for full_restart in range(max_restarts + 1):
             self._begin_restart(full_restart)

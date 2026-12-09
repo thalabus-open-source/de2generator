@@ -423,7 +423,12 @@ Mit `--trace` schreibt der Proxy je Runde:
   letzten ausgeführten Aufrufs (0 ohne Ausführung); Cache-Treffer und lokale Fehler zählen nicht,
 - Overhead getrennt von Modell und Werkzeugen: `client_ms` (Aufbau des HTTP-Clients) je
   Anfrage ans Modell und je Block, `pre_tool_ms` (vom Schnitt bis zum Start des ersten Aufrufs)
-  je Block.
+  je Block,
+- je Anfrage zuerst `instantrag_settings` mit den wirksamen Schaltern (11.10), damit jeder Trace
+  seine Messbedingung belegt,
+- je Anfrage ans Modell eine eigene Zählung `deltas` (Reasoning/Antwort) nach der Trennung am
+  `<think>`: nicht leere Stream-Deltas, je etwa ein Token. Sie gilt auch für geschnittene
+  Runden ohne `usage` und für Fortsetzungen, deren `reasoning_tokens` das Gateway mit 0 meldet.
 
 ### 11.12 Beispiele
 
