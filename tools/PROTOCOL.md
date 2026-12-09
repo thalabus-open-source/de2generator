@@ -1,7 +1,8 @@
 # Protokoll V1 für Tool-Aufrufe
 
-Stand 2026-12-03 (§5 ergänzt). Mit „(Vorschlag)“ markierte Punkte sind noch offen;
-Abschnitt 10 nennt sie.
+Stand 2026-12-09: Abschnitt 11 (V2, Proxy-Modus von de²generator) ergänzt. V1 (Abschnitte 1–10)
+ist inhaltlich unverändert seit 2026-12-03, damit die bisherigen Läufe reproduzierbar bleiben.
+Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
 (`tools/`) und den System-Prompt (`prompts/system_v1.xml`). Es folgt der Vorstudie: Das Modell
@@ -249,3 +250,215 @@ unverändert.
    zu klären.
 2. Darstellung mehrerer Abschnitte und Quellen in einem RAG-Ergebnis (Abschnitt 3).
 3. Schnittstelle zum Tool-Dienst (Abschnitt 8); wird in S1 und S2 festgelegt.
+
+## 11. V2: Proxy-Modus (de²generator mit InstantRAG)
+
+V2 gilt nur für de²generator mit `--instantrag`: Der Proxy erkennt die Aufrufe im Stream, führt sie
+aus und lässt das Modell weiterschreiben. Der Modus „tools“ des Chat-Clients bleibt bei V1. Was hier
+nicht geregelt ist, gilt wie in V1: Schreibweise und Erkennungsmuster (§2), Zahlenformat und
+Elemente (§3), Fehlercodes (§5), Vertrauensgrenze (§7), Tool-Dienst (§8). Einen Korrekturhinweis
+gibt es im Proxy-Modus nicht.
+
+Unterschiede zu V1 auf einen Blick:
+
+| Thema | V1 (Client) | V2 (Proxy) |
+|---|---|---|
+| Aufrufe je Stream | nur der erste | alle Aufrufe eines Blocks (11.2) |
+| Ausführung | einzeln | alle Aufrufe eines Blocks gleichzeitig (11.4) |
+| Ergebnisse | User-Nachricht mit allen Ergebnissen | Fortsetzung: `<RESULTS>` im Reasoning nach dem letzten Aufruf; Neustart: User-Nachricht (11.5) |
+| Präfix | nur aus dem letzten Stream, Verweis statt Aufruf | wächst über alle Runden, Aufrufe bleiben stehen (11.6) |
+| `<DEP>` | zuletzt veröffentlichtes Ergebnis | nur eindeutig: genau ein Vorergebnis, genau ein Aufruf (11.7) |
+
+### 11.1 Ablauf einer Anfrage
+
+1. Der Proxy streamt die Anfrage des Clients zum Modell und liest Reasoning und Antwort mit.
+2. Mit dem ersten neuen, ausführbaren Aufruf beginnt ein Block (11.2). Endet der Block, schließt der
+   Proxy den Stream; was danach kam, wird verworfen.
+3. Er vergibt IDs (11.3), führt alle neuen Aufrufe des Blocks gleichzeitig aus (11.4) und baut die
+   nächste Anfrage einer Runde:
+   - Fortsetzung (`INSTANTRAG_RESUME=continue`, Standard): `[system, user, assistant(partiell)]`;
+     die Assistant-Nachricht ist der Präfix (11.6) und endet im offenen Reasoning.
+   - Neustart (`INSTANTRAG_RESUME=restart`, und für einen Block in der sichtbaren Antwort mit
+     `INSTANTRAG_CONTENT_CALL=restart`, Standard): die ursprünglichen Nachrichten plus eine
+     User-Nachricht mit allen Ergebnissen der Anfrage (11.5).
+4. Schritte 2–3 wiederholen sich, bis ein Stream ohne neuen Aufruf endet oder die Rundengrenze
+   erreicht ist (11.8). Runden belegen keinen Recovery-Versuch; sie zählen in `instantrag_rounds`.
+5. Lehnt das Backend die Fortsetzungsanfrage mit einem 4xx ab (etwa ein unbekanntes Feld), folgt
+   dieselbe Runde einmal in der Neustart-Form.
+
+### 11.2 Block und Blockende
+
+- Ein Block ist der Text eines Kanals (Reasoning oder sichtbare Antwort) vom ersten neuen
+  Aufruf seit dem letzten Schnitt bis zum Blockende. Er enthält einen oder mehrere Aufrufe.
+- Neu ist ein Aufruf, der kein Verweis, kein Platzhalter (11.3) und nicht identisch mit einem
+  schon ausgeführten Aufruf dieser Anfrage ist. Ein Block ohne neuen Aufruf löst keine Runde aus.
+- Der Block endet beim frühesten dieser Ereignisse:
+  - der Wartesatz des Prompts ist vollständig,
+  - der Kanal wechselt (Ende des Reasonings, Beginn der sichtbaren Antwort),
+  - der Stream endet,
+  - nach dem letzten Aufruf kamen `INSTANTRAG_BLOCK_WINDOW` Zeichen (Standard 200) ohne neuen
+    Aufruf; jeder neue Aufruf setzt dieses Sammelfenster zurück.
+- `INSTANTRAG_BLOCK_WINDOW=0` heißt ausdrücklich: Schnitt sofort nach dem ersten vollständigen
+  Aufruf; jeder Block enthält dann genau einen Aufruf. Das ist die serielle Vergleichsbedingung
+  „eine Runde je Aufruf“ des Messplans.
+- Eine Leerzeile beendet den Block nicht: Aufrufe stehen oft in getrennten Absätzen.
+- Nie innerhalb eines offenen Tags schneiden: Steht am Fensterende ein unvollständiger Tag, wartet
+  der Proxy, bis er vollständig ist oder 200 weitere Zeichen ohne `>` kamen.
+- Geschnitten wird direkt nach dem letzten Aufruf des Blocks.
+
+### 11.3 Erkennung, Platzhalter und IDs
+
+- Erkennungsmuster und Unterscheidung Aufruf/Verweis wie in §2, für Reasoning und Antwort.
+  Tags im System-Prompt, im Präfix und in `<RESULTS>` werden nie ausgeführt.
+- Platzhalter: Ist irgendein Pflichtargument leer oder besteht es nur aus Punkten, `…` und
+  Leerraum (etwa `query="..."` aus einem zitierten Prompt-Beispiel), wird der ganze Aufruf
+  ignoriert: keine Ausführung, keine ID, kein Fehler ans Modell, keine Markierung in der Anzeige.
+  Pflichtargumente: `x1` und `x2` bei `MUL`, `ADD` (und den reservierten `SUB`, `DIV`), `domain`
+  und `query` bei `RAG`. Der Trace protokolliert jeden ignorierten Platzhalter als eigenes
+  Ereignis (11.11).
+- IDs pro Anfrage, Format wie §4 (`add-1`, `add-2`, `mul-1`), in der Reihenfolge des Auftretens im
+  Text. Ein identischer Aufruf (gleicher Name, gleiche Argumente nach dem Einsetzen von `<DEP>`)
+  erhält die bestehende ID und wird nicht erneut ausgeführt; sein Ergebnis steht erneut in der
+  `<RESULTS>`-Zeile dieser Runde (11.5). Im Trace ist er ein Cache-Treffer (`cached=true`, Dauer 0)
+  und zählt nicht zur Summe der Tool-Dauern.
+- Höchstens 4 neue Aufrufe je Block; jeder weitere erhält ein Fehlerelement `too_many_calls`.
+
+### 11.4 Ausführung
+
+- Alle neuen Aufrufe eines Blocks laufen gleichzeitig (`INSTANTRAG_PARALLEL=1`, Standard); mit
+  `INSTANTRAG_PARALLEL=0` nacheinander in Textreihenfolge, für Vergleichsmessungen.
+- `MUL` und `ADD` gehen an `POST /mul` und `POST /add`, `RAG` an `POST /rag` des Tool-Dienstes (§8).
+- Jeder Aufruf erhält sein eigenes Ergebnis- oder Fehlerelement; ein Fehler betrifft nur diesen
+  Aufruf. Transport- und Serverfehler werden `tool_unavailable` wie in §8.
+- Messhilfe im Tool-Dienst: `TOOL_DELAY_MS` (Standard 0) verzögert jede Antwort um so viele
+  Millisekunden, um langsame Werkzeuge kontrolliert nachzubilden.
+
+### 11.5 Ergebnisse
+
+- Elemente wie §3 und §5, getrennt durch ein Leerzeichen.
+- Fortsetzung: Nach dem letzten Aufruf des Blocks folgen ein Zeilenumbruch, ein `<RESULTS>` mit
+  den Einträgen dieser Runde und ein Zeilenumbruch. Einträge in der Reihenfolge der Aufrufe im
+  Block, jede ID höchstens einmal; ein wiederholter Aufruf mit bestehender ID steht mit seinem
+  bisherigen Ergebnis erneut in der Zeile (keine neue ID, keine Ausführung).
+- Neustart und Rückfälle (Rollback, Neustart ohne Thinking, vollständiger Neustart): genau eine
+  User-Nachricht mit allen Ergebnissen der Anfrage in der Reihenfolge ihrer Vergabe, jede ID
+  einmal; sie ersetzt die Ergebnis-Nachricht der vorigen Runde.
+
+### 11.6 Präfix über die Runden (Fortsetzung)
+
+- Runde 1: Reasoning von Block 1 bis einschließlich des letzten Aufrufs, alle Aufrufe bleiben
+  stehen (`INSTANTRAG_CUT=keep_call`, Standard), dann `<RESULTS>` der Runde.
+- Runde n: Präfix der Runde n−1, dann die Fortsetzung bis einschließlich des letzten Aufrufs von
+  Block n, dann `<RESULTS>` der Runde n.
+- Was das Modell nach dem letzten Aufruf eines Blocks schrieb (auch der Wartesatz), steht nicht im
+  Präfix. Damit ist der offene Punkt 1 aus Abschnitt 10 für den Proxy beantwortet.
+- Präfixform, Zusatzparameter und Verhalten bei Aufrufen in der sichtbaren Antwort: Schalter
+  `INSTANTRAG_PREFILL`, `INSTANTRAG_CONTINUE_FINAL`, `INSTANTRAG_CONTENT_CALL` (11.10).
+
+### 11.7 `<DEP>` in V2
+
+- `<DEP>` ist nur eindeutig, wenn die vorige Runde genau ein Zahlergebnis veröffentlicht hat und der
+  Block genau diesen einen neuen Aufruf enthält. Dann setzt der Proxy dieses Ergebnis ein.
+- Sonst antwortet der Proxy mit `invalid_arguments`: `DEP is ambiguous, use the numbers from RESULTS`
+  (mehrere Vorergebnisse oder mehrere Aufrufe im Block) bzw. wie in V1 `no previous result for DEP`
+  und `DEP is not allowed in RAG`.
+- Das Modell schreibt stattdessen die Zahlen, die es in `<RESULTS>` sieht; das erlaubt schon V1
+  (Werte aus `<RESULTS>` dürfen in Aufrufen stehen).
+
+### 11.8 Grenzen
+
+| Grenze | Wert |
+|---|---|
+| Runden je Anfrage | `INSTANTRAG_MAX_ROUNDS`, Standard 4 |
+| Neue Aufrufe je Block | höchstens 4 (11.3) |
+| Sammelfenster | `INSTANTRAG_BLOCK_WINDOW` Zeichen, Standard 200 |
+| RAG-Abschnitte, Länge, `query`, Argumente | wie §6 |
+
+Nach der letzten erlaubten Runde erhält jeder weitere neue Aufruf ein Fehlerelement `round_limit`;
+das Modell schreibt einmal weiter und soll mit den vorhandenen Ergebnissen antworten. Danach wird
+nicht mehr geschnitten.
+
+### 11.9 Fehlercodes zusätzlich zu §5
+
+| Code | Bedeutung |
+|---|---|
+| `too_many_calls` | mehr als 4 neue Aufrufe in einem Block |
+| `round_limit` | Rundengrenze der Anfrage erreicht |
+
+### 11.10 Schalter
+
+| Variable | Werte (Standard zuerst) | Wirkung |
+|---|---|---|
+| `INSTANTRAG_RESUME` | `continue`, `restart` | Fortsetzung oder Neustart je Runde |
+| `INSTANTRAG_PREFILL` | `think_content`, `reasoning_field`, `im_start` | Form der partiellen Assistant-Nachricht |
+| `INSTANTRAG_CONTINUE_FINAL` | `1`, `0` | `continue_final_message` und `add_generation_prompt=false` mitsenden |
+| `INSTANTRAG_CUT` | `keep_call`, `replace_call` | Aufrufe im Präfix stehen lassen oder durch `<RESULTS>` ersetzen |
+| `INSTANTRAG_CONTENT_CALL` | `restart`, `into_think`, `as_content` | Block in der sichtbaren Antwort |
+| `INSTANTRAG_MAX_ROUNDS` | `4` | Rundengrenze (11.8) |
+| `INSTANTRAG_BLOCK_WINDOW` | `200`, `0` = Schnitt nach dem ersten Aufruf | Sammelfenster in Zeichen (11.2) |
+| `INSTANTRAG_PARALLEL` | `1`, `0` | gleichzeitige oder serielle Ausführung (11.4) |
+| `TOOL_DELAY_MS` (Tool-Dienst) | `0` | künstliche Verzögerung je Antwort (11.4) |
+
+### 11.11 Messwerte im Trace
+
+Mit `--trace` schreibt der Proxy je Runde:
+
+- Blockende mit Grund (Wartesatz, Kanalwechsel, Streamende, Fenster), Zeitpunkt des ersten und
+  letzten Aufrufs, des Schnitts und die Fenster-Wartezeit (vom letzten Aufruf bis zum Schnitt),
+- je Aufruf Start und Ende (ms seit Anfragebeginn) und die Dauer; ein wiederholter Aufruf als
+  Cache-Treffer (`cached=true`, Dauer 0),
+- je ignoriertem Platzhalter ein eigenes Ereignis mit dem Aufruf und der Fundstelle,
+- je Block einen Eintrag mit Runde, Zahl der Aufrufe, Ausführungsart (gleichzeitig/seriell),
+  Wandzeit und Summe der Einzeldauern.
+
+### 11.12 Beispiele
+
+#### E: Zwei unabhängige Rechnungen, dann eine dritte (Fortsetzung)
+
+Frage: `What is (1 + 2) * (4 + 5)?`
+
+1. Stream 1, Reasoning: `… I must obtain <ADD x1="1" x2="2"/> and <ADD x1="4" x2="5"/>.` Danach
+   wechselt der Kanal (der Wartesatz beginnt in der Antwort): Blockende, Schnitt nach dem zweiten
+   Aufruf. `add-1` = 3 und `add-2` = 9 laufen gleichzeitig.
+2. Anfrage 2: `[system, user, assistant]`, Assistant partiell:
+
+   ```text
+   <think>
+   … I must obtain <ADD x1="1" x2="2"/> and <ADD x1="4" x2="5"/>
+   <RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>
+   ```
+
+3. Stream 2 setzt fort: `Both sums are known. Now I must obtain <MUL x1="3" x2="9"/>` → Blockende
+   nach dem Sammelfenster, `mul-1` = 27.
+4. Anfrage 3: Präfix von Anfrage 2, dann `Both sums are known. Now I must obtain <MUL x1="3" x2="9"/>`,
+   dann `<RESULTS><MUL id="mul-1">27</MUL></RESULTS>`.
+5. Stream 3 endet ohne neuen Aufruf; Antwort `27`. `instantrag_rounds` = 2.
+
+In der Neustart-Form wäre die Ergebnis-Nachricht nach Runde 1
+`<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>`, nach Runde 2 dieselben Einträge
+plus `<MUL id="mul-1">27</MUL>` (ersetzt die erste).
+
+#### F: Ein Fehler im Block
+
+`<ADD x1="1" x2="2"/> and <ADD x1="4" x2="five"/>` →
+`<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2" error="invalid_arguments">x2 is not a number</ADD></RESULTS>`
+
+#### G: Zitat, Wiederholung, Platzhalter
+
+- `The format is <RAG domain="fiction" query="..."/>` → Platzhalter, ignoriert, keine Runde.
+- Nach Runde 1 schreibt das Modell erneut `<ADD x1="1" x2="2"/>` und dazu `<MUL x1="3" x2="9"/>` →
+  `add-1` wird nicht erneut ausgeführt (Cache-Treffer), `mul-1` schon; die Zeile der Runde lautet
+  `<RESULTS><ADD id="add-1">3</ADD> <MUL id="mul-1">27</MUL></RESULTS>`. Steht im Block nur der
+  wiederholte Aufruf, gibt es keine Runde.
+
+#### H: `<DEP>` nach zwei Ergebnissen
+
+Nach Runde 1 aus Beispiel E: `<MUL x1="<DEP>" x2="9"/>` →
+`<MUL id="mul-1" error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>`.
+Richtig ist `<MUL x1="3" x2="9"/>`.
+
+### 11.13 Offene Punkte zu V2
+
+1. Prompt mit Beispielen für mehrere Aufrufe in einem Block und für Zahlen aus `<RESULTS>` statt
+   `<DEP>` (eigener Schritt).
+2. Ein weiteres RAG-Backend hinter demselben `/rag`-Vertrag (§8), etwa mit asynchronen Abfragen.
