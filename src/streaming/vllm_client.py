@@ -435,7 +435,9 @@ async def stream_from_vllm(
                     if tracing:
                         trace_text["reasoning"].append(tail_r)
                         trace_text["content"].append(tail_c)
-                    yield tail_c, tail_r, token_count, reasoning_tokens, {"r": [], "c": []}, prompt_tokens
+                    # Same shape as every other event; the finish reason was already yielded
+                    yield (tail_c, tail_r, token_count, reasoning_tokens, {"r": [], "c": []},
+                           prompt_tokens, cached_tokens, [], None)
             finally:
                 await resp.aclose()
 

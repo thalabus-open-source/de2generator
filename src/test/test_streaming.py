@@ -142,9 +142,6 @@ class StreamingReasoningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[0][0], "answer")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class StartInThinkTests(unittest.IsolatedAsyncioTestCase):
     """start_in_think: an InstantRAG continuation whose prompt ends inside <think>.
 
@@ -235,3 +232,73 @@ class InlineThinkSplitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(split("text <thi", False), ("text ", "", False, "<thi"))
         self.assertEqual(split("still </thin", True), ("", "still ", True, "</thin"))
         self.assertEqual(split("x < y", False), ("x < y", "", False, ""))
+
+
+class HeldTagFlushTests(unittest.IsolatedAsyncioTestCase):
+    """A stream that ends right after the start of a possible tag (" <", e.g. cut by
+    max_tokens): the held text is flushed as one more event of the same shape."""
+
+    LENGTH_CUT = [{"content": "The keeper wrote"}, {"content": " <"}]
+
+    @staticmethod
+    def _sse(deltas: list[dict], finish_reason: str = "length") -> str:
+        events = [{"choices": [{"delta": d, "finish_reason": None}]} for d in deltas]
+        events.append({"choices": [{"delta": {}, "finish_reason": finish_reason}],
+                       "usage": {"prompt_tokens": 20, "completion_tokens": 5}})
+        return "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+
+    @staticmethod
+    def _fake_httpx(body: str) -> SimpleNamespace:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=body)
+
+        original_async_client = httpx.AsyncClient
+        return SimpleNamespace(
+            AsyncClient=lambda **kwargs: original_async_client(
+                transport=httpx.MockTransport(handler), **kwargs),
+            Timeout=httpx.Timeout,
+        )
+
+    async def test_every_event_has_the_same_shape(self) -> None:
+        with patch.object(vllm_client, "httpx", self._fake_httpx(self._sse(self.LENGTH_CUT))):
+            events = [event async for event in vllm_client.stream_from_vllm(
+                {"chat_template_kwargs": {}}, "test-session", "http://model")]
+        self.assertEqual({len(event) for event in events}, {9})
+        self.assertEqual(events[-1][0], "<", "the held '<' comes back as content")
+        self.assertEqual("".join(event[0] for event in events), "The keeper wrote <")
+
+    async def test_the_supervisor_returns_the_text_through_the_real_stream_client(self) -> None:
+        """End to end: app → supervisor → real stream client; before the fix the flushed
+        event had 6 fields and the supervisor failed with a ValueError (HTTP 500)."""
+        import de2generator
+        import orchestration.supervisor as supervisor_module
+
+        class InertSemantic:
+            rollback_triggered = False
+            rollback_local_idx = None
+
+            def __init__(self, request_id: str) -> None:
+                pass
+
+            def submit(self, *args) -> None:
+                pass
+
+            def shutdown(self) -> None:
+                pass
+
+        body = {"model": "test-model", "max_tokens": 5,
+                "messages": [{"role": "user", "content": "Write a log entry."}],
+                "de2generator": {"model_endpoint": "http://mock/v1/chat/completions"}}
+        with patch.object(vllm_client, "httpx", self._fake_httpx(self._sse(self.LENGTH_CUT))), \
+                patch.object(supervisor_module, "SemanticProgressDetector", InertSemantic):
+            transport = httpx.ASGITransport(app=de2generator.create_app())
+            async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:
+                response = await client.post("/v1/chat/completions", json=body)
+        self.assertEqual(response.status_code, 200, response.text[:300])
+        choice = response.json()["choices"][0]
+        self.assertEqual(choice["message"]["content"], "The keeper wrote <")
+        self.assertEqual(choice["finish_reason"], "length")
+
+
+if __name__ == "__main__":
+    unittest.main()
