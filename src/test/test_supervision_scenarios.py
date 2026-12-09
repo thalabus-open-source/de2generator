@@ -716,6 +716,50 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((note["cut"], note["at"]), (False, text.index("<RESULTS>")))
         self.assertEqual(self._content_of(response), "27")
 
+    async def test_two_content_rounds_continue_into_the_open_think(self) -> None:
+        """Live 2026-12-09 (V2): both blocks in the visible answer, each with the hold message.
+        into_think moves each content part up to the last call into the open think, also in the
+        second round after a </think>; the hold messages and the </think> stay out of the prefix."""
+        self._rounds_mode(INSTANTRAG_CONTENT_CALL="into_think")
+        events = self._trace_events()
+        sums = f"{self.ADD_12} {self.ADD_45}"
+        product = f"Now the product: {self.MUL_39}"
+        response, session, requests, _ = await self._run(
+            [[reasoning("Two independent additions.", tokens=10, reasoning_tokens=10),
+              content(f"{sums}\n{self.HOLD}", tokens=30)],
+             [reasoning(" The sums are 3 and 9.", tokens=10, reasoning_tokens=10),
+              content(f"{product}\n{self.HOLD}", tokens=20)],
+             [reasoning(" The product is 27.", tokens=5, reasoning_tokens=5), content("27"), finish(10, 5)]])
+        self.assertEqual(len(requests), 3)
+        first = self._assistant(requests[1])
+        self.assertEqual(first, "<think>\nTwo independent additions.\n" + sums + "\n" + self.ADD_RESULTS + "\n")
+        second = self._assistant(requests[2])
+        self.assertEqual(second, first + " The sums are 3 and 9.\n" + product + "\n"
+                         + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n")
+        self.assertNotIn("</think>", second)
+        self.assertNotIn(self.HOLD, second)
+        resumes = [(f["mode"], f.get("content_call"), f.get("round"))
+                   for kind, f in events if kind == "instantrag_resume"]
+        self.assertEqual(resumes, [("continue", "into_think", 1), ("continue", "into_think", 2)])
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                         ["initial", "instantrag:continue", "instantrag:continue"])
+        self.assertEqual(self._content_of(response), "27")
+        self.assertEqual((session.instantrag_rounds, session.recovery_attempts), (2, 0))
+
+    async def test_content_round_then_reasoning_round_into_the_open_think(self) -> None:
+        self._rounds_mode(INSTANTRAG_CONTENT_CALL="into_think")
+        sums = f"{self.ADD_12} {self.ADD_45}"
+        response, session, requests, _ = await self._run(
+            [[reasoning("Two independent additions.", tokens=10, reasoning_tokens=10),
+              content(f"{sums}\n{self.HOLD}", tokens=30)],
+             [reasoning(f" The sums are 3 and 9. Now {self.MUL_39}", tokens=20, reasoning_tokens=20)],
+             [content("27"), finish(10)]])
+        self.assertEqual(len(requests), 3)
+        first = self._assistant(requests[1])
+        self.assertEqual(self._assistant(requests[2]), first + f" The sums are 3 and 9. Now {self.MUL_39}\n"
+                         + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n")
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 2))
+
     LABELLED = (" The product is 27.\nAssistant, visible answer:\n(1 + 2) * (4 + 5) = 27.")
 
     async def test_open_think_without_answer_is_closed_once(self) -> None:
