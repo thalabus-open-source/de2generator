@@ -136,17 +136,22 @@ def clean_error(text: str, config: dict) -> str:
 
 def send_question(config: dict, model: str, system_prompt: str, question: str, *,
                   max_tokens: int = MAX_TOKENS, timeout: float = TIMEOUT_SECONDS,
-                  agent_name: str = AGENT_NAME) -> dict:
+                  agent_name: str = AGENT_NAME, extension: dict | None = None,
+                  fetch_ui: bool = True) -> dict:
     """Eine Frage über de²generator wie test/de2generator_cli.py, danach die Interaktion aus der UI-History.
 
     Ergebnis: error (Text ohne Token, URLs und Gateway-Host; leer, wenn alles geklappt hat),
     http_status, duration, data und message (Antwort-JSON), request_id und ui (cm.ui_summary).
+    ``extension``: weitere Schlüssel für das Feld de2generator (z. B. instantrag, PROTOCOL.md 11.10);
+    ``fetch_ui=False`` lässt die Abfrage der UI-History weg (Messläufe).
     """
     result = {"error": "", "http_status": None, "duration": None, "data": {}, "message": {},
               "request_id": "", "ui": {"available": False}}
     # Request wie test/de2generator_cli.py; temperature schickt die CLI nicht
     body = cm.request_body(model, system_prompt, question, max_tokens, None,
                            model_endpoint=config["llm_endpoint"], agent_name=agent_name)
+    if extension:
+        body["de2generator"] = {**body["de2generator"], **extension}
     headers = {"Authorization": f"Bearer {config['token']}"}
     started = time.perf_counter()
     try:
@@ -171,7 +176,8 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
                 return result
             result.update(data=data, message=message, request_id=request_id)
             # Die History schickt /ui/events ohne Token; de²generator beantwortet sie selbst
-            result["ui"] = cm.ui_summary(cm.fetch_interaction(client, request_id))
+            if fetch_ui:
+                result["ui"] = cm.ui_summary(cm.fetch_interaction(client, request_id))
     except httpx.HTTPError as exc:
         result["error"] = f"de²generator nicht erreichbar ({type(exc).__name__})"
     return result
