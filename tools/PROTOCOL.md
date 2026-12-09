@@ -357,6 +357,11 @@ Unterschiede zu V1 auf einen Blick:
   Präfix. Damit ist der offene Punkt 1 aus Abschnitt 10 für den Proxy beantwortet.
 - Präfixform, Zusatzparameter und Verhalten bei Aufrufen in der sichtbaren Antwort: Schalter
   `INSTANTRAG_PREFILL`, `INSTANTRAG_CONTINUE_FINAL`, `INSTANTRAG_CONTENT_CALL` (11.10).
+- Think nicht geschlossen: Endet eine Fortsetzung im offenen Think regulär (`finish=stop`) ohne
+  `</think>`, ohne sichtbare Antwort und ohne neuen Aufruf, setzt der Proxy einmal pro Anfrage
+  fort mit dem bisherigen Reasoning, einem geschlossenen `</think>` und leerer Antwort; das Modell
+  schreibt dann nur die sichtbare Antwort (Grund `instantrag:close_think`, zählt als Recovery).
+  Bleibt die Antwort wieder leer, greifen die übrigen Recovery-Regeln (Neustart ohne Thinking).
 
 ### 11.7 `<DEP>` in V2
 

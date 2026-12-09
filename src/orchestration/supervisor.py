@@ -253,6 +253,7 @@ class GenerationSupervisor:
         self._resume_pending = False        # the next attempt continues block 1
         self._resume_reasoning = ""         # block 1 up to the call + results, shown before the continuation
         self._resume_in_think = False       # the continuation starts inside an open <think>
+        self._close_think_used = False      # a think left open was closed once (11.6)
         self.restart_index: int = 0         # full restart the current attempt belongs to
         self._request_reason = "initial"    # why current_request was built (LLM-IN record)
 
@@ -1039,6 +1040,7 @@ class GenerationSupervisor:
             await self._decide_tool_round(state)
             or await self._decide_aborted(state)
             or await self._decide_thinking_loop(state)
+            or await self._decide_close_think(state)
             or await self._decide_thinking_exhausted(state)
             or await self._decide_empty_after_thinking(state)
             or await self._decide_degenerated(state)
@@ -1303,6 +1305,44 @@ class GenerationSupervisor:
         self._restart_semantic_detector()
         self.current_request = self._nothink_request(state)
         self._request_reason = "nothink:thinking_loop"
+        session.recovery_attempts += 1
+        return _Verdict(_Action.RETRY_ATTEMPT)
+
+    async def _decide_close_think(self, state: _Attempt) -> Optional[_Verdict]:
+        """1c. InstantRAG: a continuation inside the open think stopped without </think> and
+        without an answer (the model may have written the answer into its reasoning). Once per
+        request, continue after the closed think instead of retrying without thinking, so the
+        model writes only the visible answer with the whole context (PROTOCOL.md 11.6)."""
+        previous = self._resume_prefix
+        if (self._close_think_used or not state.resumed or not self._resume_in_think
+                or previous is None or previous.content is not None or state.block is not None
+                or state.tool_calls or state.finish_reason != "stop"
+                or state.response_text.strip() or not state.thinking_text.strip()):
+            return None
+        session = self.session
+        self._close_think_used = True
+        self.thinking_exhausted = False   # an answer is still expected: no stall marker
+        prefix = ResumePrefix("reasoning", previous.reasoning + state.thinking_text, "")
+        prefill, with_params = prefill_mode(), continue_final()
+        base = self._client_request()
+        self.current_request = build_resume_request(base, base["messages"], prefix,
+                                                    prefill=prefill, continue_final=with_params)
+        self._resume_prefix = prefix
+        self._resume_reasoning = prefix.visible_reasoning
+        self._resume_pending = True
+        self._resume_in_think = False
+        self.initial_thinking_text = self._resume_reasoning
+        session.thinking_text = self._resume_reasoning
+        self.accumulated_text = ""
+        self._request_reason = "instantrag:close_think"
+        detail = "continuation ended inside the open think without an answer — closing the think"
+        print_block(detail, False, state.thinking_text[-REJECT_EXCERPT_TAIL:], note=self._attempt_label)
+        ui_add_checkpoint(session.request_id, "reject", detail,
+                          state.thinking_text[-REJECT_EXCERPT_TAIL:])
+        log.warning(f"[{session.request_id}] {detail}. {self._attempt_label}")
+        trace.event(session.request_id, "instantrag_resume", mode="close_think", prefill=prefill,
+                    continue_final=with_params, round=session.instantrag_rounds,
+                    prefix_chars=len(prefix.visible_reasoning))
         session.recovery_attempts += 1
         return _Verdict(_Action.RETRY_ATTEMPT)
 

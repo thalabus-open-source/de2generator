@@ -400,8 +400,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                       response["choices"][0]["message"]["reasoning_content"])
 
     async def test_instantrag_resume_uses_no_recovery_slot(self) -> None:
-        """With one recovery slot, a failed resumed attempt can still be retried: block 1,
-        the resume and one recovery make three upstream calls."""
+        """With one recovery slot, a failed resumed attempt can still be recovered: block 1,
+        the resume and one recovery make three upstream calls. A continuation that stopped
+        inside the open think is closed (instantrag:close_think, PROTOCOL.md 11.6)."""
         call = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
         self._start(patch.object(instantrag_module, "_enabled", True))
         response, session, requests, _ = await self._run(
@@ -413,7 +414,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((session.recovery_attempts, session.instantrag_rounds), (1, 1))
         llm_inputs = _ui_find(session.request_id)["llm_inputs"]
         self.assertEqual([(e["attempt"], e["reason"]) for e in llm_inputs],
-                         [(0, "initial"), (1, "instantrag:continue"), (2, "nothink:thinking_exhausted")])
+                         [(0, "initial"), (1, "instantrag:continue"), (2, "instantrag:close_think")])
 
     # ── InstantRAG: continue instead of restart (INSTANTRAG_RESUME=continue) ──
 
@@ -560,12 +561,14 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[1]["messages"][-1]["content"], expected)
 
     async def test_continue_fallback_keeps_the_results_and_block_one(self) -> None:
-        """A resumed attempt that only thinks falls back to the usual no-think retry: the
-        results stay as a user message, the injected reasoning is block 1 + continuation."""
+        """A resumed attempt that only thinks until the token limit falls back to the usual
+        no-think retry: the results stay as a user message, the injected reasoning is block 1 +
+        continuation. (A regular stop inside the open think is closed instead, see below.)"""
         self._continue_mode()
         _, _, requests, _ = await self._run(
             [[reasoning(f"{THOUGHT} I must obtain {self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
-             [reasoning("Still weighing the passage.", tokens=30, reasoning_tokens=30)],
+             [reasoning("Still weighing the passage.", tokens=30, reasoning_tokens=30),
+              finish(30, 30, reason="length")],
              [content(ANSWER), finish(40)]])
         self.assertEqual(len(requests), 3)
         retry = requests[2]["messages"]
@@ -712,6 +715,54 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         (note,) = [fields for kind, fields in events if kind == "instantrag_forged"]
         self.assertEqual((note["cut"], note["at"]), (False, text.index("<RESULTS>")))
         self.assertEqual(self._content_of(response), "27")
+
+    LABELLED = (" The product is 27.\nAssistant, visible answer:\n(1 + 2) * (4 + 5) = 27.")
+
+    async def test_open_think_without_answer_is_closed_once(self) -> None:
+        """Live 2026-12-09: the continuation stops inside the open think, the answer under a
+        mirrored example label. Instead of a retry without thinking, continue once after a closed
+        think: the whole reasoning stays, the model writes only the visible answer."""
+        self._rounds_mode()
+        events = self._trace_events()
+        response, session, requests, _ = await self._run(
+            [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+             [reasoning(self.LABELLED, tokens=30, reasoning_tokens=0), finish(30, reason="stop")],
+             [content("(1 + 2) * (4 + 5) = 27."), finish(10, reason="stop")]])
+        self.assertEqual(len(requests), 3)
+        first = self._assistant(requests[1])
+        self.assertEqual(self._assistant(requests[2]),
+                         first.rstrip("\n") + "\n" + self.LABELLED + "\n</think>\n\n")
+        self.assertIs(requests[2]["continue_final_message"], True)
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                         ["initial", "instantrag:continue", "instantrag:close_think"])
+        self.assertEqual(self._content_of(response), "(1 + 2) * (4 + 5) = 27.")
+        self.assertEqual((session.instantrag_rounds, session.recovery_attempts), (1, 1))
+        self.assertIn("Assistant, visible answer:", response["choices"][0]["message"]["reasoning_content"])
+        (closing,) = [f for kind, f in events if kind == "instantrag_resume" and f.get("mode") == "close_think"]
+        self.assertEqual(closing["round"], 1)
+
+    async def test_closed_think_without_answer_falls_back_to_the_retry(self) -> None:
+        self._rounds_mode()
+        response, session, requests, _ = await self._run(
+            [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+             [reasoning(self.LABELLED, tokens=30, reasoning_tokens=0), finish(30, reason="stop")],
+             [reasoning(" Still thinking.", tokens=5, reasoning_tokens=5), finish(5, reason="stop")],
+             [content("27"), finish(10, reason="stop")]], max_attempts=3)
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]][:3],
+                         ["initial", "instantrag:continue", "instantrag:close_think"])
+        self.assertEqual(len(requests), 4, "once only, then the usual retry")
+        self.assertTrue(_ui_find(session.request_id)["llm_inputs"][3]["reason"].startswith("nothink:"))
+        self.assertEqual(self._content_of(response), "27")
+
+    async def test_cut_by_length_inside_the_open_think_keeps_the_retry(self) -> None:
+        self._rounds_mode()
+        _, session, requests, _ = await self._run(
+            [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+             [reasoning(self.LABELLED, tokens=30, reasoning_tokens=0), finish(30, reason="length")],
+             [content("27"), finish(10, reason="stop")]])
+        reasons = [e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]]
+        self.assertNotIn("instantrag:close_think", reasons)
+        self.assertTrue(reasons[2].startswith("nothink:"))
 
     async def test_restart_form_collects_all_results_in_one_message(self) -> None:
         """Calls in the visible answer (default: restart): each round replaces the results
