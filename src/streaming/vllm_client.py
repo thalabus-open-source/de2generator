@@ -11,6 +11,7 @@ import httpx
 
 from core.constants import VLLM_PREFILL_TIMEOUT, VLLM_STALL_TIMEOUT
 from utils import get_logger, trace
+from utils.tls import shared_ssl_context
 from ui import ui_logprobs_unsupported, ui_logprobs_supported
 
 log = get_logger()
@@ -238,7 +239,8 @@ async def stream_from_vllm(
     try:
         # Deadlines are enforced per line below; the httpx read timeout only bounds the wait for headers.
         timeouts = httpx.Timeout(connect=10.0, read=max(VLLM_PREFILL_TIMEOUT, VLLM_STALL_TIMEOUT), write=30.0, pool=10.0)
-        async with httpx.AsyncClient(timeout=timeouts) as client:
+        # One SSL context per process: building it per client costs up to a second (utils.tls)
+        async with httpx.AsyncClient(timeout=timeouts, verify=shared_ssl_context()) as client:
             trace.upstream_request(session_id, f"{vllm_endpoint}/v1/chat/completions", payload)
             resp = await client.send(
                 client.build_request(

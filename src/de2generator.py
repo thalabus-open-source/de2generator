@@ -41,6 +41,7 @@ from fastapi import FastAPI
 from api import ROUTERS
 from core import set_vllm_base_url
 from instantrag.instantrag import instantrag_backend, instantrag_url, set_instantrag_enabled
+from utils.tls import shared_ssl_context
 from utils.trace import set_trace_enabled, trace_enabled
 from core.constants import (
     LISTEN_HOST,
@@ -109,6 +110,9 @@ def main() -> int:
     if args.vllm_url:
         set_vllm_base_url(args.vllm_url)
         log.info(f"VLLM_BASE_URL overridden to: {args.vllm_url}")
+
+    # Build the outgoing SSL context now, so the first request does not wait for it
+    shared_ssl_context()
 
     ssl_config = _ssl_config()
     if ssl_config is None:
