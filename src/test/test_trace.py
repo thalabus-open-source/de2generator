@@ -160,30 +160,36 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     assert (ends[0]["reasoning"], ends[0]["content"]) == (FIRST + TAIL, "")
     assert ends[0]["usage"]["reasoning_tokens"] == 40 and ends[0]["lines"] >= 3
 
-    # Cards with their character ranges, the call found in the thinking tail
+    # Cards with their character ranges; the call is collected from the stream (section 11.2)
     thinking_cp = events[first(events, "checkpoint", channel="thinking", start=0)]
     assert (thinking_cp["end"], thinking_cp["text"]) == (len(FIRST), FIRST)
     tail_cp_at = first(events, "checkpoint", label="thinking (tail)")
     tail_cp = events[tail_cp_at]
     assert (tail_cp["start"], tail_cp["end"], tail_cp["text"]) == (len(FIRST), len(FIRST + TAIL), TAIL)
     found_at = first(events, "instantrag")
-    assert {k: events[found_at][k] for k in ("where", "call", "outcome", "ui_index")} == {
-        "where": "thinking-tail", "call": CALL, "outcome": "armed", "ui_index": tail_cp["ui_index"]}
+    assert {k: events[found_at][k] for k in ("where", "call", "outcome")} == {
+        "where": "thinking", "call": CALL, "outcome": "collected"}
 
-    # Tool service round trip and the decisions
+    # Tool service round trip, the block and the decisions
     tool_request_at = first(events, "tool_request")
     assert events[tool_request_at]["url"] == "http://127.0.0.1:8357/rag", "loopback stays readable"
     assert events[tool_request_at]["arguments"] == {
         "domain": "fiction", "book_series_id": "S-bob_the_cat", "query": "where does Bob live"}
+    assert (events[tool_request_at]["id"], events[tool_request_at]["name"]) == ("rag-1", "RAG")
     tool_response_at = first(events, "tool_response")
-    assert events[tool_response_at]["status"] == 200
-    assert events[tool_response_at]["results"] == requests[1]["payload"]["messages"][2]["content"]
+    assert events[tool_response_at]["status"] == 200 and events[tool_response_at]["cached"] is False
+    assert events[tool_response_at]["results"] == f'<RAG id="rag-1" source="{SOURCE}">{SECTION}</RAG>'
+    batch_at = first(events, "tool_batch")
+    assert events[batch_at]["results"] == requests[1]["payload"]["messages"][2]["content"]
+    assert (events[batch_at]["round"], events[batch_at]["executed"], events[batch_at]["cached"]) == (1, 1, 0)
+    block_at = first(events, "instantrag_block")
+    assert (events[block_at]["reason"], events[block_at]["calls"]) == ("end", [CALL])
     decisions = [(e["verdict"], e["reason"]) for e in events if e["event"] == "decision"]
     assert decisions == [("resume", "instantrag"), ("complete", None)]
 
-    order = [events.index(ends[0]), tail_cp_at, found_at, tool_request_at, tool_response_at,
-             first(events, "decision"), events.index(requests[1]), events.index(ends[1]),
-             first(events, "decision", verdict="complete"), len(events) - 1]
+    order = [found_at, events.index(ends[0]), tail_cp_at, tool_request_at, tool_response_at,
+             batch_at, block_at, first(events, "decision"), events.index(requests[1]),
+             events.index(ends[1]), first(events, "decision", verdict="complete"), len(events) - 1]
     assert order == sorted(order), "events in the order they happened"
 
     # The answer as the client got it, reasoning included
@@ -202,7 +208,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     served = client.get(f"/logs/{relative}")
     assert served.status_code == 200 and served.headers["content-type"].startswith("text/html")
     timeline, raw_part = served.text.split("<pre>", 1)
-    assert "thinking-tail" in timeline and "upstream_sse" not in timeline
+    assert "where=thinking outcome=collected" in timeline and "upstream_sse" not in timeline
     assert "reason=instantrag roles=[system,user,user]" in timeline and "tok/s" in timeline
     assert html.escape(text) in raw_part, "the raw JSON lines, escaped and unchanged"
 

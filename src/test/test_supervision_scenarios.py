@@ -238,6 +238,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                 self.start_in_think_flags.append(start_in_think)
                 endpoints.append(vllm_endpoint)
                 counters = (0, 0, 25, None)
+                if isinstance(attempts[index], BaseException):  # e.g. a backend 4xx
+                    raise attempts[index]
                 for event in attempts[index]:
                     counters = (event[2], event[3], event[5], event[6])
                     yield event
@@ -582,6 +584,139 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         submitted = [entry for d in self.created_detectors for entry in d.submitted]
         continuation = next(e for e in submitted if e[1].startswith("The passage names"))
         self.assertTrue(continuation[2].startswith(f"{THOUGHT} I must obtain {self.BOB_CALL}\n<RESULTS>"))
+
+    # ── several calls per request (tools/PROTOCOL.md section 11) ─────────────
+
+    ADD_12 = '<ADD x1="1" x2="2"/>'
+    ADD_45 = '<ADD x1="4" x2="5"/>'
+    MUL_39 = '<MUL x1="3" x2="9"/>'
+    BOTH_SUMS = f"To get (1 + 2) * (4 + 5) I need both sums first. I must obtain {ADD_12} and {ADD_45}."
+    ADD_RESULTS = '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>'
+
+    def _rounds_mode(self, **env: str) -> list:
+        """continue mode with the mock backend (MUL/ADD computed locally); records run_block."""
+        calls = []
+        real_run_block = supervisor_module.run_block
+
+        async def recording_run_block(plan, registry, **options):
+            calls.append(options)
+            return await real_run_block(plan, registry, **options)
+
+        self._continue_mode(**{"INSTANTRAG_BLOCK_WINDOW": "200", "INSTANTRAG_PARALLEL": "1",
+                               "INSTANTRAG_MAX_ROUNDS": "4", **env})
+        self._start(patch.object(supervisor_module, "run_block", recording_run_block))
+        return calls
+
+    def _assistant(self, request: dict) -> str:
+        message = request["messages"][-1]
+        self.assertEqual(message["role"], "assistant")
+        return message["content"]
+
+    async def test_two_calls_in_one_block_then_a_second_round(self) -> None:
+        """(1+2)*(4+5) with the default window: both ADD in one round (run together), then
+        MUL in a second round; the prefix grows over the rounds."""
+        for parallel in ("1", "0"):
+            with self.subTest(parallel=parallel):
+                runs = self._rounds_mode(INSTANTRAG_PARALLEL=parallel)
+                continuation = f" Both sums are known: 3 and 9. Now I must obtain {self.MUL_39}."
+                response, session, requests, _ = await self._run(
+                    [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+                     [reasoning(continuation, tokens=30, reasoning_tokens=30), content(self.HOLD)],
+                     [reasoning(" The product is 27.", tokens=10, reasoning_tokens=10),
+                      content("27"), finish(20, 10)]])
+                self.assertEqual(len(requests), 3)
+                first = self._assistant(requests[1])
+                self.assertEqual(first, "<think>\n" + self.BOTH_SUMS[:-1] + "\n" + self.ADD_RESULTS + "\n")
+                second = self._assistant(requests[2])
+                self.assertEqual(second, first + continuation[:-1] + "\n"
+                                 + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n")
+                self.assertEqual(self._content_of(response), "27")
+                self.assertEqual((session.instantrag_rounds, session.recovery_attempts), (2, 0))
+                self.assertEqual([run["parallel"] for run in runs], [parallel == "1"] * 2)
+                self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                                 ["initial", "instantrag:continue", "instantrag:continue"])
+                self.assertIn("The product is 27.", response["choices"][0]["message"]["reasoning_content"])
+
+    async def test_window_zero_makes_one_round_per_call(self) -> None:
+        """INSTANTRAG_BLOCK_WINDOW=0: the cut follows the first complete call, even when the
+        second call arrived in the same event; three rounds instead of two."""
+        for parallel in ("1", "0"):
+            with self.subTest(parallel=parallel):
+                self._rounds_mode(INSTANTRAG_BLOCK_WINDOW="0", INSTANTRAG_PARALLEL=parallel)
+                response, session, requests, _ = await self._run(
+                    [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40), content(self.HOLD)],
+                     [reasoning(f" Next I must obtain {self.ADD_45}.", tokens=20, reasoning_tokens=20)],
+                     [reasoning(f" Now I must obtain {self.MUL_39}.", tokens=20, reasoning_tokens=20)],
+                     [content("27"), finish(10)]])
+                self.assertEqual(len(requests), 4)
+                prefix_end = self.BOTH_SUMS.index(self.ADD_12) + len(self.ADD_12)
+                self.assertEqual(self._assistant(requests[1]),
+                                 "<think>\n" + self.BOTH_SUMS[:prefix_end] + "\n"
+                                 + '<RESULTS><ADD id="add-1">3</ADD></RESULTS>' + "\n")
+                self.assertTrue(self._assistant(requests[2]).endswith(
+                    self.ADD_45 + "\n" + '<RESULTS><ADD id="add-2">9</ADD></RESULTS>' + "\n"))
+                self.assertTrue(self._assistant(requests[3]).endswith(
+                    self.MUL_39 + "\n" + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n"))
+                self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 3))
+
+    async def test_restart_form_collects_all_results_in_one_message(self) -> None:
+        """Calls in the visible answer (default: restart): each round replaces the results
+        message with all results of the request; the hold message ends the block."""
+        self._rounds_mode()
+        hold_block = f"I must obtain {self.ADD_12} and {self.ADD_45}\n{self.HOLD}"
+        response, session, requests, _ = await self._run(
+            [[content(hold_block, tokens=40)],
+             [content(f"I must obtain {self.MUL_39}\n{self.HOLD}", tokens=30)],
+             [content("27"), finish(10)]])
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[1]["messages"],
+                         [requests[0]["messages"][0], {"role": "user", "content": self.ADD_RESULTS}])
+        self.assertEqual(requests[2]["messages"][1:], [{"role": "user", "content": (
+            '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD> <MUL id="mul-1">27</MUL></RESULTS>')}])
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 2))
+
+    async def test_placeholders_and_repeated_calls_start_no_round(self) -> None:
+        self._rounds_mode()
+        quoted = 'The tag format is <RAG domain="fiction" query="..."/>; this is plain arithmetic.'
+        response, session, requests, _ = await self._run(
+            [[reasoning(quoted, tokens=20, reasoning_tokens=20), content("27"), finish(30, 20)]])
+        self.assertEqual((len(requests), session.instantrag_rounds), (1, 0))
+        self.assertFalse(any(card.get("instantrag") for card in _ui_find(session.request_id)["checkpoints"]))
+
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.ADD_12}.", tokens=20, reasoning_tokens=20), content(self.HOLD)],
+             [reasoning(f" So {self.ADD_12} gave 3.", tokens=10, reasoning_tokens=10),
+              content("3"), finish(20, 10)]])
+        self.assertEqual((len(requests), session.instantrag_rounds), (2, 1), "the repeat is a cache hit")
+        self.assertEqual(self._content_of(response), "3")
+
+    async def test_round_limit_answers_further_calls_with_an_error_once(self) -> None:
+        self._rounds_mode(INSTANTRAG_MAX_ROUNDS="1")
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.ADD_12}.", tokens=20, reasoning_tokens=20), content(self.HOLD)],
+             [reasoning(f" Now {self.MUL_39}.", tokens=10, reasoning_tokens=10), content(self.HOLD)],
+             [reasoning(f' And <ADD x1="7" x2="1"/> too.', tokens=10, reasoning_tokens=10),
+              content("done"), finish(20, 10)]])
+        self.assertEqual(len(requests), 3, "after the limit there is no further cut")
+        self.assertIn('<MUL id="mul-1" error="round_limit">', self._assistant(requests[2]))
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("done", 2))
+
+    async def test_a_rejected_continuation_is_restarted_once(self) -> None:
+        from streaming import BackendHTTPError
+
+        self._rounds_mode()
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.ADD_12}.", tokens=20, reasoning_tokens=20), content(self.HOLD)],
+             BackendHTTPError(400, '{"error": {"message": "unknown field continue_final_message"}}'),
+             [content("3"), finish(10)]])
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[1]["messages"][-1]["role"], "assistant", "the continuation was sent")
+        self.assertEqual([m["role"] for m in requests[2]["messages"]], ["user", "user"])
+        self.assertNotIn("continue_final_message", requests[2])
+        self.assertEqual(requests[2]["messages"][-1]["content"], '<RESULTS><ADD id="add-1">3</ADD></RESULTS>')
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                         ["initial", "instantrag:continue", "instantrag:fallback_4xx"])
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("3", 1))
 
     async def test_instantrag_ignores_other_series(self) -> None:
         call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'

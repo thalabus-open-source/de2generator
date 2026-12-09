@@ -45,11 +45,15 @@ from core.constants import (
 )
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
-from instantrag.instantrag import (
-    answers_call, content_call_mode, continue_final, cut_mode, find_rag_call, instantrag_enabled,
-    prefill_mode, rag_results, resume_mode,
+from instantrag.calls import (
+    HOLD_MESSAGE_RE, CallRegistry, FoundCall, find_calls, is_placeholder, results_line,
 )
-from instantrag.resume import build_prefix, build_resume_request
+from instantrag.execution import run_block
+from instantrag.instantrag import (
+    backend_answers, block_window, content_call_mode, continue_final, cut_mode, instantrag_backend,
+    instantrag_enabled, max_rounds, parallel_calls, prefill_mode, resume_mode,
+)
+from instantrag.resume import ResumePrefix, build_resume_request, build_round_prefix
 from recovery import (
     CheckpointManager,
     build_continuation_messages,
@@ -57,7 +61,7 @@ from recovery import (
     is_thinking_exhausted,
 )
 from response import build_response, clip_logprobs, estimate_token_split
-from streaming import ToolCallAccumulator, stream_from_vllm
+from streaming import BackendHTTPError, ToolCallAccumulator, stream_from_vllm
 from translation import TranslationService, apply_translations
 from ui import (
     _ui_broadcast,
@@ -139,11 +143,9 @@ class _Attempt:
     prev_thinking_len:   int = 0            # thinking offset for thinking checkpoints
     thinking_cp_deferred: bool = False      # reasoning boundary reached inside a tag
     thinking_flushed:    bool = False       # reasoning tail already shown once the answer began
-    instantrag_call:     Optional[str] = None  # <RAG/> call that cut the stream
-    instantrag_results:  str = ""           # <RESULTS> message that answers it
-    instantrag_channel:  str = ""           # "reasoning" or "content": where the call was found
-    instantrag_offset:   int = -1           # start of the call in thinking_text / candidate text
-    resumed:             bool = False       # continues block 1 (INSTANTRAG_RESUME=continue)
+    block:               Optional["_Block"] = None  # tool calls collected in this attempt (11.2)
+    scan_from:           dict = field(default_factory=lambda: {"reasoning": 0, "content": 0})
+    resumed:             bool = False       # continues the previous round (INSTANTRAG_RESUME=continue)
     thinking_start_wall: Optional[float] = None
     thinking_elapsed:    float = 0.0
     pending_lp_r:        list = field(default_factory=list)  # thinking tokens awaiting a checkpoint
@@ -155,6 +157,22 @@ class _Attempt:
     chunk_seen:          dict = field(default_factory=dict)  # normalized block -> (first end, count)
     tool_calls:          ToolCallAccumulator = field(default_factory=ToolCallAccumulator)
     finish_reason:       Optional[str] = None   # backend's reason for this attempt
+
+
+@dataclass
+class _Block:
+    """The tool calls of one block (tools/PROTOCOL.md 11.2): from the first new call until the
+    hold message, a channel switch, the end of the stream or the collection window."""
+
+    channel: str                    # "reasoning" or "content"
+    calls: list                     # FoundCall; content positions refer to accumulated + response text
+    first_at: float                 # time.time() of the first and the last call
+    last_at: float
+    last_end: int                   # end of the last call in its channel's text
+    other_len: int                  # length of the other channel when the block began
+    done: bool = False
+    reason: str = ""                # hold, channel, end or window
+    cut_at: Optional[float] = None
 
 
 def _entropy_display(entropy: Optional[float]) -> str:
@@ -224,7 +242,12 @@ class GenerationSupervisor:
         self.last_checkpoint_token: int = 0
         self.attempt_index: int = 0
         self._attempt_label = ""
-        self._instantrag_done = False       # one <RAG/> call per request is answered
+        self._registry = CallRegistry()     # ids and results of this request's tool calls
+        self._calls_closed = False          # round limit used up: no more cuts (11.8)
+        self._client_messages = list(self.session.messages)  # without any <RESULTS> message
+        self._resume_prefix: Optional[ResumePrefix] = None   # prefix of the last continued round
+        self._resume_fallback_used = False  # a rejected continuation (4xx) was restarted once
+        self._attempt_cards: list = []      # (channel, start, end, ui index) of this attempt's cards
         self._resume_pending = False        # the next attempt continues block 1
         self._resume_reasoning = ""         # block 1 up to the call + results, shown before the continuation
         self._resume_in_think = False       # the continuation starts inside an open <think>
@@ -341,6 +364,7 @@ class GenerationSupervisor:
         self.initial_thinking_text = ""
         self.thinking_exhausted = False
         self._resume_pending = False        # a full restart starts from the original request
+        self._resume_prefix = None
 
     def _original_request(self) -> dict:
         """A fresh copy of the (sanitised) client request.
@@ -352,6 +376,13 @@ class GenerationSupervisor:
         request["messages"] = list(self.session.messages)  # includes injected RAG results
         if isinstance(request.get("chat_template_kwargs"), dict):
             request["chat_template_kwargs"] = dict(request["chat_template_kwargs"])
+        return request
+
+    def _client_request(self) -> dict:
+        """The original request with the client's messages only (no <RESULTS> message): the
+        base of a continued round, whose results sit in the partial assistant turn instead."""
+        request = self._original_request()
+        request["messages"] = list(self._client_messages)
         return request
 
     def _continuation_request(self, checkpoint_text: str) -> dict:
@@ -379,12 +410,36 @@ class GenerationSupervisor:
     async def _run_attempt(self, attempt: int) -> _Verdict:
         """Stream once, ingest every chunk, then decide what happens next."""
         state = self._begin_attempt()
-        async for event in self._stream(start_in_think=state.resumed and self._resume_in_think):
-            if await self._client_gone():
-                break
-            if await self._ingest(event, state):
-                break
+        try:
+            async for event in self._stream(start_in_think=state.resumed and self._resume_in_think):
+                if await self._client_gone():
+                    break
+                if await self._ingest(event, state):
+                    break
+        except BackendHTTPError as exc:
+            verdict = self._continuation_rejected(state, exc)
+            if verdict is None:
+                raise
+            return verdict
         return await self._post_stream(attempt, state)
+
+    def _continuation_rejected(self, state: _Attempt, exc: BackendHTTPError) -> Optional[_Verdict]:
+        """A backend that rejects a continued round (4xx, e.g. an unknown field) gets the same
+        round once more in the restart form (PROTOCOL.md 11.1); every other error propagates."""
+        if not (state.resumed and 400 <= exc.status_code < 500) or self._resume_fallback_used:
+            return None
+        session = self.session
+        self._resume_fallback_used = True
+        log.warning(f"[{session.request_id}] InstantRAG: continuation rejected with HTTP "
+                    f"{exc.status_code} — same round once more as a restart")
+        trace.event(session.request_id, "instantrag_resume", mode="restart",
+                    fallback=f"continuation rejected with HTTP {exc.status_code}")
+        self._resume_prefix = None
+        self._resume_reasoning = ""
+        self.initial_thinking_text = ""
+        self.current_request = self._original_request()   # client messages + all results
+        self._request_reason = "instantrag:fallback_4xx"
+        return _Verdict(_Action.RESUME)
 
     def _begin_attempt(self) -> _Attempt:
         chat_template_kwargs = self.current_request.get("chat_template_kwargs") or {}
@@ -397,6 +452,7 @@ class GenerationSupervisor:
                 f"content={chat_template_kwargs}"
             )
         resumed, self._resume_pending = self._resume_pending, False
+        self._attempt_cards = []
         return _Attempt(
             checkpoint_start=len(self.session.checkpoints),
             start_tokens=self.session.token_count,
@@ -404,6 +460,8 @@ class GenerationSupervisor:
             prev_cp_len=len(self.accumulated_text),
             nothink=chat_template_kwargs.get("enable_thinking") is False,
             resumed=resumed,
+            # content positions refer to accumulated + response text; older text is not scanned
+            scan_from={"reasoning": 0, "content": len(self.accumulated_text)},
         )
 
     async def _client_gone(self) -> bool:
@@ -538,6 +596,14 @@ class GenerationSupervisor:
         if self._thinking_budget_reached(state):
             return True
 
+        stop = await self._checkpoint_event(event, state)
+        # --instantrag: collect tool calls after the cards of this event exist (pills, verdicts);
+        # the stream stops once their block has ended
+        return self._scan_calls(event, state) or stop
+
+    async def _checkpoint_event(self, event: _Event, state: _Attempt) -> bool:
+        """Checkpoints of one event; True when the stream must be aborted."""
+        session = self.session
         candidate_text = self.accumulated_text + state.response_text
 
         # The answer begins: show the reasoning tail first, so no blue block lands after a green one
@@ -647,10 +713,6 @@ class GenerationSupervisor:
         )
 
         self._detect_thinking_loop(thinking_chunk, state)
-        self._instantrag(ui_cp_idx, thinking_chunk, state, where="thinking-checkpoint",
-                         block_start=state.prev_thinking_len - len(thinking_chunk))
-        if state.instantrag_call is not None:
-            return True
         if state.thinking_loop is not None:
             log.warning(
                 f"[{session.request_id}] Thinking loop detected: {state.thinking_loop[0]} "
@@ -659,66 +721,130 @@ class GenerationSupervisor:
             return True
         return False
 
-    def _instantrag(self, ui_cp_idx: Optional[int], block_text: str, state: _Attempt,
-                    where: str = "", block_start: int = 0) -> None:
-        """Optional last step (--instantrag): flag a <RAG> block and arm the reaction.
+    # ── tool calls (--instantrag, tools/PROTOCOL.md section 11) ─────────────
 
-        A <RAG/> call the active backend answers (http: every call, mock: Bob only) is
-        recorded on ``state``; the caller then aborts the stream and ``_decide_instantrag``
-        fetches the results and resumes with them. ``where`` names the block's origin
-        (thinking-checkpoint, content-checkpoint, thinking-tail, content-tail) for the trace.
-        ``block_start`` is the block's offset in its channel's text (``thinking_text`` or
-        accumulated + response text), so the call's position is known for the cut.
+    def _scan_calls(self, event: _Event, state: _Attempt) -> bool:
+        """Collect new tool calls into the attempt's block; True once the block has ended.
+
+        Calls are found in the text of each channel (not at checkpoints): a tag can only
+        complete with ">", so the texts are scanned only then; the end conditions are checked
+        on every event while a block is open.
         """
-        if not instantrag_enabled():
+        if not instantrag_enabled() or self._calls_closed:
+            return False
+        if state.block is not None and state.block.done:
+            return True
+        if ">" in event.reasoning or ">" in event.content:
+            self._collect_calls(state, "reasoning", state.thinking_text)
+            self._collect_calls(state, "content", self.accumulated_text + state.response_text)
+        return self._block_ended(state)
+
+    def _collect_calls(self, state: _Attempt, channel: str, text: str) -> None:
+        start = state.scan_from[channel]
+        found = find_calls(text[start:], base=start)
+        if not found:
             return
-        call = find_rag_call(block_text)
-        if ui_cp_idx is not None and call is not None:
-            ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx, call)
-        if self._instantrag_done or state.instantrag_call is not None:
-            if call is not None:
-                self._trace_instantrag(where, call, ui_cp_idx, "ignored: one call per request"
-                                       if self._instantrag_done else "ignored: a call is already armed")
+        state.scan_from[channel] = found[-1].end
+        for call in found:
+            self._consider_call(state, channel, call)
+
+    def _consider_call(self, state: _Attempt, channel: str, call: FoundCall) -> None:
+        """Placeholder, unanswerable, already answered or part of the block."""
+        session = self.session
+        where = "thinking" if channel == "reasoning" else "content"
+        if is_placeholder(call):  # e.g. a quoted prompt example: never run, no pill, no error
+            trace.event(session.request_id, "instantrag_placeholder", where=where, call=call.raw)
             return
-        if call and answers_call(call):
-            state.instantrag_call = call
-            state.instantrag_channel = "content" if where.startswith("content") else "reasoning"
-            # find_rag_call returns the first match, so the first occurrence is its start
-            state.instantrag_offset = block_start + block_text.find(call)
-        if call is not None:
-            self._trace_instantrag(where, call, ui_cp_idx, "armed" if state.instantrag_call == call
-                                   else "ignored: the backend has no answer")
+        if not backend_answers(call):
+            self._trace_instantrag(where, call.raw, None, "ignored: the backend has no answer")
+            return
+        block = state.block
+        now = time.time()
+        if block is None:
+            if self._registry.new_call_count([call]) == 0:
+                self._trace_instantrag(where, call.raw, None, "ignored: already answered")
+                return
+            other = state.response_text if channel == "reasoning" else state.thinking_text
+            state.block = _Block(channel, [call], now, now, call.end, len(other))
+        elif channel != block.channel:
+            self._trace_instantrag(where, call.raw, None, "ignored: other channel than the block")
+            return
+        elif block_window() == 0:  # one round per call: the cut follows the first call
+            self._trace_instantrag(where, call.raw, None, "ignored: after the cut")
+            return
+        else:
+            block.calls.append(call)
+            block.last_at, block.last_end = now, call.end
+        self._trace_instantrag(where, call.raw, None, "collected")
+
+    def _block_ended(self, state: _Attempt) -> bool:
+        """End of the block (11.2): window 0 right after the first call; otherwise the hold
+        message, a channel switch, or the window after the last call, never inside a tag."""
+        block = state.block
+        if block is None:
+            return False
+        window = block_window()
+        if block.channel == "reasoning":
+            text, other = state.thinking_text, state.response_text
+        else:
+            text, other = self.accumulated_text + state.response_text, state.thinking_text
+        after = text[block.last_end:]
+        reason = ""
+        if window == 0:
+            reason = "window"
+        elif HOLD_MESSAGE_RE.search(after):
+            reason = "hold"
+        elif other[block.other_len:].strip():
+            reason = "channel"
+        elif len(after) >= window and (not ends_inside_tag(after) or len(after) >= window + 200):
+            reason = "window"
+        if reason:
+            self._end_block(state, reason)
+        return bool(reason)
+
+    @staticmethod
+    def _end_block(state: _Attempt, reason: str) -> None:
+        state.block.done, state.block.reason, state.block.cut_at = True, reason, time.time()
 
     def _instantrag_unchecked_tails(self, state: _Attempt) -> None:
-        """--instantrag: look for a <RAG/> call in text no checkpoint has covered.
-
-        A short answer never reaches a content checkpoint, and reasoning that ends the
-        stream after the last thinking checkpoint is never checkpointed either. A
-        supported call found there takes the same resume path (``_decide_instantrag``).
-        A tail that holds a call gets a card of its own, so the call shows in the UI; a
-        content tail is never health-checked, so its card is "content", not "ok".
-        """
+        """--instantrag: a card for text no checkpoint has covered when it holds a call of the
+        block, so every collected call shows in the UI. A short answer never reaches a content
+        checkpoint, and reasoning cut after the last thinking checkpoint is never checkpointed;
+        a content tail is never health-checked, so its card is "content", not "ok"."""
+        block = state.block
+        if block is None:
+            return
         content_text = self.accumulated_text + state.response_text
         tails = (
-            ("thinking", "thinking", state.thinking_text, state.prev_thinking_len),
+            ("thinking", "reasoning", state.thinking_text, state.prev_thinking_len),
             ("content", "content", content_text, state.prev_cp_len),
         )
-        for channel, kind, text, start in tails:
+        for kind, channel, text, start in tails:
             tail = text[start:]
-            if not tail.strip():
+            if not tail.strip() or not any(call.start >= start for call in block.calls
+                                           if block.channel == channel):
                 continue
-            ui_cp_idx = None
-            if instantrag_enabled() and find_rag_call(tail) is not None:
-                label = f"{channel} (tail)"
-                shown = tail[:THINKING_SNIPPET_CHARS] if channel == "thinking" else tail
-                ui_cp_idx = ui_add_checkpoint(self.session.request_id, kind, label, shown,
-                                              full_text=tail)
-                self._trace_card(ui_cp_idx, channel, label, start, len(text), tail)
-            self._instantrag(ui_cp_idx, tail, state, where=f"{channel}-tail", block_start=start)
+            label = f"{kind} (tail)"
+            shown = tail[:THINKING_SNIPPET_CHARS] if kind == "thinking" else tail
+            ui_cp_idx = ui_add_checkpoint(self.session.request_id, kind, label, shown, full_text=tail)
+            self._trace_card(ui_cp_idx, kind, label, start, len(text), tail)
+
+    def _mark_block_cards(self, block: _Block) -> None:
+        """The InstantRAG pill only on cards holding calls of the executed block."""
+        channel_kind = "thinking" if block.channel == "reasoning" else "content"
+        for kind, start, end, ui_cp_idx in self._attempt_cards:
+            if ui_cp_idx is None or kind != channel_kind:
+                continue
+            inside = [call.raw for call in block.calls if start <= call.start < end]
+            if inside:
+                ui_mark_checkpoint_instantrag(self.session.request_id, ui_cp_idx, " ".join(inside))
 
     def _trace_card(self, ui_cp_idx: Optional[int], channel: str, label: str,
                     start: int, end: int, text: str) -> None:
-        """Request trace (--trace): a card with the character range of its block."""
+        """Request trace (--trace): a card with the character range of its block; the range
+        is kept for the InstantRAG pills of this attempt."""
+        self._attempt_cards.append(("content" if channel == "content" else "thinking",
+                                    start, end, ui_cp_idx))
         trace.event(self.session.request_id, "checkpoint", channel=channel, label=label,
                     ui_index=ui_cp_idx, start=start, end=end, text=text)
 
@@ -815,10 +941,6 @@ class GenerationSupervisor:
         )
 
         # A verifier result from an earlier checkpoint may already force a rollback
-        self._instantrag(ui_cp_idx, chunk_text, state, where="content-checkpoint",
-                         block_start=state.prev_cp_len - len(chunk_text))
-        if state.instantrag_call is not None:
-            return True
         if self.semantic.rollback_triggered:
             local_rollback = self.semantic.rollback_local_idx or 0
             global_rollback = state.checkpoint_start + local_rollback
@@ -864,13 +986,15 @@ class GenerationSupervisor:
                 f"{state.response_text}"
             )
 
+        if state.block is not None and not state.block.done:
+            self._end_block(state, "end")  # the stream ended inside the block
         self._preserve_thinking(attempt, state)
         self._checkpoint_unseen_thinking(attempt, state)
         self._instantrag_unchecked_tails(state)
 
         # A stream cut at an InstantRAG call ends in reasoning with no content by design;
         # that is no exhausted thinking phase (it would add a stall marker to the reply).
-        if state.instantrag_call is None and not state.tool_calls and is_thinking_exhausted(
+        if state.block is None and not state.tool_calls and is_thinking_exhausted(
                 state.thinking_text, state.response_text, self.context.thinking_budget_tokens):
             self.thinking_exhausted = True
             log.info(
@@ -879,7 +1003,7 @@ class GenerationSupervisor:
             )
 
         decision: Optional[_Verdict] = (
-            await self._decide_instantrag(state)
+            await self._decide_tool_round(state)
             or await self._decide_aborted(state)
             or await self._decide_thinking_loop(state)
             or await self._decide_thinking_exhausted(state)
@@ -957,7 +1081,6 @@ class GenerationSupervisor:
             full_text=state.thinking_text,
         )
         self._trace_card(ui_cp_idx, "thinking", label, 0, len(state.thinking_text), state.thinking_text)
-        self._instantrag(ui_cp_idx, state.thinking_text, state, where="thinking-checkpoint")
         log.info(
             f"[{session.request_id}] Early thinking checkpoint added "
             f"(attempt {attempt + 1}, {len(state.thinking_text)} chars)"
@@ -977,64 +1100,88 @@ class GenerationSupervisor:
 
     # ── ordered recovery checks ──────────────────────────────────────────────
 
-    async def _decide_instantrag(self, state: _Attempt) -> Optional[_Verdict]:
-        """0. InstantRAG: the upstream was cut at a <RAG/> call; resume with the results."""
-        if state.instantrag_call is None:
+    async def _decide_tool_round(self, state: _Attempt) -> Optional[_Verdict]:
+        """0. InstantRAG: the stream was cut after a block of tool calls (PROTOCOL.md 11);
+        run them, then continue the round (partial assistant turn) or restart with the results."""
+        block = state.block
+        if block is None:
             return None
         session = self.session
-        self._instantrag_done = True
-        # Fetched here, after the cut: the stream loop that found the call is synchronous
-        state.instantrag_results = await rag_results(state.instantrag_call, request_id=session.request_id)
-        detail = f"InstantRAG — stream cut at {state.instantrag_call}; resuming with RAG results"
-        print_block(detail, False, state.instantrag_results, note=self._attempt_label)
-        ui_add_checkpoint(session.request_id, "instantrag_result", detail,
-                          state.instantrag_results)
+        limit_reached = session.instantrag_rounds >= max_rounds()
+        plan = self._registry.plan(block.calls, limit_reached=limit_reached)
+        parallel = parallel_calls()
+        # Run here, after the cut: the stream loop that collected the calls is synchronous
+        outcome = await run_block(plan, self._registry, backend=instantrag_backend(),
+                                  parallel=parallel, request_id=session.request_id)
+        results = outcome.line
+
+        def since_start(moment: Optional[float]) -> Optional[float]:
+            return None if moment is None else round((moment - session.start_time) * 1000, 1)
+
+        trace.event(session.request_id, "instantrag_block", round=outcome.round,
+                    channel=block.channel, reason=block.reason, calls=[c.raw for c in block.calls],
+                    first_call_ms=since_start(block.first_at), last_call_ms=since_start(block.last_at),
+                    cut_ms=since_start(block.cut_at),
+                    window_wait_ms=round(((block.cut_at or block.last_at) - block.last_at) * 1000, 1),
+                    parallel=parallel, wall_ms=outcome.wall_ms, sum_ms=outcome.sum_ms)
+        self._mark_block_cards(block)
+        detail = (f"InstantRAG round {outcome.round} — {len(outcome.elements)} result(s), "
+                  f"{'parallel' if parallel else 'serial'}, {outcome.wall_ms:.0f} ms; "
+                  f"stream cut ({block.reason}) after {block.calls[-1].raw}")
+        print_block(detail, False, results, note=self._attempt_label)
+        ui_add_checkpoint(session.request_id, "instantrag_result", detail, results)
         log.warning(f"[{session.request_id}] {detail}. {self._attempt_label}")
         log_telemetry(session, session.token_count, "InstantRAG", 0.0, "rag_resume")
 
         mode = resume_mode()
-        content_call = content_call_mode() if state.instantrag_channel == "content" else None
-        if mode == "continue" and state.instantrag_offset < 0:
-            log.warning(f"[{session.request_id}] InstantRAG: call position unknown — restarting instead")
-            mode = "restart"
-        elif mode == "continue" and content_call == "restart":
+        content_call = content_call_mode() if block.channel == "content" else None
+        previous = self._resume_prefix if state.resumed else None
+        if mode == "continue" and content_call == "restart":
             # A call the model wrote in its visible answer: continuing after it ended in the
             # hold message (2026-12-07), a fresh attempt with the results answered
             trace.event(session.request_id, "instantrag_resume", mode="restart", channel="content",
                         fallback="INSTANTRAG_CONTENT_CALL=restart")
             mode = "restart"
+        elif (mode == "continue" and block.channel == "reasoning" and previous is not None
+              and previous.content is not None):
+            trace.event(session.request_id, "instantrag_resume", mode="restart", channel="reasoning",
+                        fallback="reasoning block after a closed think")
+            mode = "restart"
         resume_request: Optional[dict] = None
+        prefix: Optional[ResumePrefix] = None
+        prefill = prefill_mode()
         if mode == "continue":
-            # [system, user, assistant(block 1 up to the call + results)], built before the
-            # results join session.messages below
-            prefix = build_prefix(
-                channel=state.instantrag_channel, thinking=state.thinking_text,
-                content=self.accumulated_text + state.response_text,
-                offset=state.instantrag_offset, call=state.instantrag_call,
-                results=state.instantrag_results, cut=cut_mode(),
-                content_call=content_call or "as_content",
+            # [system, user, assistant(prefix of the earlier rounds + this block + results)]
+            elements = {entry.tool_id: entry.element for entry in self._registry.entries}
+            spans = [(item.call.start, item.call.end, results_line([elements[item.tool_id]]))
+                     for item in plan.items]
+            prefix = build_round_prefix(
+                previous=previous, channel=block.channel, thinking=state.thinking_text,
+                content=self.accumulated_text + state.response_text, spans=spans,
+                results=results, cut=cut_mode(), content_call=content_call or "as_content",
             )
-            prefill, with_params = prefill_mode(), continue_final()
-            base = self._original_request()
+            with_params = continue_final()
+            base = self._client_request()
             resume_request = build_resume_request(base, base["messages"], prefix,
                                                   prefill=prefill, continue_final=with_params)
             trace.event(session.request_id, "instantrag_resume", mode=mode, prefill=prefill,
                         continue_final=with_params, cut=cut_mode(), channel=prefix.channel,
-                        content_call=content_call, offset=state.instantrag_offset,
+                        content_call=content_call, round=outcome.round,
                         prefix_chars=len(prefix.visible_reasoning))
 
-        # The results join the conversation, so every later retry keeps them (as a user
-        # message: rollbacks, no-think retries and full restarts work as before)
-        session.messages = session.messages + [
-            {"role": "user", "content": state.instantrag_results}
+        # All results of the request as one user message (11.5): the restart form, and what
+        # every later recovery (rollback, no-think retry, full restart) keeps
+        session.messages = self._client_messages + [
+            {"role": "user", "content": self._registry.all_results_line()}
         ]
         self.accumulated_text = ""
         self._restart_semantic_detector()
         self._restart_translation_service()
         if resume_request is not None:
+            self._resume_prefix = prefix
             self._resume_reasoning = prefix.visible_reasoning
             self._resume_pending = True
-            # Only think_content with a call in the reasoning leaves <think> open in the
+            # Only think_content with the turn still inside <think> leaves it open in the
             # prompt; the model then writes its continued reasoning and </think> as content
             self._resume_in_think = prefill == "think_content" and prefix.content is None
             self.initial_thinking_text = self._resume_reasoning
@@ -1042,10 +1189,14 @@ class GenerationSupervisor:
             self.current_request = resume_request
             self._request_reason = "instantrag:continue"
         else:
+            self._resume_prefix = None
+            self._resume_reasoning = ""
             self.initial_thinking_text = ""
             self.current_request = self._original_request()
             self._request_reason = "instantrag"
-        session.instantrag_rounds += 1  # its own counter: a resume is not a recovery
+        session.instantrag_rounds += 1  # its own counter: a round is not a recovery
+        if limit_reached:
+            self._calls_closed = True     # the model writes on once more, then no more cuts
         return _Verdict(_Action.RESUME)
 
     async def _decide_aborted(self, state: _Attempt) -> Optional[_Verdict]:

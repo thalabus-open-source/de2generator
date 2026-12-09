@@ -42,28 +42,55 @@ class ResumePrefix:
         return self.reasoning + separator + self.content
 
 
-def _insert_results(before_call: str, call: str, results: str, cut: str) -> str:
+def _insert_results(text: str, spans: list[tuple[int, int, str]], results: str, cut: str) -> str:
+    """``text`` up to the block's last call, with the round's results.
+
+    ``spans`` are the block's calls as (start, end, replacement) in ``text``. ``keep_call``: the
+    calls stay, the <RESULTS> line follows on its own line; ``replace_call``: each call is
+    replaced by its ``replacement`` (its own <RESULTS>). Nothing after the last call remains.
+    """
     if cut == "replace_call":
-        return before_call + results
-    return before_call + call + "\n" + results + "\n"
+        pieces, position = [], 0
+        for start, end, replacement in sorted(spans):
+            pieces.extend((text[position:start], replacement))
+            position = end
+        return "".join(pieces)
+    last_end = max(end for _, end, _ in spans)
+    return text[:last_end] + "\n" + results + "\n"
+
+
+def build_round_prefix(*, previous: Optional[ResumePrefix], channel: str, thinking: str,
+                       content: str, spans: list[tuple[int, int, str]], results: str,
+                       cut: str = "keep_call", content_call: str = "as_content") -> ResumePrefix:
+    """The prefix of the next round (PROTOCOL.md 11.6): the previous round's prefix, then this
+    attempt's text up to the block's last call, then the round's results.
+
+    ``thinking``/``content`` are this attempt's texts; ``spans`` are positions in the channel's
+    text. A block in the content keeps the reasoning closed (``as_content``) or moves its content
+    part into the open think (``into_think``; ``content`` is then None). The caller restarts
+    instead when a reasoning block follows a prefix whose think was already closed.
+    """
+    base_reasoning = previous.reasoning if previous is not None else ""
+    base_content = previous.content if previous is not None else None
+    if channel == "reasoning":
+        if base_content is not None:
+            raise ValueError("a reasoning block after a closed think cannot be continued")
+        return ResumePrefix("reasoning", base_reasoning + _insert_results(thinking, spans, results, cut),
+                            None)
+    content_part = (base_content or "") + _insert_results(content, spans, results, cut)
+    reasoning = base_reasoning + thinking
+    if content_call == "into_think":
+        reasoning = reasoning.rstrip("\n")
+        return ResumePrefix("content", (reasoning + "\n" if reasoning else "") + content_part, None)
+    return ResumePrefix("content", reasoning, content_part)
 
 
 def build_prefix(*, channel: str, thinking: str, content: str, offset: int, call: str,
                  results: str, cut: str = "keep_call", content_call: str = "as_content") -> ResumePrefix:
-    """Cut block 1 at ``offset`` (start of ``call`` in ``thinking`` or ``content``).
-
-    The text in front of the call stays as written; the call and anything after it are
-    replaced by the call (kept or not, see ``cut``) and the results. For a call in the
-    content, ``content_call="into_think"`` moves that content part into the open think
-    after the reasoning (``content`` is then None, so the turn stays inside <think>).
-    """
-    if channel == "reasoning":
-        return ResumePrefix("reasoning", _insert_results(thinking[:offset], call, results, cut), None)
-    content_part = _insert_results(content[:offset], call, results, cut)
-    if content_call == "into_think":
-        reasoning = thinking.rstrip("\n")
-        return ResumePrefix("content", (reasoning + "\n" if reasoning else "") + content_part, None)
-    return ResumePrefix("content", thinking, content_part)
+    """Round 1 with a single call at ``offset`` (start of ``call`` in ``thinking`` or ``content``)."""
+    return build_round_prefix(previous=None, channel=channel, thinking=thinking, content=content,
+                              spans=[(offset, offset + len(call), results)], results=results,
+                              cut=cut, content_call=content_call)
 
 
 def partial_assistant(prefix: ResumePrefix, prefill: str = "think_content") -> dict:
