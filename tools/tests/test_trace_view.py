@@ -115,3 +115,39 @@ def test_ohne_datei_exit_2(tmp_path, capsys):
     assert view("--latest", "--dir", str(tmp_path / "leer"))[0] == trace_view.EXIT_NO_TRACE
     assert view(str(tmp_path / "fehlt.jsonl"))[0] == trace_view.EXIT_NO_TRACE
     assert "Keine Trace-Datei gefunden" in capsys.readouterr().err
+
+
+# Ereignisse des Proxy-Modus mit mehreren Aufrufen (tools/PROTOCOL.md 11.11)
+ROUND_EVENTS = [
+    {"ms": 10.0, "restart": 0, "attempt": 0, "event": "instantrag_placeholder", "where": "thinking",
+     "call": '<RAG domain="fiction" query="..."/>'},
+    {"ms": 20.0, "restart": 0, "attempt": 0, "event": "tool_request", "backend": "http", "id": "add-2",
+     "name": "ADD", "url": "http://127.0.0.1:8357/add", "arguments": {"x1": "4", "x2": "5"}},
+    {"ms": 21.0, "restart": 0, "attempt": 0, "event": "tool_response", "backend": "cache", "id": "add-1",
+     "name": "ADD", "results": '<ADD id="add-1">3</ADD>', "duration_ms": 0.0, "cached": True},
+    {"ms": 230.0, "restart": 0, "attempt": 0, "event": "tool_response", "backend": "http", "id": "add-2",
+     "name": "ADD", "status": 200, "results": '<ADD id="add-2">9</ADD>', "duration_ms": 208.4, "cached": False},
+    {"ms": 231.0, "restart": 0, "attempt": 0, "event": "tool_batch", "round": 1, "calls": 2, "executed": 1,
+     "cached": 1, "local_errors": 0, "parallel": True, "wall_ms": 209.0, "sum_ms": 208.4,
+     "results": '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>'},
+    {"ms": 232.0, "restart": 0, "attempt": 0, "event": "instantrag_block", "round": 1, "channel": "reasoning",
+     "reason": "window", "calls": ['<ADD x1="1" x2="2"/>', '<ADD x1="4" x2="5"/>'], "first_call_ms": 5.0,
+     "last_call_ms": 8.0, "cut_ms": 19.5, "window_wait_ms": 11.5, "parallel": True, "wall_ms": 209.0,
+     "sum_ms": 208.4},
+    {"ms": 233.0, "restart": 0, "attempt": 0, "event": "instantrag_resume", "mode": "continue", "round": 1,
+     "channel": "reasoning", "prefill": "think_content"},
+]
+
+
+def test_runden_ereignisse_lesbar(tmp_path):
+    path = write_trace(tmp_path / "trace" / "2026-12-09" / "120000_runden.jsonl", ROUND_EVENTS)
+    code, text = view(str(path))
+    assert code == trace_view.EXIT_OK
+    assert 'Platzhalter ignoriert, where=thinking, call=<RAG domain="fiction" query="..."/>' in text
+    assert "add-2 backend=http, arguments=" in text
+    assert "add-1, backend=cache, status=–, 0.0 ms, Cache-Treffer" in text
+    assert ("Runde 1: 2 Ergebnis(se), 1 ausgeführt, 1 Cache-Treffer, 0 lokale Fehler; gleichzeitig, "
+            "Wandzeit 209.0 ms vs. Summe 208.4 ms") in text
+    assert ("Runde 1, reasoning, Ende=window, 2 Aufruf(e), Fenster-Wartezeit 11.5 ms "
+            "(erster Aufruf 5.0 ms, Schnitt 19.5 ms), Tools gleichzeitig") in text
+    assert "mode=continue, round=1, channel=reasoning, prefill=think_content" in text

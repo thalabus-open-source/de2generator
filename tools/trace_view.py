@@ -140,18 +140,37 @@ def details(event: dict) -> str:
         return ", ".join([f"verdict={event.get('verdict', '–')}"] + core_fields(event, skip=("verdict",)))
     if kind == "instantrag":
         return ", ".join(core_fields(event) + [f"call={short(event.get('call'))}"])
+    if kind == "instantrag_placeholder":
+        return f"Platzhalter ignoriert, where={event.get('where', '–')}, call={short(event.get('call'))}"
+    if kind == "instantrag_block":
+        calls = event.get("calls") or []
+        mode = "gleichzeitig" if event.get("parallel") else "seriell"
+        return (f"Runde {event.get('round', '–')}, {event.get('channel', '–')}, Ende={event.get('reason', '–')}, "
+                f"{len(calls)} Aufruf(e), Fenster-Wartezeit {event.get('window_wait_ms', '–')} ms "
+                f"(erster Aufruf {event.get('first_call_ms', '–')} ms, Schnitt {event.get('cut_ms', '–')} ms), "
+                f"Tools {mode}: Wandzeit {event.get('wall_ms', '–')} ms vs. Summe {event.get('sum_ms', '–')} ms")
+    if kind == "tool_batch":
+        mode = "gleichzeitig" if event.get("parallel") else "seriell"
+        return (f"Runde {event.get('round', '–')}: {event.get('calls', '–')} Ergebnis(se), "
+                f"{event.get('executed', '–')} ausgeführt, {event.get('cached', '–')} Cache-Treffer, "
+                f"{event.get('local_errors', '–')} lokale Fehler; {mode}, Wandzeit {event.get('wall_ms', '–')} ms "
+                f"vs. Summe {event.get('sum_ms', '–')} ms | {short(event.get('results'), TEXT_CHARS)}")
     if kind == "instantrag_resume":
-        extra = [f"{key}={event[key]}" for key in ("mode", "channel", "prefill", "content_call", "cut",
-                                                    "continue_final", "prefix_chars")
+        extra = [f"{key}={event[key]}" for key in ("mode", "round", "channel", "prefill", "content_call",
+                                                    "cut", "continue_final", "prefix_chars")
                  if event.get(key) not in (None, "")]
         return ", ".join(extra + core_fields(event))
     if kind == "tool_request":
         arguments = json.dumps(event.get("arguments"), ensure_ascii=False)
-        return f"backend={event.get('backend', '–')}, arguments={short(arguments)}"
+        tool = f"{event['id']} " if event.get("id") else ""
+        return f"{tool}backend={event.get('backend', '–')}, arguments={short(arguments)}"
     if kind == "tool_response":
-        parts = [f"backend={event.get('backend', '–')}", f"status={event.get('status', '–')}"]
+        tool = [str(event["id"])] if event.get("id") else []
+        parts = tool + [f"backend={event.get('backend', '–')}", f"status={event.get('status', '–')}"]
         if event.get("duration_ms") is not None:
             parts.append(f"{event['duration_ms']} ms")
+        if event.get("cached"):
+            parts.append("Cache-Treffer")
         parts.append(f"results={short(event.get('results'))}")
         return ", ".join(parts)
     if kind == "client_response":

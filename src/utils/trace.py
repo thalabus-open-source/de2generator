@@ -225,10 +225,30 @@ def summary(event: dict) -> str:
         return f"{event.get('label')} | {str(event.get('text') or '')[:120]}"
     if kind == "instantrag":
         return f"where={event.get('where')} outcome={event.get('outcome')} {event.get('call')}"
+    if kind == "instantrag_placeholder":
+        return f"ignored placeholder where={event.get('where')} {event.get('call')}"
+    if kind == "instantrag_block":
+        calls = event.get("calls") or []
+        return (f"round={event.get('round')} channel={event.get('channel')} end={event.get('reason')} "
+                f"calls={len(calls)} window wait={event.get('window_wait_ms')} ms "
+                f"(first call {event.get('first_call_ms')} ms, cut {event.get('cut_ms')} ms) "
+                f"tools {'parallel' if event.get('parallel') else 'serial'}: wall={event.get('wall_ms')} ms "
+                f"sum={event.get('sum_ms')} ms")
+    if kind == "tool_batch":
+        return (f"round={event.get('round')} calls={event.get('calls')} executed={event.get('executed')} "
+                f"cached={event.get('cached')} local errors={event.get('local_errors')} "
+                f"{'parallel' if event.get('parallel') else 'serial'} wall={event.get('wall_ms')} ms "
+                f"sum={event.get('sum_ms')} ms | {str(event.get('results') or '')[:120]}")
+    if kind == "instantrag_resume":
+        fields = ("mode", "round", "channel", "prefill", "content_call", "fallback")
+        return " ".join(f"{key}={event[key]}" for key in fields if event.get(key) not in (None, ""))
     if kind == "tool_request":
-        return f"{event.get('url')} {json.dumps(event.get('arguments'), ensure_ascii=False)}"
+        target = event.get("url") or event.get("backend")
+        return f"{event.get('id', '')} {target} {json.dumps(event.get('arguments'), ensure_ascii=False)}"
     if kind == "tool_response":
-        return f"status={event.get('status')} {str(event.get('results') or '')[:120]}"
+        cached = " cached" if event.get("cached") else ""
+        return (f"{event.get('id', '')} status={event.get('status')} {event.get('duration_ms')} ms{cached} "
+                f"{str(event.get('results') or '')[:120]}")
     if kind == "decision":
         return f"verdict={event.get('verdict')} reason={event.get('reason')}"
     if kind in ("client_request", "client_response"):

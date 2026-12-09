@@ -326,3 +326,25 @@ def test_continuation_written_as_content_is_read_as_thinking(chain, tmp_path, mo
     assert resumed["messages"][-1]["content"].startswith("<think>\n" + FIRST + TAIL + "\n<RESULTS>")
     assert resumed["continue_final_message"] is True and resumed["add_generation_prompt"] is False
     assert any(e["event"] == "instantrag_resume" and e["prefill"] == "think_content" for e in events)
+
+
+def test_timeline_summary_of_tool_rounds() -> None:
+    """The HTML timeline shows blocks, batches, cache hits and ignored placeholders."""
+    block = {"event": "instantrag_block", "round": 2, "channel": "reasoning", "reason": "hold",
+             "calls": ["<ADD x1=\"1\" x2=\"2\"/>", "<ADD x1=\"4\" x2=\"5\"/>"], "window_wait_ms": 3.2,
+             "first_call_ms": 100.0, "cut_ms": 140.0, "parallel": False, "wall_ms": 410.0, "sum_ms": 409.0}
+    assert trace_module.summary(block) == (
+        "round=2 channel=reasoning end=hold calls=2 window wait=3.2 ms (first call 100.0 ms, "
+        "cut 140.0 ms) tools serial: wall=410.0 ms sum=409.0 ms")
+    batch = {"event": "tool_batch", "round": 2, "calls": 2, "executed": 1, "cached": 1, "local_errors": 0,
+             "parallel": True, "wall_ms": 205.0, "sum_ms": 204.0, "results": "<RESULTS>…</RESULTS>"}
+    assert trace_module.summary(batch).startswith(
+        "round=2 calls=2 executed=1 cached=1 local errors=0 parallel wall=205.0 ms sum=204.0 ms")
+    cached = {"event": "tool_response", "id": "add-1", "status": None, "duration_ms": 0.0, "cached": True,
+              "results": '<ADD id="add-1">3</ADD>'}
+    assert trace_module.summary(cached) == 'add-1 status=None 0.0 ms cached <ADD id="add-1">3</ADD>'
+    placeholder = {"event": "instantrag_placeholder", "where": "content", "call": '<MUL x1="..." x2="4"/>'}
+    assert trace_module.summary(placeholder) == 'ignored placeholder where=content <MUL x1="..." x2="4"/>'
+    resume = {"event": "instantrag_resume", "mode": "restart", "channel": "content",
+              "fallback": "INSTANTRAG_CONTENT_CALL=restart"}
+    assert trace_module.summary(resume) == "mode=restart channel=content fallback=INSTANTRAG_CONTENT_CALL=restart"
