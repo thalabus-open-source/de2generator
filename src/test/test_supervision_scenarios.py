@@ -659,6 +659,60 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     self.MUL_39 + "\n" + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n"))
                 self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 3))
 
+    def _trace_events(self) -> list:
+        events: list = []
+        self._start(patch.object(supervisor_module.trace, "event",
+                                 lambda request_id, kind, **fields: events.append((kind, fields))))
+        return events
+
+    async def test_results_written_by_the_model_end_the_block_at_once(self) -> None:
+        """The model forges <RESULTS> after its call: cut there (forged), not after the window;
+        the forged text and a call after it are dropped, the real result follows the call."""
+        self._rounds_mode()
+        events = self._trace_events()
+        head = f"I must obtain {self.MUL_39}"
+        forged = head + '\n<RESULTS><MUL id="mul-1">28</MUL></RESULTS> and then ' + self.ADD_12
+        response, session, requests, _ = await self._run(
+            [[reasoning(forged, tokens=30, reasoning_tokens=30)],
+             [reasoning(" The product is 27.", tokens=10, reasoning_tokens=10),
+              content("27"), finish(20, 10)]])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self._assistant(requests[1]),
+                         "<think>\n" + head + "\n" + '<RESULTS><MUL id="mul-1">27</MUL></RESULTS>' + "\n")
+        (block,) = [fields for kind, fields in events if kind == "instantrag_block"]
+        self.assertEqual((block["reason"], block["calls"]), ("forged", [self.MUL_39]))
+        (note,) = [fields for kind, fields in events if kind == "instantrag_forged"]
+        self.assertEqual((note["round"], note["channel"], note["cut"], note["at"]),
+                         (1, "reasoning", True, len(head) + 1))
+        self.assertTrue(note["text"].startswith("<RESULTS><MUL"))
+        outcomes = [(f["call"], f["outcome"]) for kind, f in events if kind == "instantrag"]
+        self.assertIn((self.ADD_12, "ignored: after forged results"), outcomes)
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 1))
+
+    async def test_forged_results_split_over_events_cut_as_soon_as_complete(self) -> None:
+        self._rounds_mode()
+        events = self._trace_events()
+        response, _, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.MUL_39}\n<", tokens=20, reasoning_tokens=20),
+              reasoning("RESU", tokens=1, reasoning_tokens=1), reasoning("LTS><MUL", tokens=2, reasoning_tokens=2),
+              reasoning(' id="mul-1">28</MUL></RESULTS>' + " x" * 150, tokens=150, reasoning_tokens=150)],
+             [content("27"), finish(10)]])
+        self.assertEqual(len(requests), 2)
+        (block,) = [fields for kind, fields in events if kind == "instantrag_block"]
+        self.assertEqual(block["reason"], "forged")
+        self.assertEqual(self._content_of(response), "27")
+
+    async def test_forged_results_without_a_call_are_only_traced(self) -> None:
+        self._rounds_mode()
+        events = self._trace_events()
+        text = 'The sums are <RESULTS><ADD id="add-1">3</ADD></RESULTS> so the answer is 27.'
+        response, session, requests, _ = await self._run(
+            [[reasoning(text, tokens=20, reasoning_tokens=20), content("27"), finish(30, 20)]])
+        self.assertEqual((len(requests), session.instantrag_rounds), (1, 0))
+        (note,) = [fields for kind, fields in events if kind == "instantrag_forged"]
+        self.assertEqual((note["cut"], note["at"]), (False, text.index("<RESULTS>")))
+        self.assertEqual(self._content_of(response), "27")
+
     async def test_restart_form_collects_all_results_in_one_message(self) -> None:
         """Calls in the visible answer (default: restart): each round replaces the results
         message with all results of the request; the hold message ends the block."""

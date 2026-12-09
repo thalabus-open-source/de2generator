@@ -144,6 +144,11 @@ def details(event: dict) -> str:
         return ", ".join(core_fields(event) + [f"call={short(event.get('call'))}"])
     if kind == "instantrag_placeholder":
         return f"Platzhalter ignoriert, where={event.get('where', '–')}, call={short(event.get('call'))}"
+    if kind == "instantrag_forged":
+        action = "Schnitt" if event.get("cut") else "kein Block, kein Schnitt"
+        return (f"Ergebnisse vom Modell gefälscht, Runde {event.get('round', '–')}, "
+                f"{event.get('channel', '–')}, Zeichen {event.get('at', '–')}: {action} | "
+                f"{short(event.get('text'))}")
     if kind == "instantrag_block":
         calls = event.get("calls") or []
         mode = "gleichzeitig" if event.get("parallel") else "seriell"

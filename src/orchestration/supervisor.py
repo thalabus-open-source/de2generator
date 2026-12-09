@@ -46,7 +46,8 @@ from core.constants import (
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
 from instantrag.calls import (
-    HOLD_MESSAGE_RE, CallRegistry, FoundCall, find_calls, is_placeholder, results_line,
+    FORGED_RESULTS_RE, HOLD_MESSAGE_RE, CallRegistry, FoundCall, find_calls, is_placeholder,
+    results_line,
 )
 from instantrag.execution import run_block
 from instantrag.instantrag import (
@@ -145,6 +146,7 @@ class _Attempt:
     thinking_flushed:    bool = False       # reasoning tail already shown once the answer began
     block:               Optional["_Block"] = None  # tool calls collected in this attempt (11.2)
     scan_from:           dict = field(default_factory=lambda: {"reasoning": 0, "content": 0})
+    forged_from:         dict = field(default_factory=lambda: {"reasoning": 0, "content": 0})
     resumed:             bool = False       # continues the previous round (INSTANTRAG_RESUME=continue)
     thinking_start_wall: Optional[float] = None
     thinking_elapsed:    float = 0.0
@@ -171,7 +173,7 @@ class _Block:
     last_end: int                   # end of the last call in its channel's text
     other_len: int                  # length of the other channel when the block began
     done: bool = False
-    reason: str = ""                # hold, channel, end or window
+    reason: str = ""                # hold, channel, end, window or forged
     cut_at: Optional[float] = None
 
 
@@ -462,6 +464,7 @@ class GenerationSupervisor:
             resumed=resumed,
             # content positions refer to accumulated + response text; older text is not scanned
             scan_from={"reasoning": 0, "content": len(self.accumulated_text)},
+            forged_from={"reasoning": 0, "content": len(self.accumulated_text)},
         )
 
     async def _client_gone(self) -> bool:
@@ -737,7 +740,28 @@ class GenerationSupervisor:
         if ">" in event.reasoning or ">" in event.content:
             self._collect_calls(state, "reasoning", state.thinking_text)
             self._collect_calls(state, "content", self.accumulated_text + state.response_text)
+        self._note_forged_results(state)
         return self._block_ended(state)
+
+    def _note_forged_results(self, state: _Attempt) -> None:
+        """<RESULTS> written by the model outside a block (before its first call, or with no
+        call at all): traced, not cut (11.2). After a call of the block _block_ended cuts."""
+        block = state.block
+        for channel, text in (("reasoning", state.thinking_text),
+                              ("content", self.accumulated_text + state.response_text)):
+            if block is not None and channel == block.channel:
+                text = text[:block.calls[0].start]
+            start = state.forged_from[channel]
+            match = FORGED_RESULTS_RE.search(text, start)
+            if match is None:  # keep a short tail: the tag may arrive split over events
+                state.forged_from[channel] = max(start, len(text) - 12)
+                continue
+            state.forged_from[channel] = match.end()
+            self._trace_forged(channel, text, match.start(), cut=False)
+
+    def _trace_forged(self, channel: str, text: str, at: int, cut: bool) -> None:
+        trace.event(self.session.request_id, "instantrag_forged", round=self._registry.round + 1,
+                    channel=channel, at=at, cut=cut, text=text[at:at + 60])
 
     def _collect_calls(self, state: _Attempt, channel: str, text: str) -> None:
         start = state.scan_from[channel]
@@ -746,9 +770,9 @@ class GenerationSupervisor:
             return
         state.scan_from[channel] = found[-1].end
         for call in found:
-            self._consider_call(state, channel, call)
+            self._consider_call(state, channel, call, text)
 
-    def _consider_call(self, state: _Attempt, channel: str, call: FoundCall) -> None:
+    def _consider_call(self, state: _Attempt, channel: str, call: FoundCall, text: str) -> None:
         """Placeholder, unanswerable, already answered or part of the block."""
         session = self.session
         where = "thinking" if channel == "reasoning" else "content"
@@ -772,14 +796,19 @@ class GenerationSupervisor:
         elif block_window() == 0:  # one round per call: the cut follows the first call
             self._trace_instantrag(where, call.raw, None, "ignored: after the cut")
             return
+        elif FORGED_RESULTS_RE.search(text, block.last_end, call.start):
+            # forged results before this call (same event): the block ends there (11.2)
+            self._trace_instantrag(where, call.raw, None, "ignored: after forged results")
+            return
         else:
             block.calls.append(call)
             block.last_at, block.last_end = now, call.end
         self._trace_instantrag(where, call.raw, None, "collected")
 
     def _block_ended(self, state: _Attempt) -> bool:
-        """End of the block (11.2): window 0 right after the first call; otherwise the hold
-        message, a channel switch, or the window after the last call, never inside a tag."""
+        """End of the block (11.2): window 0 right after the first call; otherwise <RESULTS>
+        written by the model, the hold message, a channel switch, or the window after the last
+        call, never inside a tag."""
         block = state.block
         if block is None:
             return False
@@ -790,8 +819,12 @@ class GenerationSupervisor:
             text, other = self.accumulated_text + state.response_text, state.thinking_text
         after = text[block.last_end:]
         reason = ""
+        forged = FORGED_RESULTS_RE.search(after)
         if window == 0:
             reason = "window"
+        elif forged is not None:  # the model wrote results itself: cut now, they are dropped
+            reason = "forged"
+            self._trace_forged(block.channel, text, block.last_end + forged.start(), cut=True)
         elif HOLD_MESSAGE_RE.search(after):
             reason = "hold"
         elif other[block.other_len:].strip():

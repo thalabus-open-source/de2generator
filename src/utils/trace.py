@@ -233,6 +233,10 @@ def summary(event: dict) -> str:
         return f"where={event.get('where')} outcome={event.get('outcome')} {event.get('call')}"
     if kind == "instantrag_placeholder":
         return f"ignored placeholder where={event.get('where')} {event.get('call')}"
+    if kind == "instantrag_forged":
+        action = "cut" if event.get("cut") else "no block, not cut"
+        return (f"forged results round={event.get('round')} channel={event.get('channel')} "
+                f"at={event.get('at')} {action} | {event.get('text')}")
     if kind == "instantrag_block":
         calls = event.get("calls") or []
         return (f"round={event.get('round')} channel={event.get('channel')} end={event.get('reason')} "

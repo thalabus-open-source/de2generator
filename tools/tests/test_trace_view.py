@@ -135,6 +135,8 @@ ROUND_EVENTS = [
      "last_call_ms": 8.0, "cut_ms": 19.5, "window_wait_ms": 11.5, "pre_tool_ms": 0.5, "parallel": True,
      "wall_ms": 209.0,
      "sum_ms": 208.4},
+    {"ms": 232.5, "restart": 0, "attempt": 0, "event": "instantrag_forged", "round": 1,
+     "channel": "reasoning", "at": 41, "cut": False, "text": '<RESULTS><ADD id="add-1">3'},
     {"ms": 233.0, "restart": 0, "attempt": 0, "event": "instantrag_resume", "mode": "continue", "round": 1,
      "channel": "reasoning", "prefill": "think_content"},
 ]
@@ -152,3 +154,5 @@ def test_runden_ereignisse_lesbar(tmp_path):
     assert ("Runde 1, reasoning, Ende=window, 2 Aufruf(e), Fenster-Wartezeit 11.5 ms "
             "(erster Aufruf 5.0 ms, Schnitt 19.5 ms), Schnitt bis Tool-Start 0.5 ms, Tools gleichzeitig") in text
     assert "mode=continue, round=1, channel=reasoning, prefill=think_content" in text
+    assert ("Ergebnisse vom Modell gefälscht, Runde 1, reasoning, Zeichen 41: kein Block, kein Schnitt | "
+            '<RESULTS><ADD id="add-1">3') in text

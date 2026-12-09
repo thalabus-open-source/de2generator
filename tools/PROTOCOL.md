@@ -293,6 +293,9 @@ Unterschiede zu V1 auf einen Blick:
 - Neu ist ein Aufruf, der kein Verweis, kein Platzhalter (11.3) und nicht identisch mit einem
   schon ausgeführten Aufruf dieser Anfrage ist. Ein Block ohne neuen Aufruf löst keine Runde aus.
 - Der Block endet beim frühesten dieser Ereignisse:
+  - das Modell schreibt nach einem Aufruf des Blocks selbst `<RESULTS` (gefälschte Ergebnisse,
+    Grund `forged`); der Text danach entfällt mit dem Schnitt, Aufrufe danach werden nicht
+    gesammelt, das Modell erhält keine Fehlermeldung,
   - der Wartesatz des Prompts ist vollständig,
   - der Kanal wechselt (Ende des Reasonings, Beginn der sichtbaren Antwort),
   - der Stream endet,
@@ -403,11 +406,13 @@ nicht mehr geschnitten.
 
 Mit `--trace` schreibt der Proxy je Runde:
 
-- Blockende mit Grund (Wartesatz, Kanalwechsel, Streamende, Fenster), Zeitpunkt des ersten und
+- Blockende mit Grund (gefälscht, Wartesatz, Kanalwechsel, Streamende, Fenster), Zeitpunkt des ersten und
   letzten Aufrufs, des Schnitts und die Fenster-Wartezeit (vom letzten Aufruf bis zum Schnitt),
 - je Aufruf Start und Ende (ms seit Anfragebeginn) und die Dauer; ein wiederholter Aufruf als
   Cache-Treffer (`cached=true`, Dauer 0),
 - je ignoriertem Platzhalter ein eigenes Ereignis mit dem Aufruf und der Fundstelle,
+- je vom Modell geschriebenem `<RESULTS` ein Ereignis `instantrag_forged` mit Runde, Kanal,
+  Position und Ausschnitt; ohne offenen Block wird nur protokolliert, nicht geschnitten,
 - je Block einen Eintrag mit Runde, Zahl der Aufrufe, Ausführungsart (gleichzeitig/seriell),
   Wandzeit und Summe der Einzeldauern. Die Wandzeit reicht vom Start des ersten bis zum Ende des
   letzten ausgeführten Aufrufs (0 ohne Ausführung); Cache-Treffer und lokale Fehler zählen nicht,

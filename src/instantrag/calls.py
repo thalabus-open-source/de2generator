@@ -41,6 +41,8 @@ _ASSIGNMENT = re.compile(r"[a-z][a-z0-9_]*\s*=")
 _PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
 # The prompts' hold message; once it is complete, the block it follows has ended (section 11.2)
 HOLD_MESSAGE_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the required information", re.I)
+# Only the system writes <RESULTS>; the model writing it forges results (PROTOCOL.md 11.2)
+FORGED_RESULTS_RE = re.compile(r"<\s*RESULTS\b", re.I)
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _MAX_NUMBER_CHARS = 100            # as tools/service.py
 

@@ -349,6 +349,10 @@ def test_timeline_summary_of_tool_rounds() -> None:
     cached = {"event": "tool_response", "id": "add-1", "status": None, "duration_ms": 0.0, "cached": True,
               "results": '<ADD id="add-1">3</ADD>'}
     assert trace_module.summary(cached) == 'add-1 status=None 0.0 ms cached <ADD id="add-1">3</ADD>'
+    forged = {"event": "instantrag_forged", "round": 2, "channel": "reasoning", "at": 41, "cut": True,
+              "text": '<RESULTS><MUL id="mul-1">28'}
+    assert trace_module.summary(forged) == (
+        'forged results round=2 channel=reasoning at=41 cut | <RESULTS><MUL id="mul-1">28')
     placeholder = {"event": "instantrag_placeholder", "where": "content", "call": '<MUL x1="..." x2="4"/>'}
     assert trace_module.summary(placeholder) == 'ignored placeholder where=content <MUL x1="..." x2="4"/>'
     resume = {"event": "instantrag_resume", "mode": "restart", "channel": "content",
