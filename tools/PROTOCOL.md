@@ -409,7 +409,11 @@ Mit `--trace` schreibt der Proxy je Runde:
   Cache-Treffer (`cached=true`, Dauer 0),
 - je ignoriertem Platzhalter ein eigenes Ereignis mit dem Aufruf und der Fundstelle,
 - je Block einen Eintrag mit Runde, Zahl der Aufrufe, Ausführungsart (gleichzeitig/seriell),
-  Wandzeit und Summe der Einzeldauern.
+  Wandzeit und Summe der Einzeldauern. Die Wandzeit reicht vom Start des ersten bis zum Ende des
+  letzten ausgeführten Aufrufs (0 ohne Ausführung); Cache-Treffer und lokale Fehler zählen nicht,
+- Overhead getrennt von Modell und Werkzeugen: `client_ms` (Aufbau des HTTP-Clients) je
+  Anfrage ans Modell und je Block, `pre_tool_ms` (vom Schnitt bis zum Start des ersten Aufrufs)
+  je Block.
 
 ### 11.12 Beispiele
 

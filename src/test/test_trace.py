@@ -184,6 +184,9 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     assert (events[batch_at]["round"], events[batch_at]["executed"], events[batch_at]["cached"]) == (1, 1, 0)
     block_at = first(events, "instantrag_block")
     assert (events[block_at]["reason"], events[block_at]["calls"]) == ("end", [CALL])
+    # Overhead apart from the tools: building the clients, cut to the first tool start
+    assert events[block_at]["pre_tool_ms"] >= 0 and events[batch_at]["client_ms"] >= 0
+    assert all(r["client_ms"] >= 0 for r in requests)
     decisions = [(e["verdict"], e["reason"]) for e in events if e["event"] == "decision"]
     assert decisions == [("resume", "instantrag"), ("complete", None)]
 
@@ -332,14 +335,17 @@ def test_timeline_summary_of_tool_rounds() -> None:
     """The HTML timeline shows blocks, batches, cache hits and ignored placeholders."""
     block = {"event": "instantrag_block", "round": 2, "channel": "reasoning", "reason": "hold",
              "calls": ["<ADD x1=\"1\" x2=\"2\"/>", "<ADD x1=\"4\" x2=\"5\"/>"], "window_wait_ms": 3.2,
-             "first_call_ms": 100.0, "cut_ms": 140.0, "parallel": False, "wall_ms": 410.0, "sum_ms": 409.0}
+             "first_call_ms": 100.0, "cut_ms": 140.0, "pre_tool_ms": 1.5, "parallel": False,
+             "wall_ms": 410.0, "sum_ms": 409.0}
     assert trace_module.summary(block) == (
         "round=2 channel=reasoning end=hold calls=2 window wait=3.2 ms (first call 100.0 ms, "
-        "cut 140.0 ms) tools serial: wall=410.0 ms sum=409.0 ms")
+        "cut 140.0 ms) cut to first tool=1.5 ms tools serial: wall=410.0 ms sum=409.0 ms")
     batch = {"event": "tool_batch", "round": 2, "calls": 2, "executed": 1, "cached": 1, "local_errors": 0,
-             "parallel": True, "wall_ms": 205.0, "sum_ms": 204.0, "results": "<RESULTS>…</RESULTS>"}
+             "parallel": True, "wall_ms": 205.0, "sum_ms": 204.0, "client_ms": 0.1,
+             "results": "<RESULTS>…</RESULTS>"}
     assert trace_module.summary(batch).startswith(
-        "round=2 calls=2 executed=1 cached=1 local errors=0 parallel wall=205.0 ms sum=204.0 ms")
+        "round=2 calls=2 executed=1 cached=1 local errors=0 parallel wall=205.0 ms sum=204.0 ms "
+        "client=0.1 ms")
     cached = {"event": "tool_response", "id": "add-1", "status": None, "duration_ms": 0.0, "cached": True,
               "results": '<ADD id="add-1">3</ADD>'}
     assert trace_module.summary(cached) == 'add-1 status=None 0.0 ms cached <ADD id="add-1">3</ADD>'

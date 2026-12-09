@@ -1123,7 +1123,10 @@ class GenerationSupervisor:
                     first_call_ms=since_start(block.first_at), last_call_ms=since_start(block.last_at),
                     cut_ms=since_start(block.cut_at),
                     window_wait_ms=round(((block.cut_at or block.last_at) - block.last_at) * 1000, 1),
-                    parallel=parallel, wall_ms=outcome.wall_ms, sum_ms=outcome.sum_ms)
+                    pre_tool_ms=(round((outcome.first_start - block.cut_at) * 1000, 1)
+                                 if outcome.first_start is not None and block.cut_at is not None else None),
+                    parallel=parallel, wall_ms=outcome.wall_ms, sum_ms=outcome.sum_ms,
+                    client_ms=outcome.client_ms)
         self._mark_block_cards(block)
         detail = (f"InstantRAG round {outcome.round} — {len(outcome.elements)} result(s), "
                   f"{'parallel' if parallel else 'serial'}, {outcome.wall_ms:.0f} ms; "

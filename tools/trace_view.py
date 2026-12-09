@@ -118,6 +118,8 @@ def details(event: dict) -> str:
                 parts.append(f"{key}={payload[key]}")
         if event.get("retry"):
             parts.append(f"retry={short(event['retry'])}")
+        if event.get("client_ms") is not None:
+            parts.append(f"Client-Aufbau {event['client_ms']} ms")
         return ", ".join(parts)
     if kind == "upstream_end":
         duration = event.get("duration_ms")
@@ -148,13 +150,15 @@ def details(event: dict) -> str:
         return (f"Runde {event.get('round', '–')}, {event.get('channel', '–')}, Ende={event.get('reason', '–')}, "
                 f"{len(calls)} Aufruf(e), Fenster-Wartezeit {event.get('window_wait_ms', '–')} ms "
                 f"(erster Aufruf {event.get('first_call_ms', '–')} ms, Schnitt {event.get('cut_ms', '–')} ms), "
+                f"Schnitt bis Tool-Start {event.get('pre_tool_ms', '–')} ms, "
                 f"Tools {mode}: Wandzeit {event.get('wall_ms', '–')} ms vs. Summe {event.get('sum_ms', '–')} ms")
     if kind == "tool_batch":
         mode = "gleichzeitig" if event.get("parallel") else "seriell"
         return (f"Runde {event.get('round', '–')}: {event.get('calls', '–')} Ergebnis(se), "
                 f"{event.get('executed', '–')} ausgeführt, {event.get('cached', '–')} Cache-Treffer, "
                 f"{event.get('local_errors', '–')} lokale Fehler; {mode}, Wandzeit {event.get('wall_ms', '–')} ms "
-                f"vs. Summe {event.get('sum_ms', '–')} ms | {short(event.get('results'), TEXT_CHARS)}")
+                f"vs. Summe {event.get('sum_ms', '–')} ms, Client-Aufbau {event.get('client_ms', '–')} ms "
+                f"| {short(event.get('results'), TEXT_CHARS)}")
     if kind == "instantrag_resume":
         extra = [f"{key}={event[key]}" for key in ("mode", "round", "channel", "prefill", "content_call",
                                                     "cut", "continue_final", "prefix_chars")

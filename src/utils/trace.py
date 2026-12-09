@@ -129,14 +129,19 @@ def set_attempt(request_id: Optional[str], *, restart: int, attempt: int, reason
 
 
 def upstream_request(request_id: Optional[str], url: str, payload: dict,
-                     retry: Optional[str] = None) -> None:
-    """The exact payload sent upstream, with the attempt's reason and endpoint source."""
+                     retry: Optional[str] = None, client_ms: Optional[float] = None) -> None:
+    """The exact payload sent upstream, with the attempt's reason and endpoint source.
+
+    ``client_ms``: time spent building the HTTP client before the send (overhead, not LLM).
+    """
     trace = _traces.get(request_id or "")
     if trace is None:
         return
     fields: dict[str, Any] = {**trace.request_info, "url": url, "payload": payload}
     if retry:
         fields["retry"] = retry
+    if client_ms is not None:
+        fields["client_ms"] = client_ms
     event(request_id, "upstream_request", **fields)
 
 
@@ -213,7 +218,8 @@ def summary(event: dict) -> str:
     if kind == "upstream_request":
         roles = ",".join(str(m.get("role")) for m in (event.get("payload") or {}).get("messages") or []
                          if isinstance(m, dict))
-        return f"reason={event.get('reason')} roles=[{roles}] url={event.get('url')}"
+        client = f" client={event['client_ms']} ms" if event.get("client_ms") is not None else ""
+        return f"reason={event.get('reason')} roles=[{roles}] url={event.get('url')}{client}"
     if kind == "upstream_end":
         usage = event.get("usage") or {}
         seconds = (event.get("duration_ms") or 0) / 1000
@@ -232,13 +238,15 @@ def summary(event: dict) -> str:
         return (f"round={event.get('round')} channel={event.get('channel')} end={event.get('reason')} "
                 f"calls={len(calls)} window wait={event.get('window_wait_ms')} ms "
                 f"(first call {event.get('first_call_ms')} ms, cut {event.get('cut_ms')} ms) "
+                f"cut to first tool={event.get('pre_tool_ms')} ms "
                 f"tools {'parallel' if event.get('parallel') else 'serial'}: wall={event.get('wall_ms')} ms "
                 f"sum={event.get('sum_ms')} ms")
     if kind == "tool_batch":
         return (f"round={event.get('round')} calls={event.get('calls')} executed={event.get('executed')} "
                 f"cached={event.get('cached')} local errors={event.get('local_errors')} "
                 f"{'parallel' if event.get('parallel') else 'serial'} wall={event.get('wall_ms')} ms "
-                f"sum={event.get('sum_ms')} ms | {str(event.get('results') or '')[:120]}")
+                f"sum={event.get('sum_ms')} ms client={event.get('client_ms')} ms "
+                f"| {str(event.get('results') or '')[:120]}")
     if kind == "instantrag_resume":
         fields = ("mode", "round", "channel", "prefill", "content_call", "fallback")
         return " ".join(f"{key}={event[key]}" for key in fields if event.get(key) not in (None, ""))

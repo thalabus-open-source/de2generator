@@ -7,6 +7,7 @@ per-call errors and the trace events (tool_request/tool_response with cached, to
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -100,6 +101,34 @@ def test_calls_run_at_once_or_one_after_the_other(service, recorder, parallel):
     (batch,) = recorder.of("tool_batch")
     assert batch["parallel"] is parallel and batch["executed"] == 2 and batch["cached"] == 0
     assert batch["results"] == outcome.line
+
+
+def test_wall_time_leaves_out_building_the_client(service, recorder, monkeypatch):
+    """wall_ms: first start to last end of the calls; building the client is client_ms."""
+    from utils.tls import shared_ssl_context
+    factory, seen = httpx.AsyncClient, []
+
+    def slow(**options):
+        seen.append(options.get("verify"))
+        time.sleep(0.15)  # like loading a CA bundle
+        return factory(**options)
+
+    monkeypatch.setattr(httpx, "AsyncClient", slow)
+    outcome = run(CallRegistry(), TWO_ADDS, backend="http", parallel=True)
+    assert seen == [shared_ssl_context()], "one client per block, with the shared context"
+    assert outcome.client_ms >= 140
+    assert DELAY * 1000 * 0.9 <= outcome.wall_ms < 1.5 * DELAY * 1000
+    assert outcome.first_start is not None
+    (batch,) = recorder.of("tool_batch")
+    assert (batch["client_ms"], batch["wall_ms"]) == (outcome.client_ms, outcome.wall_ms)
+
+
+def test_mock_has_no_client_and_cache_only_blocks_no_wall_time(recorder):
+    registry = CallRegistry()
+    first = run(registry, TWO_ADDS, backend="mock")
+    assert first.client_ms is None and first.wall_ms >= 0
+    again = run(registry, TWO_ADDS, backend="mock")
+    assert (again.wall_ms, again.sum_ms, again.first_start) == (0.0, 0.0, None)
 
 
 def test_trace_marks_cache_hits_with_zero_duration(service, recorder):
