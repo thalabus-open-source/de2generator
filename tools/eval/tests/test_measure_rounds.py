@@ -73,7 +73,11 @@ def test_run_all_stops_on_a_wrong_condition_and_on_errors(tmp_path):
         output = mr.Output(f"t{run.index}{code}", tmp_path)
         assert mr.run_all([run], lambda r, p: result, {"P1": "", "V2": ""}, output, max_requests=10,
                           trace_lookup=lambda rid: path, remember=lambda q: None, say=said.append) == code
+    rows = [line for path in tmp_path.glob("t*.csv")
+            for line in path.read_text(encoding="utf-8").splitlines()[1:]]
+    assert rows and all(row.startswith("S6-Pilot,") for row in rows), "jede Zeile als Pilot gekennzeichnet"
     output = mr.Output("budget", tmp_path)
     assert mr.run_all([good], lambda r, p: {}, {}, output, max_requests=3, say=said.append,
                       remember=lambda q: None) == 1
     assert said[-1].startswith("Stopp vor Lauf")
+    assert "PILOT" in output.finish() and "Hauptmessung" in output.table_path.read_text(encoding="utf-8")

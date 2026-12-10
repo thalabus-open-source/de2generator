@@ -20,6 +20,11 @@ begrenzt die LLM-Anfragen (gezählt aus den Traces); ein Lauf beginnt nur, wenn 
 Ausgabe: eine CSV-Zeile je Lauf und eine Tabelle je Bedingung in tools/eval/results/ (nicht
 versioniert), die Tabelle auch auf der Konsole. Token und Gateway-Adresse erscheinen nirgends.
 
+S6 ist ein PILOT (results/README.md): Die Daten dienen der Varianzschätzung und Fallzahlplanung
+und gehen nicht in die Hauptmessung ein. Jede CSV-Zeile trägt deshalb die Spalte studie
+(Standard S6-Pilot), die Tabelle einen Hinweis im Kopf; die Hauptmessung läuft mit eigenem
+--studie und eigenem --seed.
+
 Aufruf im Repo-Root (de²generator mit --instantrag --trace, Tool-Dienst mit TOOL_DELAY_MS=0):
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --dry-run
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --model qwen-4.0-35b
@@ -54,6 +59,9 @@ DEFAULT_MODEL = "qwen-4.0-35b"
 DEFAULT_N = 5
 DEFAULT_SEED = 20261209
 DEFAULT_MAX_REQUESTS = 155
+DEFAULT_STUDY = "S6-Pilot"
+PILOT_NOTE = ("PILOT: Daten nur zur Varianzschätzung und Fallzahlplanung, gehen nicht in die "
+              "Hauptmessung ein (tools/eval/results/README.md).")
 RUN_RESERVE = 4                # ein Lauf beginnt nur mit so vielen freien Anfragen
 AGENT_NAME = "eval-measure-rounds"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -67,7 +75,7 @@ HOLD_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the required inform
 FIRST_FORMS = ("initial", "instantrag", "instantrag:continue")
 
 FIELDS = [
-    "lauf", "block", "bedingung", "prompt", "form", "fenster", "request_id", "frage", "erwartet",
+    "studie", "lauf", "block", "bedingung", "prompt", "form", "fenster", "request_id", "frage", "erwartet",
     "antwort", "korrekt", "nur_wartesatz", "gesamt_ms", "llm_anfragen", "runden", "recoveries",
     "gruende", "calls_je_block", "runde1_gebuendelt", "formen", "rueckfaelle", "forged",
     "platzhalter", "cache_treffer", "llm_ms", "overhead_ms", "client_ms", "pre_tool_ms",
@@ -332,8 +340,9 @@ def table(rows: list[dict]) -> str:
 class Output:
     """CSV und Tabelle in results/, die CSV-Zeilen sofort geschrieben (ein Abbruch verliert nichts)."""
 
-    def __init__(self, stem: str, directory: Path = RESULTS_DIR):
+    def __init__(self, stem: str, directory: Path = RESULTS_DIR, study: str = DEFAULT_STUDY):
         directory.mkdir(parents=True, exist_ok=True)
+        self.study = study
         self.csv_path = directory / f"{stem}.csv"
         self.table_path = directory / f"{stem}.md"
         self.rows: list[dict] = []
@@ -341,12 +350,15 @@ class Output:
             csv.DictWriter(handle, FIELDS).writeheader()
 
     def add(self, row: dict) -> None:
+        row = {**row, "studie": self.study}
         self.rows.append(row)
         with self.csv_path.open("a", newline="", encoding="utf-8") as handle:
             csv.DictWriter(handle, FIELDS, extrasaction="ignore").writerow(row)
 
     def finish(self) -> str:
-        text = table(self.rows)
+        text = f"# {self.study}\n\n" + table(self.rows)
+        if "pilot" in self.study.lower():
+            text = f"# {self.study}\n\n{PILOT_NOTE}\n\n" + table(self.rows)
         self.table_path.write_text(text + "\n", encoding="utf-8")
         return text
 
@@ -431,6 +443,7 @@ def from_traces(paths: list[str], output: Output, say: Callable[[str], None] = p
 def dry_run_text(runs: list[Run], args: argparse.Namespace) -> str:
     estimate_low = sum(3 if run.condition.window else 4 for run in runs)
     lines = [
+        f"Studie: {args.studie}" + (f" – {PILOT_NOTE}" if "pilot" in args.studie.lower() else ""),
         f"Plan: {len(runs)} Läufe = {len(CONDITIONS)} Bedingungen × n={args.n}, Seed {args.seed}, "
         f"Modell {args.model}",
         f"LLM-Anfragen: etwa {estimate_low} ohne Recoveries (3 je Lauf mit Fenster 200, 4 mit 0); "
@@ -451,6 +464,8 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument("--n", type=int, default=DEFAULT_N, help="Läufe je Bedingung (Blöcke)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--max-requests", type=int, default=DEFAULT_MAX_REQUESTS)
+    parser.add_argument("--studie", default=DEFAULT_STUDY,
+                        help=f"Kennzeichnung jeder Zeile (Standard {DEFAULT_STUDY}: Pilot, nicht Hauptmessung)")
     parser.add_argument("--dry-run", action="store_true", help="nur Plan und Fragen, keine Anfrage")
     parser.add_argument("--from-traces", nargs="+", metavar="PFAD", help="Traces auswerten, keine Anfrage")
     return parser.parse_args(argv)
@@ -463,7 +478,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if args.from_traces:
-        output = Output(f"measure_rounds_traces_{stamp}")
+        output = Output(f"measure_rounds_traces_{stamp}", study=args.studie)
         from_traces(args.from_traces, output)
         print(output.finish())
         print(f"\nCSV: {dc.shown_path(output.csv_path)}")
@@ -483,7 +498,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if problem:
         print(f"Fehler: {problem}", file=sys.stderr)
         return 2
-    output = Output(f"measure_rounds_{stamp}")
+    output = Output(f"measure_rounds_{stamp}", study=args.studie)
     code = run_all(runs, console_sender(config, args.model), prompts, output, max_requests=args.max_requests)
     print()
     print(output.finish())

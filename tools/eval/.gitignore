@@ -1,4 +1,6 @@
 # Ergebnisse der Modellvergleiche (enthalten Modellantworten), nicht versionieren
-results/
+results/*
+# nur die README (Kennzeichnung der Ergebnisse, z. B. S6 als Pilot) wird versioniert
+!results/README.md
 __pycache__/
 .pytest_cache/
