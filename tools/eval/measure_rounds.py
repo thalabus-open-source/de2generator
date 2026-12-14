@@ -31,6 +31,18 @@ in der CSV. Die Tabelle wertet nur gültige Läufe aus; verletzte und abgebroche
 fehler) bleiben in der CSV und werden je Bedingung getrennt gezählt. --table baut die Tabelle
 einer vorhandenen CSV neu, --conditions fährt nur einen Teil der Bedingungen.
 
+Auswertung je Lauf:
+    korrekt               die erwartete Zahl steht in der Antwort
+    wartesatz_und_antwort dazu steht der Wartesatz in der Antwort; zählt nicht als sauber korrekt
+    protokolltreu         ADD(a, b) und ADD(c, d), danach MUL mit den beiden Tool-Werten, alle
+                          Calls im Reasoning; sonst nennt abweichungen, was fehlte: Call im Content,
+                          MUL ohne ADD, falsche Operanden, DEP, Tool-Fehler, ADD fehlt, MUL fehlt,
+                          fremder Call (ein wiederholter identischer Call ist keine Abweichung)
+    forged                vom Modell geschriebenes <RESULTS bei offenem Block (geschnitten)
+    results_erwaehnt      <RESULTS ohne offenen Block (nur im Trace, kein Schnitt)
+--table nimmt die Messwerte aus der CSV und leitet diese Spalten aus den Traces neu ab (ältere
+CSVs haben sie nicht, und forged zählte dort auch Erwähnungen); ohne Trace steht „?“.
+
 Aufruf im Repo-Root (de²generator mit --instantrag --trace, Tool-Dienst mit TOOL_DELAY_MS=0):
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --dry-run
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --model qwen-4.0-35b
@@ -49,6 +61,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -81,11 +94,17 @@ REPLAY_MS = 2000               # erste Antwort ohne Reasoning und schneller: Ver
 QUESTION_RE = re.compile(r"\(\s*(\d+)\s*\+\s*(\d+)\s*\)\s*[*×x]\s*\(\s*(\d+)\s*\+\s*(\d+)\s*\)")
 HOLD_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the required information", re.I)
 FIRST_FORMS = ("initial", "instantrag", "instantrag:continue")
+ELEMENT_VALUE_RE = re.compile(r">([^<]*)</")
+DEVIATIONS = ("Call im Content", "MUL ohne ADD", "falsche Operanden", "DEP", "Tool-Fehler", "ADD fehlt",
+              "MUL fehlt", "fremder Call")
+# Spalten, die --table aus dem Trace neu ableitet (die übrigen Messwerte kommen aus der CSV)
+EVALUATION = ("wartesatz_und_antwort", "protokolltreu", "abweichungen", "forged", "results_erwaehnt")
 
 FIELDS = [
     "studie", "lauf", "block", "bedingung", "prompt", "form", "fenster", "request_id", "frage", "erwartet",
-    "antwort", "korrekt", "nur_wartesatz", "gesamt_ms", "llm_anfragen", "runden", "recoveries",
-    "gruende", "calls_je_block", "runde1_gebuendelt", "formen", "rueckfaelle", "forged",
+    "antwort", "korrekt", "nur_wartesatz", "wartesatz_und_antwort", "protokolltreu", "abweichungen",
+    "gesamt_ms", "llm_anfragen", "runden", "recoveries",
+    "gruende", "calls_je_block", "runde1_gebuendelt", "formen", "rueckfaelle", "forged", "results_erwaehnt",
     "platzhalter", "cache_treffer", "llm_ms", "overhead_ms", "client_ms", "pre_tool_ms",
     "fenster_wartezeit_ms", "tool_wand_ms", "tool_summe_ms", "deltas_reasoning", "deltas_content",
     "deltas_je_runde", "prompt_tokens", "cached_tokens", "completion_tokens", "replay_verdacht",
@@ -231,6 +250,79 @@ def _detect_prompt(system: str) -> str:
     return "anderer"
 
 
+def _number(text: object) -> Optional[Decimal]:
+    try:
+        return Decimal(str(text).strip())
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def protocol_deviations(events: list[dict], question: str) -> Optional[list[str]]:
+    """Abweichungen vom erwarteten Ablauf für (a + b) * (c + d): ADD(a, b) und ADD(c, d), danach MUL
+    mit den beiden Tool-Werten, alle Calls im Reasoning. Leere Liste = protokolltreu; None, wenn die
+    Frage nicht dieses Muster hat.
+
+    Quellen: ausgeführte Calls aus tool_request (Argumente nach <DEP>), Kanal und geschriebene Tags
+    aus instantrag_block, Fehler-Elemente aus tool_response. Ein Tool-Wert gilt erst nach seiner Runde
+    (tool_batch). „MUL ohne ADD“: vor dem MUL lagen noch nicht zwei ADD-Ergebnisse vor (auch ADD und
+    MUL im selben Block); ein ADD mit falschen Operanden zählt dabei mit und steht unter „falsche
+    Operanden“. Wiederholte identische Calls (Cache-Treffer) sind keine Abweichung."""
+    match = QUESTION_RE.search(question or "")
+    if match is None:
+        return None
+    a, b, c, d = (Decimal(group) for group in match.groups())
+    pairs = (tuple(sorted((a, b))), tuple(sorted((c, d))))
+    found: set = set()
+    published: dict = {}      # erwartetes Summanden-Paar -> Tool-Wert, sobald seine Runde fertig ist
+    pending: dict = {}        # ID -> Summanden der ADD-Aufrufe der laufenden Runde
+    values: dict = {}         # ID -> Zahl aus der Tool-Antwort
+    added = 0                 # veröffentlichte ADD-Ergebnisse, auch mit falschen Operanden
+    multiplied = False
+    for event in events:
+        kind = event.get("event")
+        if kind == "instantrag_block":
+            if event.get("channel") == "content":
+                found.add("Call im Content")
+            if any("<DEP>" in str(raw) for raw in event.get("calls") or []):
+                found.add("DEP")
+        elif kind == "tool_request":
+            numbers = [_number(value) for value in (event.get("arguments") or {}).values()]
+            operands = tuple(sorted(numbers)) if None not in numbers else None
+            if event.get("name") == "ADD":
+                pending[event.get("id")] = operands
+                if operands not in pairs:
+                    found.add("falsche Operanden")
+            elif event.get("name") == "MUL":
+                multiplied = True
+                if added < len(set(pairs)):
+                    found.add("MUL ohne ADD")
+                if operands != tuple(sorted(published.get(pair, pair[0] + pair[1]) for pair in pairs)):
+                    found.add("falsche Operanden")
+            else:
+                found.add("fremder Call")
+        elif kind == "tool_response":
+            element = str(event.get("results") or "")
+            if ' error="' in element:
+                found.add("Tool-Fehler")
+            elif event.get("id") in pending:
+                value = ELEMENT_VALUE_RE.search(element)
+                number = _number(value.group(1)) if value else None
+                if number is not None:
+                    values[event["id"]] = number
+        elif kind == "tool_batch":
+            for tool_id, operands in pending.items():
+                if tool_id in values:
+                    added += 1
+                    if operands in pairs:
+                        published.setdefault(operands, values[tool_id])
+            pending.clear()
+    if not all(pair in published for pair in pairs):
+        found.add("ADD fehlt")
+    if not multiplied:
+        found.add("MUL fehlt")
+    return [label for label in DEVIATIONS if label in found]
+
+
 def measure(events: list[dict]) -> dict:
     """Die Messwerte eines Laufs aus seinen Trace-Ereignissen (ohne upstream_sse)."""
     of = lambda kind: [e for e in events if e.get("event") == kind]  # noqa: E731
@@ -274,14 +366,21 @@ def measure(events: list[dict]) -> dict:
     # Die Bedingung gilt nicht mehr, wenn das Backend die Fortsetzung ablehnte (4xx-Rückfall)
     violation = next((str(r["fallback"]) for r in resumes
                       if str(r.get("fallback") or "").startswith("continuation rejected")), "")
+    hold = bool(HOLD_RE.search(answer))
+    right = expected is not None and expected in answer_numbers(answer)
+    deviations = protocol_deviations(events, question)
+    forged = of("instantrag_forged")
     return {
         "request_id": stats.get("request_id", ""),
         "prompt": _detect_prompt(system),
         "frage": question,
         "erwartet": expected if expected is not None else "",
         "antwort": answer.strip().replace("\n", " ")[:300],
-        "korrekt": int(expected in answer_numbers(answer)) if expected is not None else "",
-        "nur_wartesatz": int(bool(HOLD_RE.search(answer)) and expected not in answer_numbers(answer)),
+        "korrekt": int(right) if expected is not None else "",
+        "nur_wartesatz": int(hold and not right),
+        "wartesatz_und_antwort": int(hold and right) if expected is not None else "",
+        "protokolltreu": int(not deviations) if deviations is not None else "",
+        "abweichungen": "|".join(deviations or []),
         "gesamt_ms": round(response.get("ms", 0.0), 1),
         "llm_anfragen": len(requests),
         "runden": len(blocks),
@@ -292,7 +391,8 @@ def measure(events: list[dict]) -> dict:
         "formen": "|".join(":".join(str(r[k]) for k in ("mode", "content_call") if r.get(k))
                            + (f"!{r['fallback']}" if r.get("fallback") else "") for r in resumes),
         "rueckfaelle": sum(1 for r in resumes if r.get("fallback")),
-        "forged": len(of("instantrag_forged")),
+        "forged": sum(1 for e in forged if e.get("cut")),
+        "results_erwaehnt": sum(1 for e in forged if not e.get("cut")),
         "platzhalter": len(of("instantrag_placeholder")),
         "cache_treffer": sum(1 for e in of("tool_response") if e.get("cached")),
         "llm_ms": round(llm_ms, 1),
@@ -332,6 +432,29 @@ def _count(rows: list[dict], key: str) -> int:
     return sum(int(row[key]) for row in rows if str(row.get(key, "")).strip().lstrip("-").isdigit())
 
 
+def _flag(row: dict, key: str) -> str:
+    value = row.get(key)
+    return "" if value is None else str(value).strip()
+
+
+def _clean(rows: list[dict]) -> int:
+    """Sauber korrekt: richtige Zahl ohne Wartesatz in der Antwort."""
+    return sum(1 for row in rows if _flag(row, "korrekt") == "1" and _flag(row, "wartesatz_und_antwort") != "1")
+
+
+def _ratio(rows: list[dict], key: str) -> str:
+    """„treffer/bekannt“; Zeilen ohne Wert (kein Trace) als „?“ dahinter."""
+    known = [row for row in rows if _flag(row, key) in ("0", "1")]
+    text = f"{sum(1 for row in known if _flag(row, key) == '1')}/{len(known)}"
+    return text if len(known) == len(rows) else f"{text} (? {len(rows) - len(known)})"
+
+
+def _total(rows: list[dict], key: str) -> str:
+    """Summe, oder „?“, sobald einer Zeile der Wert fehlt (ältere CSV ohne Trace)."""
+    values = [_flag(row, key) for row in rows]
+    return "?" if any(not value.isdigit() for value in values) else str(sum(int(v) for v in values))
+
+
 def counts_as_measured(row: dict) -> bool:
     """Nur gültige Läufe: ohne Fehler (Abbruch) und ohne verletzte Bedingung."""
     return not str(row.get("fehler") or "").strip() and str(row.get("bedingung_verletzt") or "0") != "1"
@@ -340,7 +463,8 @@ def counts_as_measured(row: dict) -> bool:
 def table(rows: list[dict]) -> str:
     """Eine Zeile je Bedingung: Mediane und Summen nur über gültige Läufe; verletzte und
     abgebrochene Läufe getrennt gezählt."""
-    header = ("| Bedingung | n | verletzt | abgebrochen | korrekt | R1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged "
+    header = ("| Bedingung | n | verletzt | abgebrochen | sauber korrekt | Wartesatz + Antw. | protokolltreu "
+              "| R1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged | RESULTS erwähnt "
               "| gesamt s | LLM s | Overhead s | Fenster ms | Tool-Wand ms | Deltas R | Replay? |")
     lines = [header, "|" + "---|" * (header.count("|") - 1)]
     groups: dict[str, list[dict]] = {}
@@ -353,14 +477,39 @@ def table(rows: list[dict]) -> str:
         violated = sum(1 for row in everything if not str(row.get("fehler") or "").strip()
                        and str(row.get("bedingung_verletzt") or "0") == "1")
         lines.append(
-            f"| {name} | {len(group)} | {violated} | {aborted} | {_count(group, 'korrekt')}/{len(group)} "
+            f"| {name} | {len(group)} | {violated} | {aborted} | {_clean(group)}/{len(group)} "
+            f"| {_count(group, 'wartesatz_und_antwort')} | {_ratio(group, 'protokolltreu')} "
             f"| {_count(group, 'runde1_gebuendelt')}/{len(group)} | {_median(group, 'runden')} "
             f"| {_mean(group, 'llm_anfragen')} | {_count(group, 'recoveries')} | {_count(group, 'rueckfaelle')} "
-            f"| {_count(group, 'forged')} | {_median(group, 'gesamt_ms', 1000)} | {_median(group, 'llm_ms', 1000)} "
+            f"| {_total(group, 'forged')} | {_total(group, 'results_erwaehnt')} "
+            f"| {_median(group, 'gesamt_ms', 1000)} | {_median(group, 'llm_ms', 1000)} "
             f"| {_median(group, 'overhead_ms', 1000)} | {_median(group, 'fenster_wartezeit_ms')} "
             f"| {_median(group, 'tool_wand_ms')} | {_median(group, 'deltas_reasoning')} "
             f"| {_count(group, 'replay_verdacht')} |")
     return "\n".join(lines)
+
+
+def run_notes(rows: list[dict]) -> list[str]:
+    """Je auffälligem Lauf eine Zeile: Abbruch, verletzte Bedingung, Antwort, Abweichungen, forged."""
+    lines = []
+    for row in rows:
+        notes = []
+        error = str(row.get("fehler") or "").strip()
+        if error:
+            notes.append(f"abgebrochen ({error[:80]})")
+        if _flag(row, "bedingung_verletzt") == "1":
+            notes.append("Bedingung verletzt")
+        if _flag(row, "korrekt") == "0":
+            notes.append("nur Wartesatz" if _flag(row, "nur_wartesatz") == "1" else "nicht korrekt")
+        if _flag(row, "wartesatz_und_antwort") == "1":
+            notes.append("Wartesatz + Antwort")
+        if _flag(row, "abweichungen"):
+            notes.append(_flag(row, "abweichungen").replace("|", ", "))
+        if _flag(row, "forged").isdigit() and int(_flag(row, "forged")) > 0:
+            notes.append(f"forged {_flag(row, 'forged')}")
+        if notes:
+            lines.append(f"- Lauf {row.get('lauf') or '?'} ({row.get('bedingung') or '?'}): " + "; ".join(notes))
+    return lines
 
 
 class Output:
@@ -387,19 +536,50 @@ class Output:
         return text
 
 
-def table_text(rows: list[dict], study: str) -> str:
+LEGEND = ("Ausgewertet nur gültige Läufe; verletzte Bedingung (4xx-Rückfall) und Abbrüche stehen in der CSV "
+          "und hier getrennt. sauber korrekt = richtige Zahl ohne Wartesatz in der Antwort; protokolltreu = "
+          "ADD(a, b), ADD(c, d), danach MUL mit den Tool-Werten, alle Calls im Reasoning; forged = "
+          "geschnittenes `<RESULTS` bei offenem Block; RESULTS erwähnt = `<RESULTS` ohne offenen Block "
+          "(nur im Trace).")
+
+
+def table_text(rows: list[dict], study: str, source: str = "") -> str:
     note = f"{PILOT_NOTE}\n\n" if "pilot" in study.lower() else ""
-    return (f"# {study}\n\n{note}Ausgewertet nur gültige Läufe; verletzte Bedingung (4xx-Rückfall) und "
-            f"Abbrüche stehen in der CSV und hier getrennt.\n\n" + table(rows))
+    notes = run_notes(rows)
+    listing = "\n\nAuffällige Läufe:\n\n" + "\n".join(notes) if notes else ""
+    return f"# {study}\n\n{note}{source}{LEGEND}\n\n" + table(rows) + listing
 
 
-def retable(csv_path: Path) -> Path:
-    """Die Tabelle einer vorhandenen CSV neu bauen (ohne Anfragen); die CSV bleibt unverändert."""
+def reevaluate(row: dict, trace_root: Path = TRACE_ROOT) -> tuple[dict, bool]:
+    """Die Spalten aus EVALUATION einer CSV-Zeile neu ableiten, nur im Speicher: aus dem Trace der
+    Anfrage, sonst Wartesatz + Antwort aus der Antwort in der CSV. Ältere CSVs zählten unter forged
+    auch Erwähnungen; ohne Trace bleibt forged dort offen. Rückgabe: Zeile, Trace gefunden."""
+    row = dict(row)
+    path = find_trace(row["request_id"], trace_root, wait=0) if row.get("request_id") else None
+    if path is not None:
+        measured = measure(read_trace(path))
+        row.update({key: measured[key] for key in EVALUATION})
+        return row, True
+    if "results_erwaehnt" not in row:
+        row["forged"] = row["results_erwaehnt"] = ""
+    if not _flag(row, "wartesatz_und_antwort") and _flag(row, "korrekt") in ("0", "1"):
+        row["wartesatz_und_antwort"] = int(_flag(row, "korrekt") == "1"
+                                           and bool(HOLD_RE.search(row.get("antwort") or "")))
+    return row, False
+
+
+def retable(csv_path: Path, trace_root: Path = TRACE_ROOT) -> Path:
+    """Die Tabelle einer vorhandenen CSV neu bauen (ohne Anfragen): Messwerte aus der CSV, die
+    Auswertungsspalten neu aus den Traces (reevaluate); die CSV bleibt unverändert."""
     with csv_path.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
+        evaluated = [reevaluate(row, trace_root) for row in csv.DictReader(handle)]
+    rows = [row for row, _ in evaluated]
+    traced = sum(1 for _, found in evaluated if found)
     study = next((row.get("studie") for row in rows if row.get("studie")), DEFAULT_STUDY)
+    source = (f"Neu gebaut mit --table: Messwerte aus der CSV (unverändert), Auswertungsspalten aus "
+              f"{traced} von {len(rows)} Traces neu abgeleitet.\n\n")
     table_path = csv_path.with_suffix(".md")
-    table_path.write_text(table_text(rows, study) + "\n", encoding="utf-8")
+    table_path.write_text(table_text(rows, study, source) + "\n", encoding="utf-8")
     return table_path
 
 
@@ -442,11 +622,14 @@ def run_all(runs: list[Run], send: Sender, prompts: dict, output: Output, *, max
             return 1
         output.add(row)
         mark = "✓" if row["korrekt"] == 1 else "✗"
+        if row["wartesatz_und_antwort"] == 1:
+            mark += " Wartesatz + Antwort"
         if row["bedingung_verletzt"]:
             mark += " Bedingung verletzt (" + row["verletzung"] + ", nicht ausgewertet)"
+        deviations = f" | {row['abweichungen'].replace('|', ', ')}" if row["abweichungen"] else ""
         say(f"[{run.index}/{len(runs)}] {run.condition.name:<18} {mark} {row['antwort'][:50]!r} "
             f"| {row['llm_anfragen']} Anfr., {row['runden']} Runden, {row['gesamt_ms'] / 1000:.1f} s "
-            f"| gesamt {used_requests} Anfr.")
+            f"| gesamt {used_requests} Anfr.{deviations}")
     return 0
 
 

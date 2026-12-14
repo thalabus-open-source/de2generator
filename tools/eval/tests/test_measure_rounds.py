@@ -1,8 +1,11 @@
 """measure_rounds: Plan, Auswertung eines Traces und Abbruchregeln – ohne LLM, ohne Netz."""
 
+import csv
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -121,6 +124,134 @@ def test_table_counts_violated_and_aborted_runs_apart(tmp_path):
     output = mr.Output("run", tmp_path)
     output.add(aborted)
     before = csv_path.read_text(encoding="utf-8")
-    table = mr.retable(csv_path).read_text(encoding="utf-8")
+    table = mr.retable(csv_path, trace_root=tmp_path).read_text(encoding="utf-8")
     assert "PILOT" in table and "| P1-continue-w200 | 0 | 0 | 1 | 0/0 |" in table
     assert csv_path.read_text(encoding="utf-8") == before, "die CSV bleibt unverändert"
+
+
+# --- Auswertung: forged, protokolltreu, Wartesatz + Antwort ------------------------------------
+
+QUESTION = "What is (12 + 7) * (3 + 5)?"
+HOLD = "One moment, please. Retrieving the required information."
+
+
+def call(name, x1, x2, value="tool"):
+    """(geschriebener Tag, Name, Argumente nach <DEP>, Tool-Wert); value None = lokaler Fehler."""
+    if value == "tool":
+        value = int(x1) + int(x2) if name == "ADD" else int(x1) * int(x2)
+    return f'<{name} x1="{x1}" x2="{x2}"/>', name, {"x1": str(x1), "x2": str(x2)}, value
+
+
+def rounds_trace(rounds, answer="(12 + 7) * (3 + 5) = 19 * 8 = 152", forged=(), request_id="r2"):
+    """Trace der Frage (12 + 7) * (3 + 5); rounds = [(Kanal, [call(...), ...]), ...] in der Reihenfolge
+    der echten Ereignisse: tool_request, tool_response, tool_batch, instantrag_block."""
+    events = [{"event": "client_request", "ms": 0.1, "body": {"messages": [{"role": "user", "content": QUESTION}]}}]
+    for number, (channel, calls) in enumerate(rounds, 1):
+        ids = [f"{name.lower()}-{number}{index}" for index, (_, name, _, _) in enumerate(calls)]
+        for tool_id, (_, name, arguments, value) in zip(ids, calls):
+            if value is not None:
+                events.append({"event": "tool_request", "id": tool_id, "name": name, "arguments": arguments})
+        for tool_id, (_, name, _, value) in zip(ids, calls):
+            element = (f'<{name} id="{tool_id}">{value}</{name}>' if value is not None else
+                       f'<{name} id="{tool_id}" error="invalid_arguments">DEP is ambiguous, use the numbers '
+                       f'from RESULTS</{name}>')
+            events.append({"event": "tool_response", "id": tool_id, "name": name, "results": element,
+                           "cached": False})
+        events.append({"event": "tool_batch", "round": number})
+        events.append({"event": "instantrag_block", "round": number, "channel": channel,
+                       "calls": [raw for raw, _, _, _ in calls]})
+    events += [{"event": "instantrag_forged", "cut": cut} for cut in forged]
+    events.append({"event": "client_response", "ms": 900.0, "body": {
+        "choices": [{"message": {"content": answer}}], "de2generator": {"request_id": request_id}}})
+    return events
+
+
+FAITHFUL = [("reasoning", [call("ADD", 12, 7), call("ADD", 3, 5)]), ("reasoning", [call("MUL", 19, 8)])]
+DEP_DEP = '<MUL x1="<DEP>" x2="<DEP>"/>'
+
+
+def test_a_faithful_run_and_forged_only_when_cut():
+    row = mr.measure(rounds_trace(FAITHFUL, forged=(True, False, False)))
+    assert (row["protokolltreu"], row["abweichungen"]) == (1, "")
+    assert (row["forged"], row["results_erwaehnt"]) == (1, 2), "Erwähnung ohne offenen Block ist kein forged"
+    window_zero = [("reasoning", [call("ADD", 7, 12)]), ("reasoning", [call("ADD", 3, 5)]),
+                   ("reasoning", [call("MUL", 8, 19), call("MUL", 8, 19)])]
+    assert mr.measure(rounds_trace(window_zero))["protokolltreu"] == 1, "Reihenfolge der Summanden egal"
+
+
+@pytest.mark.parametrize("rounds, deviations", [
+    # Lauf 10: Summen selbst gerechnet, nur MUL, im Content
+    ([("content", [call("MUL", 19, 8)])], "Call im Content|MUL ohne ADD|ADD fehlt"),
+    # Lauf 13 mit der alten Regel: zweimal die zweite Summe eingesetzt
+    ([("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),
+      ("reasoning", [(DEP_DEP, "MUL", {"x1": "8", "x2": "8"}, 64)])], "falsche Operanden|DEP"),
+    # dasselbe mit der neuen Regel: Fehler-Element, dann die Zahlen aus RESULTS
+    ([("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),
+      ("reasoning", [(DEP_DEP, "MUL", {}, None)]), ("reasoning", [call("MUL", 19, 8)])], "DEP|Tool-Fehler"),
+    # Lauf 9: MUL mit eigener Summe und falschem zweiten Faktor, danach nur ein ADD
+    ([("reasoning", [call("MUL", 19, 3)]), ("reasoning", [call("MUL", 19, 8)]),
+      ("reasoning", [call("ADD", 12, 7)])], "MUL ohne ADD|falsche Operanden|ADD fehlt"),
+    # ADD und MUL im selben Block: die Summen fehlen noch
+    ([("reasoning", [call("ADD", 12, 7), call("ADD", 3, 5), call("MUL", 19, 8)])], "MUL ohne ADD"),
+    ([("reasoning", [call("ADD", 12, 6), call("ADD", 3, 5)]), ("reasoning", [call("MUL", 18, 8)])],
+     "falsche Operanden|ADD fehlt"),
+    ([], "ADD fehlt|MUL fehlt"),
+    ([("reasoning", [('<RAG domain="fiction" query="x"/>', "RAG", {"query": "x"}, "passage")])]
+     + FAITHFUL, "fremder Call"),
+])
+def test_protocol_deviations_are_named(rounds, deviations):
+    row = mr.measure(rounds_trace(rounds))
+    assert (row["protokolltreu"], row["abweichungen"]) == (0, deviations)
+
+
+def test_other_questions_have_no_protocol_value():
+    events = trace()
+    events[0]["body"]["messages"][-1]["content"] = "Where does Bob live?"
+    assert (mr.measure(events)["protokolltreu"], mr.measure(events)["abweichungen"]) == ("", "")
+
+
+def test_hold_sentence_with_the_answer_is_not_clean():
+    clean = {**mr.measure(rounds_trace(FAITHFUL)), "bedingung": "V2-restart-w0"}
+    held = {**mr.measure(rounds_trace(FAITHFUL, answer=f"{HOLD}  (12 + 7) * (3 + 5) = 152")),
+            "bedingung": "V2-restart-w0", "lauf": 16}
+    only = mr.measure(rounds_trace(FAITHFUL, answer=HOLD))
+    assert (held["korrekt"], held["wartesatz_und_antwort"], held["nur_wartesatz"]) == (1, 1, 0)
+    assert (only["korrekt"], only["wartesatz_und_antwort"], only["nur_wartesatz"]) == (0, 0, 1)
+    line = next(l for l in mr.table([clean, held]).splitlines() if l.startswith("| V2-"))
+    assert line.startswith("| V2-restart-w0 | 2 | 0 | 0 | 1/2 | 1 | 2/2 |"), line
+    assert mr.run_notes([clean, held]) == ["- Lauf 16 (V2-restart-w0): Wartesatz + Antwort"]
+
+
+def test_table_rebuilds_the_evaluation_from_the_traces_and_keeps_the_csv(tmp_path):
+    """Ältere CSV (wie 14.12. 10:37) ohne die neuen Spalten, forged zählte auch Erwähnungen."""
+    old_fields = [f for f in mr.FIELDS if f not in ("wartesatz_und_antwort", "protokolltreu", "abweichungen",
+                                                    "results_erwaehnt")]
+    lauf_13 = [("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),
+               ("reasoning", [(DEP_DEP, "MUL", {"x1": "8", "x2": "8"}, 64)])]
+    traces = {"r13": rounds_trace(lauf_13, answer="(12 + 7) * (3 + 5) = 19 * 8 = 64.", request_id="r13"),
+              "r16": rounds_trace(FAITHFUL, answer=f"{HOLD} 152", forged=(False, False), request_id="r16")}
+    (tmp_path / "2026-12-14").mkdir()
+    for request_id, events in traces.items():
+        (tmp_path / "2026-12-14" / f"104330_{request_id}.jsonl").write_text(
+            "\n".join(json.dumps(e) for e in events), encoding="utf-8")
+    rows = [{**mr.measure(events), "lauf": number, "bedingung": "P1-restart-w0", "studie": "S6-Pilot",
+             "forged": 2} for number, events in ((13, traces["r13"]), (16, traces["r16"]))]
+    rows.append({**rows[1], "lauf": 17, "request_id": "ohne-trace", "forged": 1})
+    csv_path = tmp_path / "old.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, old_fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    before = csv_path.read_bytes()
+    text = mr.retable(csv_path, trace_root=tmp_path).read_text(encoding="utf-8")
+    assert csv_path.read_bytes() == before, "die CSV bleibt unverändert"
+    assert "aus 2 von 3 Traces neu abgeleitet" in text
+    line = next(l for l in text.splitlines() if l.startswith("| P1-restart-w0"))
+    cells = [cell.strip() for cell in line.strip("|").split("|")]
+    header = [cell.strip() for cell in text.splitlines()[text.splitlines().index(line) - 2].strip("|").split("|")]
+    values = dict(zip(header, cells))
+    assert (values["sauber korrekt"], values["Wartesatz + Antw."]) == ("0/3", "2")
+    assert values["protokolltreu"] == "1/2 (? 1)", "ohne Trace bleibt protokolltreu offen"
+    assert (values["forged"], values["RESULTS erwähnt"]) == ("?", "?"), "alte forged-Zahl wird nicht übernommen"
+    assert "- Lauf 13 (P1-restart-w0): nicht korrekt; falsche Operanden, DEP" in text
+    assert "- Lauf 16 (P1-restart-w0): Wartesatz + Antwort" in text
