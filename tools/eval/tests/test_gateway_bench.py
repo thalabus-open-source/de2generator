@@ -116,3 +116,20 @@ def test_bench_runs_streams_through_the_app(specs):
     code, rows, groups, _, guard = gb.run(chosen, gt.RESULTS_DIR, say=lambda text: None)
     assert code == 0 and not guard.tripped and len(rows) == 2
     assert all(row["metrics"]["absturzfrei"] == (1, 1) for row in rows)
+
+
+def test_one_variant_per_case_matches_the_frozen_truth(specs):
+    """Regressionstest: je Fall die erste Variante (gut 130 Streams, wenige Sekunden) durch die echte
+    App; jede Abweichung von der eingefrorenen Wahrheit ist ein Fehlschlag. Der volle Lauf bleibt
+    tools/eval/gateway_bench.py."""
+    chosen, seen = [], set()
+    for spec in specs.values():
+        if spec["case"] not in seen:
+            seen.add(spec["case"])
+            chosen.append(spec)
+    code, rows, _, seconds, guard = gb.run(chosen, gt.RESULTS_DIR, say=lambda text: None)
+    assert code == 0 and not guard.tripped
+    failing = [(row["stream_id"], row["notes"][:2]) for row in rows if not row["bestanden"] and not row["quoted"]]
+    assert failing == []
+    assert all(row["quoted_executed"] for row in rows if row["quoted"]), "F6.1–F6.5: wie vom Protokoll verlangt"
+    assert seconds < 15, f"{seconds:.1f} s"
