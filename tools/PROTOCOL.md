@@ -549,7 +549,11 @@ Präzisierung widerspricht, gilt die Präzisierung (ausdrücklich bei Q3, Q10, Q
    `<` und einem Werkzeugnamen in Großbuchstaben (`MUL`, `ADD`, `RAG`, `SUB`, `DIV`) beginnt und mit
    `/>` endet, ist ein Call-Versuch. Weicht seine Attribut-Syntax von §2 ab (etwa `x1=1`,
    `x1='1'`, `x1 = "1"`, `X1="1"`), ist er ein Aufruf mit Fehlerelement `invalid_tag`. Ein
-   kleingeschriebener Werkzeugname (`<add …/>`) ist Fließtext.
+   kleingeschriebener Werkzeugname (`<add …/>`) ist Fließtext. Ergänzung vom 2026-12-14: Ein Tag
+   mit Werkzeugnamen ohne Attribute oder nur mit Auslassungszeichen (`<RAG/>`, `<RAG …/>`,
+   `<ADD .../>`) ist ein Platzhalter: ignoriert, kein Fehlerelement, keine Runde. Grund: Modelle
+   schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine
+   Fehlerrunde.
 2. **Q2 Fehlertexte (präzisiert §5, §11.7, §11.9).** Verbindlich ist nur der Fehlercode. Die Texte,
    auch die in §11.7 und §11.12 genannten, sind informativ.
 3. **Q3 Fehler werden nicht gecacht (präzisiert §11.2, §11.3, §4).** Nur Aufrufe mit Ergebnis

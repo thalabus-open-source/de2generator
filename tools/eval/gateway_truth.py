@@ -1,6 +1,6 @@
 r"""Wahrheit des Gateway-Mikrobenchmarks (tools/eval/GATEWAY_BENCH.md, eingefroren 2026-12-14).
 
-Erzeugt die 834 Streams der Fallfamilien F1–F14 und berechnet für jeden die erwartete Behandlung
+Erzeugt die 858 Streams der Fallfamilien F1–F14 und berechnet für jeden die erwartete Behandlung
 mit einem eigenen Referenzmodell der Regeln aus tools/PROTOCOL.md §11 und §11.13 (V2.1):
 Erkennung (§2, Q1), Blöcke und Blockende (§11.2, Q6–Q10, Q20), IDs und Cache (§11.3, Q3, Q4,
 Q18), <DEP> (§11.7), Grenzen (§11.3, §11.8, Q5, Q16), Ergebnisse (§11.5, §3), Folgeanfragen
@@ -49,6 +49,7 @@ TAG_RE = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)(?=[\s/])((?:[^<>]|<DEP>)*?)/>")
 WELL_FORMED = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]*|<DEP>)")*\s*')
 ATTRIBUTE = re.compile(r'([a-z][a-z0-9_]*)="([^"<>]*|<DEP>)"')
 PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
+BARE_BODY = re.compile(r"[\s.…]*")                    # Q1-Ergänzung: <RAG/>, <RAG …/>, <ADD .../>
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")             # §2 Zahlen, Q18
 INCOMPLETE_TAIL = re.compile(r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")  # Q6
 
@@ -108,13 +109,15 @@ class Found:
     end: int
     raw: str
     name: str
-    kind: str                     # call, invalid_tag, reference, placeholder
+    kind: str                     # call, invalid_tag, reference, placeholder, bare
     args: dict = field(default_factory=dict)
 
 
 def classify(channel: str, match: re.Match, base: int = 0) -> Found:
     name, body = match.group(1), match.group(2)
     start, end, raw = base + match.start(), base + match.end(), match.group(0)
+    if BARE_BODY.fullmatch(body):
+        return Found(channel, start, end, raw, name, "bare")                           # Q1, 2026-12-14
     if not WELL_FORMED.fullmatch(body):
         return Found(channel, start, end, raw, name, "invalid_tag")                    # Q1
     pairs = ATTRIBUTE.findall(body)
@@ -179,7 +182,7 @@ def run_stream(segments: list, window: int, closed: bool) -> StreamResult:
                     if found.kind == "placeholder":
                         placeholders.append(found.raw)
                         continue
-                    if found.kind == "reference":
+                    if found.kind in ("reference", "bare"):          # nie ausgeführt, kein Block
                         references.append(found.raw)
                         continue
                     if block is None:
@@ -395,7 +398,7 @@ class Request:
             window = self.variant["block_window"]
             result = run_stream([(s["channel"], s["text"]) for s in stream["segments"]], window, self.closed)
             self.expect["mentions"] += result.mentions
-            self.expect["negatives"] += result.references
+            self.expect["negatives"] += [raw for raw in result.references if raw not in self.expect["negatives"]]
             self.expect["placeholders"] += result.placeholders
             block = result.block
             if block is None:
@@ -553,6 +556,9 @@ F5_VARIANTS = (
     ("F5.5", '<ADD x1=". . ." x2="2"/>'), ("F5.6", '<MUL x1="3" x2="…"/>'),
     ("F5.7", '<RAG domain="" query="where"/>'),
     ("F5.8", '<RAG domain="fiction" book_series_id="S-x" book_id="..." query="where"/>'),
+    # Q1-Ergänzung 2026-12-14: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen
+    ("F5.9", "<RAG/>"), ("F5.10", "<RAG …/>"), ("F5.11", "<ADD/>"), ("F5.12", "<ADD .../>"),
+    ("F5.13", "<MUL/>"), ("F5.14", "<MUL …/>"),
 )
 
 

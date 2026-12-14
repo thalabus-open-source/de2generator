@@ -23,7 +23,7 @@ def test_scope_and_determinism(specs, tmp_path):
     counts = {}
     for spec in specs.values():
         counts[spec["family"]] = counts.get(spec["family"], 0) + 1
-    assert counts == {"F1": 80, "F2": 164, "F3": 110, "F4": 64, "F5": 32, "F6": 24, "F7": 48, "F8": 64,
+    assert counts == {"F1": 80, "F2": 164, "F3": 110, "F4": 64, "F5": 56, "F6": 24, "F7": 48, "F8": 64,
                       "F9": 40, "F10": 48, "F11": 56, "F12": 28, "F13": 28, "F14": 48}
     assert all(spec["graded"] for spec in specs.values())
     first = gt.write_truth(gt.generate(), tmp_path / "a.jsonl")

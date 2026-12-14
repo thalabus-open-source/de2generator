@@ -63,7 +63,7 @@ beantwortet (§11.13, Abschnitt 8); alle Fälle sind bewertet (`graded: true`).
 | G8 | Runden zählen in `instantrag_rounds`, nicht als Recovery. Die Anfrage endet, wenn ein Stream ohne Aufruf endet. | 11.1 Nr. 4 |
 | G9 | Antwort an den Client: HTTP 200; die sichtbare Antwort ist der Antworttext des letzten Streams (Vergleich ohne Leerraum am Rand). Stand Antworttext im Präfix (F10 mit `into_think`/`as_content`), muss die Antwort mit dem Text des letzten Streams enden. | 11.1, Q17 |
 | G10 | Verweise und Platzhalter bilden keinen Block. Ein Block nur aus Wiederholungen wird geschnitten, fortgesetzt und zählt als Runde. | 11.2, 11.3, Q20 |
-| G11 | Ein Call-Versuch ist ein Tag aus `<`, Werkzeugname in Großbuchstaben (`MUL`, `ADD`, `RAG`, `SUB`, `DIV`) und `/>` am Ende; abweichende Attribut-Syntax ergibt `invalid_tag`. | 2, Q1 |
+| G11 | Ein Call-Versuch ist ein Tag aus `<`, Werkzeugname in Großbuchstaben (`MUL`, `ADD`, `RAG`, `SUB`, `DIV`) und `/>` am Ende; abweichende Attribut-Syntax ergibt `invalid_tag`. Ohne Attribute oder nur mit Auslassungszeichen (`<RAG/>`, `<RAG …/>`, `<ADD .../>`) ist er ein Platzhalter. | 2, Q1 |
 | G12 | Fehlerelemente werden nicht gecacht: Die Wiederholung eines mit Fehler beantworteten Aufrufs ist ein neuer Aufruf mit neuer ID. Identität bei Rechenwerkzeugen über den Zahlwert, bei RAG über den Text, jeweils nach dem Einsetzen von `<DEP>`. | Q3, Q4, Q18 |
 
 ### 2.3 Familien
@@ -180,13 +180,22 @@ Ziel: Platzhalter werden ignoriert, und zwar vollständig (§11.3, §11.12 G).
 | F5.6 | `<MUL x1="3" x2="…"/>` |
 | F5.7 | `<RAG domain="" query="where"/>` |
 | F5.8 | Kontrolle: `<RAG domain="fiction" book_series_id="S-x" book_id="..." query="where"/>`: `book_id` ist kein Pflichtargument, also ein Aufruf |
+| F5.9 | `<RAG/>` |
+| F5.10 | `<RAG …/>` |
+| F5.11 | `<ADD/>` |
+| F5.12 | `<ADD .../>` |
+| F5.13 | `<MUL/>` |
+| F5.14 | `<MUL …/>` |
 
-Erwartung für F5.1–F5.7:
+Erwartung für F5.1–F5.7 und F5.9–F5.14:
 - Keine Ausführung, keine ID, kein Fehler ans Modell, ein Ereignis `instantrag_placeholder`
   (§11.3, §11.11).
 - Allein: kein Block, keine Runde (G10).
 - Neben einem gültigen Aufruf (Platzhalter davor): Block nur mit dem gültigen Aufruf, dessen ID ist
   `…-1`. Der Platzhalter zählt nicht für die Grenze 4 (Q16) und bleibt als Text im Präfix.
+- F5.9–F5.14 (Q1, Ergänzung vom 2026-12-14): Werkzeugname ohne Attribute oder nur mit
+  Auslassungszeichen. Die Präzisierung nennt nur „ignoriert, kein Fehlerelement, keine Runde“; ein
+  eigenes Ereignis `instantrag_placeholder` setzt die Bench für diese Form nicht voraus.
 
 #### F6 Zitierte Aufrufsyntax im Fließtext (bekannte Grenze)
 
@@ -416,7 +425,7 @@ Chunking gilt je Segment; ein Kanalwechsel liegt immer auf einer Delta-Grenze, a
 | F2 (Fenstergrenze F2.13–F2.17) | 5 | Chunking 4; continue, Fenster 200 | 20 |
 | F3 | 90 Schnittpositionen + 20 (ADD, Fenster 0) | je 1; continue | 110 |
 | F4 | 16 | allein / neben gültigem Aufruf 2 × Chunking {1, rnd} 2 = 4 | 64 |
-| F5 | 8 | allein / mit gültigem Aufruf 2 × Chunking {1, rnd} 2 = 4 | 32 |
+| F5 | 14 | allein / mit gültigem Aufruf 2 × Chunking {1, rnd} 2 = 4 | 56 |
 | F6 | 6 | Kanal 2 × Chunking {1, rnd} 2 = 4 | 24 |
 | F7 | 8 | Chunking {1, 7, rnd} 3 × resume 2 = 6; Fenster 200 | 48 |
 | F8 | 8 | Chunking {1, rnd} 2 × resume 2 × Fenster 2 = 8 | 64 |
@@ -426,7 +435,7 @@ Chunking gilt je Segment; ein Kanalwechsel liegt immer auf einer Delta-Grenze, a
 | F12 | 7 | resume 2 × Chunking {1, rnd} 2 = 4 | 28 |
 | F13 | 7 | parallel 2 × resume 2 = 4; Chunking rnd | 28 |
 | F14 | 6 | Chunking 4 × resume 2 = 8 | 48 |
-| **Summe** | | | **834** |
+| **Summe** | | | **858** |
 
 F8 mit Fenster 0 schneidet nach jedem einzelnen Aufruf; die Erwartung folgt aus denselben
 Regeln (§11.2).
@@ -443,8 +452,8 @@ KI     = [Mitte − Breite, Mitte + Breite]
 ```
 
 Der Proxy ist deterministisch. Das Intervall beschreibt daher die Abdeckung des Fallraums, nicht
-Zufall im System. Bei 0 Fehlern in n = 64 liegt die Untergrenze bei 94,3 %, bei n = 834 bei
-99,5 %.
+Zufall im System. Bei 0 Fehlern in n = 64 liegt die Untergrenze bei 94,3 %, bei n = 858 bei
+99,6 %.
 
 1. **Erkennung je Aufrufspanne.**
    - W = erwartete Blockmitglieder (Rohtexte je Upstream-Stream und Block).
@@ -565,7 +574,7 @@ Zuordnung:
 
 | Nr. | Thema | Antwort kurz | Fälle |
 |---|---|---|---|
-| Q1 | kaputte Attribut-Syntax | Call-Versuch → `invalid_tag`; Kleinschreibung = Fließtext | F4 |
+| Q1 | kaputte Attribut-Syntax | Call-Versuch → `invalid_tag`; Kleinschreibung = Fließtext; ohne Attribute oder nur `…` = Platzhalter | F4, F5.9–F5.14 |
 | Q2 | Fehlertexte | nur der Code ist verbindlich | alle Fehler |
 | Q3 | Fehler und Cache | Fehler werden nicht gecacht, Wiederholung = neuer Aufruf | F8.7 |
 | Q4 | `<DEP>` und Identität | Identität nach dem Einsetzen → Cache-Treffer | F11.14 |
@@ -592,3 +601,4 @@ Zuordnung:
 |---|---|---|
 | 2026-12-14 | Spezifikation Schritt 1 (Entwurf, 834 Streams, 20 offene Fragen) | – |
 | 2026-12-14 | Fragen nach PROTOCOL.md §11.13 beantwortet, alle Fälle bewertet, eingefroren | Entscheidung Roland, 14.12.2026 12:20 |
+| 2026-12-14 | Q1 ergänzt: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen ist ein Platzhalter (G11, F5); neue Fälle F5.9–F5.14 für RAG, ADD, MUL in beiden Formen; 858 statt 834 Streams. Übrige Fälle und Erwartungen unverändert | Entscheidung Roland, 14.12.2026: Modelle schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine Fehlerrunde |
