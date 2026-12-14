@@ -60,6 +60,9 @@ def test_references_results_and_prose_are_no_calls(text):
     ('<RAG domain="fiction" query="a" query="b"/>', "malformed"),
     ('<RAG id="rag-1" domain="fiction" query="where"/>', "id_with_arguments"),
     ('<SUB x1="3" x2="1"/>', ""),
+    ('<ADD X1="1" X2="2"/>', "malformed"),                      # Q1: capitals (bench F4.15)
+    ('<ADD x1=1 x2="2"/>', "malformed"), ("<ADD x1='1' x2='2'/>", "malformed"),
+    ('<ADD x1 = "1" x2="2"/>', "malformed"),
 ])
 def test_broken_calls_are_still_found(raw, problem):
     (call,) = find_calls(f"I must obtain {raw} now.")
@@ -162,6 +165,7 @@ def test_round_limit_answers_new_calls_but_keeps_cache_hits():
     ('<RAG domain=fiction query="where"/>', '<RAG id="rag-1" error="invalid_tag">malformed attributes in the RAG tag</RAG>'),
     ('<ADD id="add-9" x1="1" x2="2"/>', '<ADD id="add-1" error="invalid_tag">id together with arguments</ADD>'),
     ('<SUB x1="3" x2="1"/>', '<SUB id="sub-1" error="unknown_tool">SUB is reserved and not available</SUB>'),
+    ('<ADD X1="1" X2="2"/>', '<ADD id="add-1" error="invalid_tag">malformed attributes in the ADD tag</ADD>'),
 ])
 def test_local_errors_never_reach_the_backend(raw, element):
     registry = CallRegistry()
