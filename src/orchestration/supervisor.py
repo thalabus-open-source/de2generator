@@ -46,7 +46,7 @@ from core.constants import (
 from core.models import Checkpoint, DetectionResult, GenerationSession
 from detection import SemanticProgressDetector, detect_content_type, ends_inside_tag
 from instantrag.calls import (
-    FORGED_RESULTS_RE, HOLD_MESSAGE_RE, CallRegistry, FoundCall, find_calls, is_placeholder,
+    FORGED_RESULTS_RE, HOLD_MESSAGE_RE, CallRegistry, FoundCall, ends_in_open_call, find_calls, is_placeholder,
     results_line,
 )
 from instantrag.execution import run_block
@@ -845,7 +845,7 @@ class GenerationSupervisor:
             reason = "hold"
         elif other[block.other_len:].strip():
             reason = "channel"
-        elif len(after) >= window and (not ends_inside_tag(after) or len(after) >= window + 200):
+        elif len(after) >= window and (not ends_in_open_call(after) or len(after) >= window + 200):
             reason = "window"
         if reason:
             self._end_block(state, reason)

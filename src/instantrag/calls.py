@@ -41,6 +41,9 @@ _ASSIGNMENT = re.compile(r"[a-z][a-z0-9_]*\s*=")
 _PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
 # The prompts' hold message; once it is complete, the block it follows has ended (section 11.2)
 HOLD_MESSAGE_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the required information", re.I)
+# A call still being written at the end of the text (PROTOCOL.md 11.13 Q6): "<" followed by the
+# start of a tool name, or "<" as the last character; the collection window waits for it
+_OPEN_CALL_AT_END = re.compile(r"<(?:(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|MU?|AD?|RA?|SU?|DI?)?\Z")
 # Only the system writes <RESULTS>; the model writing it forges results (PROTOCOL.md 11.2)
 FORGED_RESULTS_RE = re.compile(r"<\s*RESULTS\b", re.I)
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -86,6 +89,11 @@ def find_calls(text: str, base: int = 0) -> list[FoundCall]:
         elif _ASSIGNMENT.search(body):
             calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
     return calls
+
+
+def ends_in_open_call(text: str) -> bool:
+    """The text stops inside a call that may still complete (PROTOCOL.md 11.13 Q6)."""
+    return _OPEN_CALL_AT_END.search(text) is not None
 
 
 def is_placeholder(call: FoundCall) -> bool:

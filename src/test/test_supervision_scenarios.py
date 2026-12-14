@@ -874,6 +874,19 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((batch["executed"], batch["local_errors"]), (0, 1))
         self.assertEqual((self._content_of(response), session.instantrag_rounds), (answer, 4))
 
+    async def test_a_lone_open_bracket_at_the_window_end_waits_for_the_call(self) -> None:
+        """Bench F2.14 (PROTOCOL.md 11.13 Q6): the 200th character after a call is the "<" of the
+        next call, arriving on its own; the window waits and the call joins the block."""
+        self._rounds_mode()
+        gap = ("The harbour master checked the tide table twice. " * 5)[:199]
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"I must obtain {self.ADD_12}{gap}<", tokens=40, reasoning_tokens=40),
+              reasoning(f'ADD x1="4" x2="5"/> done.', tokens=10, reasoning_tokens=10), content(self.HOLD)],
+             [content("27"), finish(10)]])
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(self._assistant(requests[1]).endswith(self.ADD_45 + "\n" + self.ADD_RESULTS + "\n"))
+        self.assertEqual(session.instantrag_rounds, 1)
+
     async def test_placeholders_and_repeated_calls_start_no_round(self) -> None:
         self._rounds_mode()
         quoted = 'The tag format is <RAG domain="fiction" query="..."/>; this is plain arithmetic.'

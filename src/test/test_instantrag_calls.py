@@ -13,7 +13,7 @@ if str(SRC_DIR) not in sys.path:
 
 import instantrag.instantrag as instantrag_module  # noqa: E402
 from instantrag.calls import (  # noqa: E402
-    CallRegistry, compute, error_element, find_calls, is_placeholder, rag_element,
+    CallRegistry, compute, ends_in_open_call, error_element, find_calls, is_placeholder, rag_element,
     arithmetic_element, results_line,
 )
 
@@ -79,6 +79,18 @@ def test_broken_calls_are_still_found(raw, problem):
 def test_placeholders_concern_required_arguments(raw, placeholder):
     (call,) = find_calls(raw)
     assert is_placeholder(call) is placeholder
+
+
+@pytest.mark.parametrize("text, open_call", [
+    ("some text <", True),                       # "<" as the last character (Q6)
+    ("some text <A", True), ("some text <AD", True), ("some text <MU", True),
+    ('some text <ADD x1="1" x2=', True), ('some text <MUL x1="<DEP>" x2="', True),
+    ("some text <p", False), ("some text </", False), ("a < b", False),
+    ('some text <ADD x1="1" x2="2"/>', False), ("some text <RESULTS", False),
+])
+def test_an_open_call_at_the_end_follows_q6(text, open_call):
+    """PROTOCOL.md 11.13 Q6: "<" plus the start of a tool name, or "<" as the last character."""
+    assert ends_in_open_call(text) is open_call
 
 
 # ── ids, cache hits, limits ──────────────────────────────────────────────────
