@@ -65,7 +65,7 @@ class FoundCall:
     start: int
     end: int
     arguments: Optional[tuple[tuple[str, str], ...]]  # None: broken attribute syntax
-    problem: str = ""   # "", "malformed" or "id_with_arguments"
+    problem: str = ""   # "", "malformed", "id_with_arguments" or "bare" (no arguments, a placeholder)
 
     @property
     def args(self) -> dict[str, str]:
@@ -83,12 +83,16 @@ def find_calls(text: str, base: int = 0) -> list[FoundCall]:
             arguments = dict(pairs)
             if len(arguments) != len(pairs):
                 calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
-            elif not arguments or set(arguments) == {"id"}:
-                continue  # empty tag or reference: never executed
+            elif not arguments:  # "<RAG/>": a placeholder (PROTOCOL.md 11.13 Q1)
+                calls.append(FoundCall(name, match.group(0), start, end, (), "bare"))
+            elif set(arguments) == {"id"}:
+                continue  # a reference: never executed
             elif "id" in arguments:
                 calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs), "id_with_arguments"))
             else:
                 calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs)))
+        elif _PLACEHOLDER_VALUE.fullmatch(body):  # "<RAG …/>", "<ADD .../>": a placeholder (11.13 Q1)
+            calls.append(FoundCall(name, match.group(0), start, end, (), "bare"))
         elif _ASSIGNMENT.search(body):
             calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
     return calls
@@ -100,7 +104,10 @@ def ends_in_open_call(text: str) -> bool:
 
 
 def is_placeholder(call: FoundCall) -> bool:
-    """A required argument is empty or only dots, ellipses and spaces (section 11.3)."""
+    """A required argument is empty or only dots, ellipses and spaces (section 11.3), or the tag
+    has no arguments at all (11.13 Q1: "<RAG/>", "<RAG …/>"). It is ignored and traced."""
+    if call.problem == "bare":
+        return True
     if call.arguments is None:
         return False
     args = call.args

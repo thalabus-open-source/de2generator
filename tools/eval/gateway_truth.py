@@ -179,10 +179,12 @@ def run_stream(segments: list, window: int, closed: bool) -> StreamResult:
                         break
                     scan[channel] = match.end()
                     found = classify(channel, match)
-                    if found.kind == "placeholder":
+                    if found.kind in ("placeholder", "bare"):        # §11.3, Q1: Ereignis instantrag_placeholder
                         placeholders.append(found.raw)
+                        if found.kind == "bare":
+                            references.append(found.raw)             # nie ausgeführt, kein Block
                         continue
-                    if found.kind in ("reference", "bare"):          # nie ausgeführt, kein Block
+                    if found.kind == "reference":
                         references.append(found.raw)
                         continue
                     if block is None:

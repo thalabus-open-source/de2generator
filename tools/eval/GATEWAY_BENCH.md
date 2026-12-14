@@ -194,8 +194,7 @@ Erwartung für F5.1–F5.7 und F5.9–F5.14:
 - Neben einem gültigen Aufruf (Platzhalter davor): Block nur mit dem gültigen Aufruf, dessen ID ist
   `…-1`. Der Platzhalter zählt nicht für die Grenze 4 (Q16) und bleibt als Text im Präfix.
 - F5.9–F5.14 (Q1, Ergänzung vom 2026-12-14): Werkzeugname ohne Attribute oder nur mit
-  Auslassungszeichen. Die Präzisierung nennt nur „ignoriert, kein Fehlerelement, keine Runde“; ein
-  eigenes Ereignis `instantrag_placeholder` setzt die Bench für diese Form nicht voraus.
+  Auslassungszeichen; wie alle Platzhalter mit einem Ereignis `instantrag_placeholder` (§11.3).
 
 #### F6 Zitierte Aufrufsyntax im Fließtext (bekannte Grenze)
 
@@ -602,3 +601,4 @@ Zuordnung:
 | 2026-12-14 | Spezifikation Schritt 1 (Entwurf, 834 Streams, 20 offene Fragen) | – |
 | 2026-12-14 | Fragen nach PROTOCOL.md §11.13 beantwortet, alle Fälle bewertet, eingefroren | Entscheidung Roland, 14.12.2026 12:20 |
 | 2026-12-14 | Q1 ergänzt: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen ist ein Platzhalter (G11, F5); neue Fälle F5.9–F5.14 für RAG, ADD, MUL in beiden Formen; 858 statt 834 Streams. Übrige Fälle und Erwartungen unverändert | Entscheidung Roland, 14.12.2026: Modelle schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine Fehlerrunde |
+| 2026-12-14 | F5.9–F5.14 erwarten jetzt das Ereignis `instantrag_placeholder` wie alle Platzhalter (§11.3); vorher nicht vorausgesetzt | Entscheidung 14.12.2026: für die spätere Zählung ignorierter Platzhalter in RQ3 |

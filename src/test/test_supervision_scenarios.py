@@ -927,6 +927,19 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cached, ["add-1"])
         self.assertEqual(session.instantrag_rounds, 2)
 
+    async def test_bare_tool_tags_are_traced_placeholders(self) -> None:
+        """PROTOCOL.md 11.13 Q1 (bench F5.9–F5.14): "<RAG/>", "<RAG …/>" and "<ADD .../>" are
+        placeholders: no round, no error element, one instantrag_placeholder event each."""
+        self._rounds_mode()
+        events = self._trace_events()
+        thought = "Tags look like <RAG/> or <RAG …/> or <ADD .../>; this is plain arithmetic."
+        response, session, requests, _ = await self._run(
+            [[reasoning(thought, tokens=20, reasoning_tokens=20), content("27"), finish(30, 20)]])
+        self.assertEqual((len(requests), session.instantrag_rounds), (1, 0))
+        placeholders = [f["call"] for kind, f in events if kind == "instantrag_placeholder"]
+        self.assertEqual(placeholders, ["<RAG/>", "<RAG …/>", "<ADD .../>"])
+        self.assertEqual(self._content_of(response), "27")
+
     async def test_placeholders_start_no_round_a_repeated_call_does(self) -> None:
         """A placeholder never starts a block. A repeated call does since V2.1 (PROTOCOL.md 11.13
         Q20; before: "no round"): it is cut, answered from the cache and counts as a round."""

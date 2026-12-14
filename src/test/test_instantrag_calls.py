@@ -47,7 +47,7 @@ def test_finds_calls_of_all_tools_with_positions():
 
 @pytest.mark.parametrize("text", [
     '<ADD id="add-1"/>', '<RAG id="rag-1"/>',          # references
-    "<RAG/>", "<RAG …/>", "<TOOL x1=\"1\"/>",           # no call
+    "<TOOL x1=\"1\"/>",                                  # no tool
     '<ADD id="add-1">3</ADD>',                          # a result element
     '<RAG domain="fiction" query="unfinished',          # incomplete
 ])
@@ -78,6 +78,7 @@ def test_broken_calls_are_still_found(raw, problem):
     ('<RAG domain="fiction" book_id="..." query="where"/>', False),   # optional argument
     ('<RAG domain="fiction" query="where does Bob live"/>', False),
     ('<MUL x1="<DEP>" x2="4"/>', False),
+    ("<RAG/>", True), ("<RAG …/>", True), ("<ADD .../>", True), ("<MUL />", True),   # 11.13 Q1
 ])
 def test_placeholders_concern_required_arguments(raw, placeholder):
     (call,) = find_calls(raw)
