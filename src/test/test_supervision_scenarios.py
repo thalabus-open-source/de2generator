@@ -906,7 +906,30 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(first.endswith(self.ADD_12 + "\n" + '<RESULTS><ADD id="add-1">3</ADD></RESULTS>\n'))
                     self.assertEqual(session.instantrag_rounds, 2)
 
-    async def test_placeholders_and_repeated_calls_start_no_round(self) -> None:
+    async def test_repeated_calls_belong_to_the_block_and_the_cut_follows_the_last(self) -> None:
+        """Bench F8.1/F8.2 (PROTOCOL.md 11.13 Q20, 11.12 G): a repeat before the new call is part of
+        the block and appears as a cache hit; a call written twice is cut after its second place."""
+        self._rounds_mode()
+        events = self._trace_events()
+        twice = f"I must obtain {self.ADD_12} and again {self.ADD_12}"
+        response, session, requests, _ = await self._run(
+            [[reasoning(twice + ".", tokens=20, reasoning_tokens=20), content(self.HOLD)],
+             [reasoning(f" Again {self.ADD_12}, now {self.MUL_39}.", tokens=20, reasoning_tokens=20),
+              content(self.HOLD)],
+             [content("27"), finish(10)]])
+        first = self._assistant(requests[1])
+        self.assertEqual(first, "<think>\n" + twice + "\n" + '<RESULTS><ADD id="add-1">3</ADD></RESULTS>' + "\n")
+        self.assertEqual(self._assistant(requests[2]), first + f" Again {self.ADD_12}, now {self.MUL_39}\n"
+                         + '<RESULTS><ADD id="add-1">3</ADD> <MUL id="mul-1">27</MUL></RESULTS>' + "\n")
+        blocks = [f["calls"] for kind, f in events if kind == "instantrag_block"]
+        self.assertEqual(blocks, [[self.ADD_12, self.ADD_12], [self.ADD_12, self.MUL_39]])
+        cached = [f["id"] for kind, f in events if kind == "tool_response" and f.get("cached")]
+        self.assertEqual(cached, ["add-1"])
+        self.assertEqual(session.instantrag_rounds, 2)
+
+    async def test_placeholders_start_no_round_a_repeated_call_does(self) -> None:
+        """A placeholder never starts a block. A repeated call does since V2.1 (PROTOCOL.md 11.13
+        Q20; before: "no round"): it is cut, answered from the cache and counts as a round."""
         self._rounds_mode()
         quoted = 'The tag format is <RAG domain="fiction" query="..."/>; this is plain arithmetic.'
         response, session, requests, _ = await self._run(
@@ -917,8 +940,11 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         response, session, requests, _ = await self._run(
             [[reasoning(f"I must obtain {self.ADD_12}.", tokens=20, reasoning_tokens=20), content(self.HOLD)],
              [reasoning(f" So {self.ADD_12} gave 3.", tokens=10, reasoning_tokens=10),
-              content("3"), finish(20, 10)]])
-        self.assertEqual((len(requests), session.instantrag_rounds), (2, 1), "the repeat is a cache hit")
+              content("3"), finish(20, 10)],
+             [reasoning(" Done.", tokens=5, reasoning_tokens=5), content("3"), finish(20, 5)]])
+        self.assertEqual((len(requests), session.instantrag_rounds), (3, 2), "the repeat is a round")
+        self.assertEqual(self._assistant(requests[2]), self._assistant(requests[1]) + f" So {self.ADD_12}\n"
+                         + '<RESULTS><ADD id="add-1">3</ADD></RESULTS>' + "\n", "the cached result again")
         self.assertEqual(self._content_of(response), "3")
 
     async def test_round_limit_answers_further_calls_with_an_error_once(self) -> None:

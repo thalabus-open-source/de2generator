@@ -801,9 +801,8 @@ class GenerationSupervisor:
         block = state.block
         now = time.time()
         if block is None:
-            if self._registry.new_call_count([call]) == 0:
-                self._trace_instantrag(where, call.raw, None, "ignored: already answered")
-                return
+            # Also a repeated call starts a block: it is cut, answered from the cache and counts
+            # as a round (PROTOCOL.md 11.13 Q20)
             other = state.response_text if channel == "reasoning" else state.thinking_text
             state.block = _Block(channel, [call], now, now, call.end, len(other))
         elif block.done:
@@ -1237,8 +1236,9 @@ class GenerationSupervisor:
         if mode == "continue":
             # [system, user, assistant(prefix of the earlier rounds + this block + results)]
             elements = {entry.tool_id: entry.element for entry in self._registry.entries}
-            spans = [(item.call.start, item.call.end, results_line([elements[item.tool_id]]))
-                     for item in plan.items]
+            # Every occurrence in the block, also a repeated one: the cut follows the last (11.13 Q20)
+            spans = [(call.start, call.end, results_line([elements[item.tool_id]]))
+                     for call, item in zip(block.calls, plan.items)]
             prefix = build_round_prefix(
                 previous=previous, channel=block.channel, thinking=state.thinking_text,
                 content=self.accumulated_text + state.response_text, spans=spans,
