@@ -845,6 +845,35 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
             '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD> <MUL id="mul-1">27</MUL></RESULTS>')}])
         self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 2))
 
+    async def test_dep_after_one_sum_per_round_gets_an_error_instead_of_a_wrong_product(self) -> None:
+        """S6 pilot 2026-12-14, run 13 (restart form, window 0): one sum per round, then
+        <MUL x1="<DEP>" x2="<DEP>"/>. The former rule (one number in the last round) sent
+        MUL(15993, 15993) to the tool. Now the call gets an error element without reaching the
+        tool, and the next round carries the numbers from RESULTS (tools/PROTOCOL.md 11.7)."""
+        self._rounds_mode(INSTANTRAG_RESUME="restart", INSTANTRAG_BLOCK_WINDOW="0")
+        events = self._trace_events()
+        add_1, add_2 = '<ADD x1="3319" x2="6865"/>', '<ADD x1="6703" x2="9290"/>'
+        answer = "(3319 + 6865) * (6703 + 9290) = 10184 * 15993 = 162872712."
+        response, session, requests, _ = await self._run(
+            [[reasoning(f"Innermost first. I must obtain {add_1} and {add_2}.", tokens=40, reasoning_tokens=40)],
+             [reasoning(f"Only add-1 arrived. I must obtain {add_2}.", tokens=20, reasoning_tokens=20)],
+             [reasoning('I must obtain <MUL x1="<DEP>" x2="<DEP>"/> ...', tokens=10, reasoning_tokens=10)],
+             [reasoning('DEP is ambiguous. I must obtain <MUL x1="10184" x2="15993"/>.', tokens=20,
+                        reasoning_tokens=20)],
+             [reasoning("The results are all in.", tokens=10, reasoning_tokens=10), content(answer), finish(30, 10)]])
+        executed = [(f["name"], f["arguments"]) for kind, f in events if kind == "tool_request"]
+        self.assertEqual(executed, [("ADD", {"x1": "3319", "x2": "6865"}), ("ADD", {"x1": "6703", "x2": "9290"}),
+                                    ("MUL", {"x1": "10184", "x2": "15993"})])
+        self.assertEqual(len(requests), 5)
+        sums = '<RESULTS><ADD id="add-1">10184</ADD> <ADD id="add-2">15993</ADD> '
+        error = '<MUL id="mul-1" error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>'
+        self.assertEqual(requests[3]["messages"][-1]["content"], sums + error + "</RESULTS>")
+        self.assertEqual(requests[4]["messages"][-1]["content"],
+                         sums + error + ' <MUL id="mul-2">162872712</MUL></RESULTS>')
+        (batch,) = [f for kind, f in events if kind == "tool_batch" and f.get("round") == 3]
+        self.assertEqual((batch["executed"], batch["local_errors"]), (0, 1))
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), (answer, 4))
+
     async def test_placeholders_and_repeated_calls_start_no_round(self) -> None:
         self._rounds_mode()
         quoted = 'The tag format is <RAG domain="fiction" query="..."/>; this is plain arithmetic.'

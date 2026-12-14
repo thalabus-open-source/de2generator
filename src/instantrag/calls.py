@@ -243,14 +243,13 @@ class BlockPlan:
 
 class CallRegistry:
     """Ids and results of one request (section 11.3): ids per tool in order of appearance,
-    identical calls answered from here, the numbers of the last round for <DEP>."""
+    identical calls answered from here, every result of the request (restart form, <DEP>)."""
 
     def __init__(self) -> None:
         self._counters: dict[str, int] = {}
         self._by_key: dict[tuple, Entry] = {}
         self.entries: list[Entry] = []
         self.round = 0
-        self.last_round_numbers: list[str] = []
 
     def _next_id(self, name: str) -> str:
         self._counters[name] = self._counters.get(name, 0) + 1
@@ -313,15 +312,19 @@ class CallRegistry:
         return BlockPlan(items)
 
     def _substitute(self, call: FoundCall, new_count: int) -> tuple[dict[str, str], str]:
-        """<DEP> per section 11.7: only one result in the last round and one new call."""
+        """<DEP> per section 11.7: the whole request so far holds exactly one result (every
+        element of <RESULTS> counts, errors too) and it is a number, the call has at most one
+        <DEP> and the block exactly one new call. One number in the last round is not enough:
+        after one sum per round, <MUL x1="<DEP>" x2="<DEP>"/> means both sums."""
         arguments = call.args
         if call.name == "RAG":
             return arguments, "DEP is not allowed in RAG"
         if not self.entries:
             return arguments, "no previous result for DEP"
-        if len(self.last_round_numbers) != 1 or new_count != 1:
+        deps = sum(1 for item in arguments.values() if item == DEP)
+        if len(self.entries) != 1 or self.entries[0].number is None or deps > 1 or new_count != 1:
             return arguments, "DEP is ambiguous, use the numbers from RESULTS"
-        value = self.last_round_numbers[0]
+        value = self.entries[0].number
         return {key: (value if item == DEP else item) for key, item in arguments.items()}, ""
 
     @staticmethod
@@ -349,7 +352,7 @@ class CallRegistry:
         Returns the round's elements in text order, each id once (section 11.5).
         """
         self.round += 1
-        elements, numbers, listed = [], [], set()
+        elements, listed = [], set()
         for item in plan.items:
             if item.tool_id in listed:
                 continue
@@ -366,9 +369,6 @@ class CallRegistry:
                 if item.cacheable:
                     self._by_key[item.key] = entry
             elements.append(entry.element)
-            if entry.number is not None:
-                numbers.append(entry.number)
-        self.last_round_numbers = numbers
         return elements
 
     def all_results_line(self) -> str:

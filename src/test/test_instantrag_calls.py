@@ -89,7 +89,7 @@ def test_two_calls_in_one_block_get_their_own_ids():
     plan, elements = plan_round(registry, f"I must obtain {ADD_12} and {ADD_45}")
     assert [(i.kind, i.tool_id) for i in plan.items] == [("execute", "add-1"), ("execute", "add-2")]
     assert results_line(elements) == '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD></RESULTS>'
-    assert registry.round == 1 and registry.last_round_numbers == ["3", "9"]
+    assert registry.round == 1 and [entry.number for entry in registry.entries] == ["3", "9"]
 
 
 def test_an_identical_call_is_a_cache_hit_and_listed_again():
@@ -157,15 +157,52 @@ def test_dep_is_used_after_exactly_one_result_and_one_call():
     assert plan.items[0].arguments == {"x1": "3", "x2": "9"} and elements == ['<MUL id="mul-1">27</MUL>']
 
 
-def test_dep_is_ambiguous_after_two_results_and_may_work_later():
+def test_dep_is_ambiguous_after_two_results_and_the_error_is_not_reused():
     registry = CallRegistry()
     plan_round(registry, f"{ADD_12} {ADD_45}")
     _, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
     assert elements == ['<MUL id="mul-1" error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>']
     plan_round(registry, '<ADD x1="20" x2="7"/>')          # one number in the last round
     plan, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
-    assert plan.items[0].kind == "execute", "the earlier DEP error is not reused"
-    assert elements == ['<MUL id="mul-2">243</MUL>']
+    assert (plan.items[0].kind, plan.items[0].tool_id) == ("error", "mul-2"), "the earlier DEP error is not reused"
+    assert "DEP is ambiguous" in elements[0], "one number in the last round is not enough"
+
+
+def test_dep_after_one_sum_per_round_is_ambiguous():
+    """S6 pilot 2026-12-14, window 0: one sum per round, then MUL with two <DEP>. The former rule
+    (one number in the last round) multiplied the second sum by itself."""
+    registry = CallRegistry()
+    plan_round(registry, '<ADD x1="3319" x2="6865"/>')
+    plan_round(registry, '<ADD x1="6703" x2="9290"/>')
+    for text in ('<MUL x1="<DEP>" x2="<DEP>"/>', '<MUL x1="10184" x2="<DEP>"/>'):
+        plan, elements = plan_round(registry, text)
+        assert plan.to_execute == []
+        assert elements[0].endswith('error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>')
+    _, elements = plan_round(registry, '<MUL x1="10184" x2="15993"/>')
+    assert elements == ['<MUL id="mul-3">162872712</MUL>']
+
+
+def test_two_dep_in_one_call_are_ambiguous_even_after_one_result():
+    registry = CallRegistry()
+    plan_round(registry, ADD_12)
+    plan, elements = plan_round(registry, '<MUL x1="<DEP>" x2="<DEP>"/>')
+    assert plan.to_execute == [] and "DEP is ambiguous" in elements[0]
+
+
+def test_every_result_counts_for_dep_and_the_one_result_must_be_a_number():
+    registry = CallRegistry()
+    plan_round(registry, '<SUB x1="3" x2="1"/>')           # an error element, no number
+    _, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert "DEP is ambiguous" in elements[0]
+    registry = CallRegistry()
+    plan_round(registry, f'{ADD_12} <SUB x1="3" x2="1"/>')  # a number and an error
+    _, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert "DEP is ambiguous" in elements[0], "the error is a result, too"
+    registry = CallRegistry()
+    plan_round(registry, ADD_12)
+    plan_round(registry, f"Again {ADD_12}")                 # a cache hit is no new result
+    _, elements = plan_round(registry, '<MUL x1="<DEP>" x2="9"/>')
+    assert elements == ['<MUL id="mul-1">27</MUL>']
 
 
 def test_dep_is_ambiguous_with_a_second_new_call_and_never_in_rag():

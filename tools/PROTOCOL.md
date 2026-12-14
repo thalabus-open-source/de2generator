@@ -267,7 +267,7 @@ Unterschiede zu V1 auf einen Blick:
 | Ausführung | einzeln | alle Aufrufe eines Blocks gleichzeitig (11.4) |
 | Ergebnisse | User-Nachricht mit allen Ergebnissen | Fortsetzung: `<RESULTS>` im Reasoning nach dem letzten Aufruf; Neustart: User-Nachricht (11.5) |
 | Präfix | nur aus dem letzten Stream, Verweis statt Aufruf | wächst über alle Runden, Aufrufe bleiben stehen (11.6) |
-| `<DEP>` | zuletzt veröffentlichtes Ergebnis | nur eindeutig: genau ein Vorergebnis, genau ein Aufruf (11.7) |
+| `<DEP>` | zuletzt veröffentlichtes Ergebnis | nur eindeutig: genau ein Ergebnis in der ganzen Anfrage (eine Zahl), höchstens ein `<DEP>` je Aufruf, genau ein neuer Aufruf im Block (11.7) |
 
 ### 11.1 Ablauf einer Anfrage
 
@@ -368,11 +368,18 @@ Unterschiede zu V1 auf einen Blick:
 
 ### 11.7 `<DEP>` in V2
 
-- `<DEP>` ist nur eindeutig, wenn die vorige Runde genau ein Zahlergebnis veröffentlicht hat und der
-  Block genau diesen einen neuen Aufruf enthält. Dann setzt der Proxy dieses Ergebnis ein.
+- `<DEP>` ist nur eindeutig, wenn die Anfrage bisher genau ein Ergebnis veröffentlicht hat und
+  dieses eine Zahl ist, der Aufruf höchstens ein `<DEP>` enthält und der Block genau diesen einen
+  neuen Aufruf enthält. Dann setzt der Proxy die Zahl ein.
+- Als Ergebnis zählt jedes Element, das in `<RESULTS>` stand (Zahl, Fehler oder RAG-Text), über alle
+  Runden der Anfrage; ein Cache-Treffer (11.3) zählt nicht neu.
 - Sonst antwortet der Proxy mit `invalid_arguments`: `DEP is ambiguous, use the numbers from RESULTS`
-  (mehrere Vorergebnisse oder mehrere Aufrufe im Block) bzw. wie in V1 `no previous result for DEP`
-  und `DEP is not allowed in RAG`.
+  (mehrere Ergebnisse, das eine Ergebnis keine Zahl, mehrere `<DEP>` in einem Aufruf oder mehrere
+  neue Aufrufe im Block) bzw. wie in V1 `no previous result for DEP` (noch kein Ergebnis) und
+  `DEP is not allowed in RAG`.
+- Grund (S6-Pilot 2026-12-14, Fenster 0): Nach zwei Runden mit je einer Summe schrieb das Modell
+  `<MUL x1="<DEP>" x2="<DEP>"/>` und meinte beide Summen. Die frühere Regel (genau ein Zahlergebnis
+  in der vorigen Runde) setzte zweimal die zweite Summe ein.
 - Das Modell schreibt stattdessen die Zahlen, die es in `<RESULTS>` sieht; das erlaubt schon V1
   (Werte aus `<RESULTS>` dürfen in Aufrufen stehen).
 
@@ -494,7 +501,8 @@ plus `<MUL id="mul-1">27</MUL>` (ersetzt die erste).
 
 Nach Runde 1 aus Beispiel E: `<MUL x1="<DEP>" x2="9"/>` →
 `<MUL id="mul-1" error="invalid_arguments">DEP is ambiguous, use the numbers from RESULTS</MUL>`.
-Richtig ist `<MUL x1="3" x2="9"/>`.
+Ebenso nach je einer Summe in zwei Runden (Fenster 0): `<MUL x1="<DEP>" x2="<DEP>"/>` → derselbe
+Fehler. Richtig ist `<MUL x1="3" x2="9"/>`.
 
 ### 11.13 Offene Punkte zu V2
 
