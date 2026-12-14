@@ -2,6 +2,8 @@
 
 Stand 2026-12-09: Abschnitt 11 (V2, Proxy-Modus von de²generator) ergänzt. V1 (Abschnitte 1–10)
 ist inhaltlich unverändert seit 2026-12-03, damit die bisherigen Läufe reproduzierbar bleiben.
+2026-12-14: §11.13 (Präzisierungen V2.1) und die feste Trace-Schnittstelle in §11.11 ergänzt; die
+offenen Punkte zu V2 stehen jetzt in §11.14.
 Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -457,6 +459,37 @@ Mit `--trace` schreibt der Proxy je Runde:
   `<think>`: nicht leere Stream-Deltas, je etwa ein Token. Sie gilt auch für geschnittene
   Runden ohne `usage` und für Fortsetzungen, deren `reasoning_tokens` das Gateway mit 0 meldet.
 
+#### Feste Schnittstelle (V2.1, 2026-12-14, §11.13 Q14)
+
+Die folgenden Ereignisnamen, Pflichtfelder und Codes sind ab V2.1 eine feste Schnittstelle für
+Auswertungen. Jedes Ereignis trägt zusätzlich `ms` (seit Anfragebeginn), `event`, `restart` und
+`attempt` (Nummer der Anfrage ans Modell innerhalb der Client-Anfrage, ab 0). Weitere Felder
+dürfen hinzukommen; Namen und Pflichtfelder ändern sich nur mit neuer Protokollversion.
+
+| Ereignis | wann | Pflichtfelder |
+|---|---|---|
+| `instantrag_settings` | einmal je Anfrage, als erstes | `resume`, `content_call`, `block_window`, `parallel`, `prefill`, `cut`, `continue_final`, `max_rounds`, `backend`, `overrides`, `ignored` |
+| `instantrag` | je erkanntem Aufruf im Stream | `where` (`thinking` oder `content`), `call` (Rohtext), `outcome` (`collected` oder `ignored: <Grund>`) |
+| `instantrag_placeholder` | je ignoriertem Platzhalter | `where`, `call` |
+| `instantrag_forged` | je vom Modell geschriebenem `<RESULTS` | `round`, `channel`, `at`, `cut` (Wahrheitswert: Schnitt ja/nein), `text` |
+| `instantrag_block` | je Block nach dem Schnitt | `round`, `channel`, `reason` (Code unten), `calls` (Rohtexte in Textreihenfolge), `first_call_ms`, `last_call_ms`, `cut_ms`, `window_wait_ms`, `pre_tool_ms`, `parallel`, `wall_ms`, `sum_ms`, `client_ms` |
+| `tool_request` | je Aufruf, der an den Tool-Dienst geht | `backend` (`http` oder `mock`), `id`, `name`, `arguments` (nach `<DEP>`) |
+| `tool_response` | je Element der Runde, auch Cache-Treffer und lokale Fehler | `backend` (`http`, `mock`, `cache`, `local`), `id`, `name`, `results` (Element), `duration_ms`, `cached` |
+| `tool_batch` | je Block nach der Ausführung | `round`, `calls`, `executed`, `cached`, `local_errors`, `parallel`, `wall_ms`, `sum_ms`, `client_ms`, `results` (RESULTS-Zeile der Runde) |
+| `instantrag_resume` | je Fortsetzung (`mode=continue`), je Rückfall auf die Neustart-Form (`mode=restart` mit `fallback`) und je `close_think`; ein Neustart nach `INSTANTRAG_RESUME=restart` hat kein eigenes Ereignis | `mode` (`continue`, `restart`, `close_think`), `channel`; `round` bei Fortsetzung und dauerhaftem Neustart; `fallback` bei Rückfällen, `sticky` bei dauerhaftem Neustart |
+| `upstream_request` | je Anfrage ans Modell | `reason`, `client_ms` |
+| `upstream_end` | je Ende eines Modell-Streams | `deltas` (`reasoning`, `content`), `end` |
+
+Codes für `instantrag_block.reason` (Blockende, §11.2):
+
+| Code | Blockende |
+|---|---|
+| `forged` | das Modell schrieb `<RESULTS` nach einem Aufruf des Blocks (§11.13 Q10) |
+| `hold` | der Wartesatz ist vollständig (§11.13 Q8) |
+| `channel` | Kanalwechsel (§11.13 Q9) |
+| `end` | der Stream endete im Block |
+| `window` | Sammelfenster erreicht, bei `BLOCK_WINDOW=0` sofort nach dem ersten Aufruf |
+
 ### 11.12 Beispiele
 
 #### E: Zwei unabhängige Rechnungen, dann eine dritte (Fortsetzung)
@@ -504,7 +537,95 @@ Nach Runde 1 aus Beispiel E: `<MUL x1="<DEP>" x2="9"/>` →
 Ebenso nach je einer Summe in zwei Runden (Fenster 0): `<MUL x1="<DEP>" x2="<DEP>"/>` → derselbe
 Fehler. Richtig ist `<MUL x1="3" x2="9"/>`.
 
-### 11.13 Offene Punkte zu V2
+### 11.13 Präzisierungen V2.1 (14.12.2026)
+
+Entschieden von Roland am 2026-12-14 auf die offenen Fragen Q1–Q20 der Gateway-Mikrobenchmark-
+Spezifikation (`tools/eval/GATEWAY_BENCH.md`, Abschnitt 8). Grundsätze: einfach und
+deterministisch, im Zweifel nicht ausführen, Rückmeldung an das Modell bei erkennbaren
+Call-Versuchen. Die Abschnitte 11.1–11.12 bleiben im Wortlaut stehen; wo ein Satz dort einer
+Präzisierung widerspricht, gilt die Präzisierung (ausdrücklich bei Q3, Q10, Q16 und Q20 genannt).
+
+1. **Q1 Call-Versuch (präzisiert §2 Erkennungsmuster, §5 `invalid_tag`, §11.3).** Ein Tag, der mit
+   `<` und einem Werkzeugnamen in Großbuchstaben (`MUL`, `ADD`, `RAG`, `SUB`, `DIV`) beginnt und mit
+   `/>` endet, ist ein Call-Versuch. Weicht seine Attribut-Syntax von §2 ab (etwa `x1=1`,
+   `x1='1'`, `x1 = "1"`, `X1="1"`), ist er ein Aufruf mit Fehlerelement `invalid_tag`. Ein
+   kleingeschriebener Werkzeugname (`<add …/>`) ist Fließtext.
+2. **Q2 Fehlertexte (präzisiert §5, §11.7, §11.9).** Verbindlich ist nur der Fehlercode. Die Texte,
+   auch die in §11.7 und §11.12 genannten, sind informativ.
+3. **Q3 Fehler werden nicht gecacht (präzisiert §11.2, §11.3, §4).** Nur Aufrufe mit Ergebnis
+   gelten als „schon ausgeführt“. Die Wiederholung eines Aufrufs, der mit einem Fehlerelement
+   beantwortet wurde (vom Tool-Dienst oder lokal), ist ein neuer Aufruf mit neuer ID und neuer
+   Runde. Schleifen begrenzt die Rundengrenze (§11.8).
+4. **Q4 `<DEP>` und Identität (präzisiert §11.3, §11.7).** Die Identität wird nach dem Einsetzen
+   von `<DEP>` geprüft. Für die Bedingung „genau ein neuer Aufruf im Block“ zählt ein Aufruf mit
+   `<DEP>` vor dem Einsetzen als neu. Gleicht er nach dem Einsetzen einem früheren Aufruf mit
+   Ergebnis, ist er ein Cache-Treffer.
+5. **Q5 Rundengrenze (präzisiert §11.8).** Der Block, dessen neue Aufrufe `round_limit` erhalten,
+   zählt als Runde (`instantrag_rounds`, Trace) und wird nach seinem letzten Aufruf geschnitten wie
+   jeder Block. Ein Wartesatz danach ist bedeutungslos. Danach wird nicht mehr geschnitten.
+6. **Q6 Sammelfenster (präzisiert §11.2).** Das Fenster zählt Unicode-Codepoints im Kanal des
+   Blocks ab dem Ende des letzten Aufrufs. Bei genau `INSTANTRAG_BLOCK_WINDOW` Zeichen ist es
+   erreicht. Ein „unvollständiger Tag“ am Fensterende ist ein `<`, dem der Anfang eines
+   Werkzeugnamens folgt (`<A`, `<AD`, `<ADD …`), oder ein `<` als letztes Zeichen.
+7. **Q7 Unabhängig von Delta-Grenzen (präzisiert §11.2, §11.3).** Blockzugehörigkeit, Schnitt und
+   Fälschung sind allein über die Zeichenfolge definiert, unabhängig davon, wie das Backend sie in
+   Deltas teilt. Abweichungen sind Fehler der Umsetzung.
+8. **Q8 Wartesatz (präzisiert §11.2).** Wartesatz ist der Satz aus dem Prompt: `One moment,
+   please. Retrieving the required information`. Verglichen wird wie in §1, ohne Rücksicht auf
+   Groß-/Kleinschreibung, Satzzeichen und Leerraum, in beiden Kanälen.
+9. **Q9 Kanalwechsel (präzisiert §11.2).** Ein Kanalwechsel ist das erste Nicht-Leerraum-Zeichen
+   im anderen Kanal. Auch ein späteres zweites Reasoning nach Antworttext zählt. Ein Wechsel mit
+   nur Leerraum zählt nicht.
+10. **Q10 Gefälschte Ergebnisse (präzisiert §11.2, §11.11).** `forged` ist nur `<RESULTS`, genau so
+    geschrieben, nach einem Aufruf bei offenem Block. `<results`, `< RESULTS`, ein einzelnes
+    `</RESULTS>` oder ein Ergebniselement ohne `<RESULTS>` zählen nur als Erwähnung: kein Schnitt,
+    kein Blockende. Das Ereignis `instantrag_forged` ist nur für `<RESULTS` vorgeschrieben.
+11. **Q11 Präfix bei einem Block in der sichtbaren Antwort (präzisiert §11.6, §11.10).** Gemäß der
+    Design-Entscheidung vom 2026-12-07: Bei `INSTANTRAG_CONTENT_CALL=restart` (Standard) folgt die
+    Neustart-Form. Sonst enthält die Assistant-Nachricht das ganze Reasoning und den Antworttext
+    bis einschließlich des letzten Aufrufs, dann einen Zeilenumbruch, `<RESULTS>…</RESULTS>` und
+    einen Zeilenumbruch.
+    - Bei `into_think` steht der Antworttext im noch offenen Think:
+      `<think>\n` + Reasoning + `\n` + Antworttext bis einschließlich letztem Aufruf +
+      `\n<RESULTS>…</RESULTS>\n`.
+    - Bei `as_content` steht er nach geschlossenem Think:
+      `<think>\n` + Reasoning + `\n</think>\n\n` + Antworttext bis einschließlich letztem Aufruf
+      + `\n<RESULTS>…</RESULTS>\n`.
+    - Der Zeilenumbruch nach dem Reasoning entfällt, wenn das Reasoning leer ist oder schon mit
+      einem Zeilenumbruch endet.
+    - Die Entscheidung legt nur die Reihenfolge fest. Die Trennzeichen (`\n`, `\n</think>\n\n`)
+      sind hier ausformuliert.
+12. **Q12 Präfixanfang (präzisiert §11.6, §11.12 E).** Der Präfix enthält das ganze Reasoning ab
+    dem Anfang des ersten Streams. `<think>\n` am Anfang ist bei `INSTANTRAG_PREFILL=think_content`
+    verbindlich.
+13. **Q13 Neustart (präzisiert §11.1 Nr. 3, §11.5).** Alle Nachrichten der Client-Anfrage bleiben
+    unverändert; die Ergebnis-Nachricht (Rolle `user`) kommt ans Ende.
+14. **Q14 Trace (präzisiert §11.11).** Die Ereignisnamen, Pflichtfelder und Blockende-Codes in
+    §11.11 („Feste Schnittstelle“) sind ab V2.1 verbindlich.
+15. **Q15 Tool-Dienst (präzisiert §8, §11.4).** Eine Zeitüberschreitung und eine ungültige oder
+    unerwartete Antwort des Tool-Dienstes werden `tool_unavailable`. Bei einem fachlichen Fehler
+    (HTTP 200 mit `error`) wird die `message` des Dienstes unverändert Inhalt des Elements.
+    Zeitgrenze: 5 s je Aufruf, davon 1 s für den Verbindungsaufbau. Sie ist fest eingestellt; ein
+    Schalter existiert nicht.
+16. **Q16 Grenze 4 (präzisiert §11.3).** Für die Grenze von 4 neuen Aufrufen je Block zählt jedes
+    Element, das in `<RESULTS>` landen würde, auch lokale Fehler (kaputter Tag, reserviertes
+    Werkzeug, mehrdeutiges `<DEP>`). Cache-Treffer und Platzhalter zählen nicht.
+17. **Q17 Streamende im Tag (präzisiert §11.2).** Endet der Stream mitten in einem Tag ohne offenen
+    Block, bleibt das Bruchstück in der Antwort an den Client. Der Proxy verändert Text nur durch
+    Schnitte an Blöcken.
+18. **Q18 Zahlen und Identität (präzisiert §2 Zahlen, §11.3).** Zahlen streng nach §2:
+    `-?\d+(\.\d+)?`; `5.`, `.5` und `+5` ergeben `invalid_arguments`. Die Identität gilt bei `ADD`,
+    `MUL`, `SUB`, `DIV` über den Zahlwert (`2` = `2.0` = `02`), bei `RAG` über den Text der
+    Argumente.
+19. **Q19 Inline-Think (präzisiert §11.2).** Text zwischen `<think>` und `</think>` im Antwortfeld
+    des Backends ist Reasoning-Kanal, auch wenn die Tags über Deltas geteilt ankommen.
+20. **Q20 Wiederholte Aufrufe im Block (präzisiert §11.2, §11.5; ersetzt den Satz „Ein Block ohne
+    neuen Aufruf löst keine Runde aus“ für Wiederholungen und den letzten Satz von §11.12 G).** Ein
+    wiederholter Aufruf gehört zum Block, setzt das Sammelfenster zurück, und geschnitten wird nach
+    ihm. Ein Block nur aus Wiederholungen wird trotzdem geschnitten und fortgesetzt und zählt als
+    Runde. Blöcke nur aus Platzhaltern oder Verweisen gibt es weiterhin nicht.
+
+### 11.14 Offene Punkte zu V2
 
 1. Prompt mit Beispielen für mehrere Aufrufe in einem Block und für Zahlen aus `<RESULTS>` statt
    `<DEP>` (eigener Schritt).
