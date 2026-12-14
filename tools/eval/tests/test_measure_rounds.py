@@ -81,3 +81,46 @@ def test_run_all_stops_on_a_wrong_condition_and_on_errors(tmp_path):
                       remember=lambda q: None) == 1
     assert said[-1].startswith("Stopp vor Lauf")
     assert "PILOT" in output.finish() and "Hauptmessung" in output.table_path.read_text(encoding="utf-8")
+
+
+def test_conditions_can_be_chosen():
+    chosen = mr.selected_conditions(["V2-restart-w0", "P1-restart-w200"])
+    assert [c.name for c in chosen] == ["P1-restart-w200", "V2-restart-w0"]
+    runs = mr.plan_runs(3, 1, conditions=chosen)
+    assert len(runs) == 6 and {r.condition for r in runs} == set(chosen)
+    assert mr.selected_conditions(None) == mr.CONDITIONS
+    try:
+        mr.selected_conditions(["P1-continue"])
+    except ValueError as exc:
+        assert "P1-continue" in str(exc)
+    else:
+        raise AssertionError("unbekannte Bedingung muss abgelehnt werden")
+
+
+def test_a_rejected_continuation_violates_the_condition():
+    events = trace()
+    events.insert(-1, {"event": "instantrag_resume", "ms": 1505.0, "mode": "restart",
+                       "fallback": "continuation rejected with HTTP 400"})
+    events.insert(-1, {"event": "instantrag_resume", "ms": 1506.0, "mode": "restart", "sticky": True,
+                       "fallback": "sticky: continuation rejected with HTTP 400"})
+    row = mr.measure(events)
+    assert (row["bedingung_verletzt"], row["verletzung"]) == (1, "continuation rejected with HTTP 400")
+    assert mr.measure(trace())["bedingung_verletzt"] == 0
+
+
+def test_table_counts_violated_and_aborted_runs_apart(tmp_path):
+    good = {**mr.measure(trace()), "bedingung": "P1-continue-w200", "studie": "S6-Pilot"}
+    violated = {**good, "bedingung_verletzt": 1, "verletzung": "continuation rejected with HTTP 400",
+                "gesamt_ms": 99000.0}
+    aborted = {"studie": "S6-Pilot", "bedingung": "P1-continue-w200", "fehler": "HTTP 400: …"}
+    line = next(l for l in mr.table([good, violated, aborted]).splitlines() if l.startswith("| P1-"))
+    assert line.startswith("| P1-continue-w200 | 1 | 1 | 1 | 1/1 |"), line
+    assert "| 1.5 |" in line, "der verletzte Lauf (99 s) geht nicht in den Median ein"
+    # Abgebrochener Lauf wie am 14.12.: bleibt in der CSV, die neu gebaute Tabelle wertet ihn nicht aus
+    csv_path = tmp_path / "run.csv"
+    output = mr.Output("run", tmp_path)
+    output.add(aborted)
+    before = csv_path.read_text(encoding="utf-8")
+    table = mr.retable(csv_path).read_text(encoding="utf-8")
+    assert "PILOT" in table and "| P1-continue-w200 | 0 | 0 | 1 | 0/0 |" in table
+    assert csv_path.read_text(encoding="utf-8") == before, "die CSV bleibt unverändert"

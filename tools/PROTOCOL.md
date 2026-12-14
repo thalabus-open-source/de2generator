@@ -284,7 +284,10 @@ Unterschiede zu V1 auf einen Blick:
 4. Schritte 2–3 wiederholen sich, bis ein Stream ohne neuen Aufruf endet oder die Rundengrenze
    erreicht ist (11.8). Runden belegen keinen Recovery-Versuch; sie zählen in `instantrag_rounds`.
 5. Lehnt das Backend die Fortsetzungsanfrage mit einem 4xx ab (etwa ein unbekanntes Feld), folgt
-   dieselbe Runde einmal in der Neustart-Form.
+   dieselbe Runde einmal in der Neustart-Form. Danach bleibt die ganze restliche Anfrage in der
+   Neustart-Form (auch keine Fortsetzung nach offenem Think, 11.6); im Trace steht der Rückfall
+   einmal mit `fallback="continuation rejected …"`, jede spätere Runde mit `mode=restart`,
+   `sticky=true` (Live-Befund 2026-12-14: HTTP 400 für `continue_final_message`).
 
 ### 11.2 Block und Blockende
 

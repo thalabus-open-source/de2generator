@@ -250,6 +250,7 @@ class GenerationSupervisor:
         self._client_messages = list(self.session.messages)  # without any <RESULTS> message
         self._resume_prefix: Optional[ResumePrefix] = None   # prefix of the last continued round
         self._resume_fallback_used = False  # a rejected continuation (4xx) was restarted once
+        self._resume_rejected_status: Optional[int] = None  # its status: the rest stays restart
         self._attempt_cards: list = []      # (channel, start, end, ui index) of this attempt's cards
         self._resume_pending = False        # the next attempt continues block 1
         self._resume_reasoning = ""         # block 1 up to the call + results, shown before the continuation
@@ -440,11 +441,13 @@ class GenerationSupervisor:
 
     def _continuation_rejected(self, state: _Attempt, exc: BackendHTTPError) -> Optional[_Verdict]:
         """A backend that rejects a continued round (4xx, e.g. an unknown field) gets the same
-        round once more in the restart form (PROTOCOL.md 11.1); every other error propagates."""
+        round once more in the restart form (PROTOCOL.md 11.1); every other error propagates.
+        The rest of the request stays in the restart form (sticky, see _decide_tool_round)."""
         if not (state.resumed and 400 <= exc.status_code < 500) or self._resume_fallback_used:
             return None
         session = self.session
         self._resume_fallback_used = True
+        self._resume_rejected_status = exc.status_code
         log.warning(f"[{session.request_id}] InstantRAG: continuation rejected with HTTP "
                     f"{exc.status_code} — same round once more as a restart")
         trace.event(session.request_id, "instantrag_resume", mode="restart",
@@ -1186,7 +1189,14 @@ class GenerationSupervisor:
         mode = resume_mode()
         content_call = content_call_mode() if block.channel == "content" else None
         previous = self._resume_prefix if state.resumed else None
-        if mode == "continue" and content_call == "restart":
+        if mode == "continue" and self._resume_rejected_status is not None:
+            # The backend rejected a continuation earlier in this request (live 2026-12-14:
+            # HTTP 400 for continue_final_message): every later round restarts as well
+            trace.event(session.request_id, "instantrag_resume", mode="restart", channel=block.channel,
+                        round=outcome.round, sticky=True,
+                        fallback=f"sticky: continuation rejected with HTTP {self._resume_rejected_status}")
+            mode = "restart"
+        elif mode == "continue" and content_call == "restart":
             # A call the model wrote in its visible answer: continuing after it ended in the
             # hold message (2026-12-07), a fresh attempt with the results answered
             trace.event(session.request_id, "instantrag_resume", mode="restart", channel="content",
@@ -1326,7 +1336,8 @@ class GenerationSupervisor:
         request, continue after the closed think instead of retrying without thinking, so the
         model writes only the visible answer with the whole context (PROTOCOL.md 11.6)."""
         previous = self._resume_prefix
-        if (self._close_think_used or not state.resumed or not self._resume_in_think
+        if (self._close_think_used or self._resume_rejected_status is not None
+                or not state.resumed or not self._resume_in_think
                 or previous is None or previous.content is not None or state.block is not None
                 or state.tool_calls or state.finish_reason != "stop"
                 or state.response_text.strip() or not state.thinking_text.strip()):

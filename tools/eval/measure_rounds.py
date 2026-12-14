@@ -25,10 +25,18 @@ und gehen nicht in die Hauptmessung ein. Jede CSV-Zeile trägt deshalb die Spalt
 (Standard S6-Pilot), die Tabelle einen Hinweis im Kopf; die Hauptmessung läuft mit eigenem
 --studie und eigenem --seed.
 
+Gültig ist ein Lauf nur in seiner Bedingung: Lehnt das Backend die Fortsetzung ab (4xx) und läuft
+die Anfrage deshalb in der Neustart-Form weiter (PROTOCOL.md 11.1), steht bedingung_verletzt=1
+in der CSV. Die Tabelle wertet nur gültige Läufe aus; verletzte und abgebrochene Läufe (Spalte
+fehler) bleiben in der CSV und werden je Bedingung getrennt gezählt. --table baut die Tabelle
+einer vorhandenen CSV neu, --conditions fährt nur einen Teil der Bedingungen.
+
 Aufruf im Repo-Root (de²generator mit --instantrag --trace, Tool-Dienst mit TOOL_DELAY_MS=0):
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --dry-run
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --model qwen-4.0-35b
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --from-traces logs\trace\2026-12-09
+    .venv\Scripts\python.exe tools\eval\measure_rounds.py --conditions P1-restart-w200 V2-restart-w200
+    .venv\Scripts\python.exe tools\eval\measure_rounds.py --table tools\eval\results\<Datei>.csv
 """
 
 import argparse
@@ -81,7 +89,7 @@ FIELDS = [
     "platzhalter", "cache_treffer", "llm_ms", "overhead_ms", "client_ms", "pre_tool_ms",
     "fenster_wartezeit_ms", "tool_wand_ms", "tool_summe_ms", "deltas_reasoning", "deltas_content",
     "deltas_je_runde", "prompt_tokens", "cached_tokens", "completion_tokens", "replay_verdacht",
-    "einstellungen", "fehler",
+    "einstellungen", "bedingung_verletzt", "verletzung", "fehler",
 ]
 
 
@@ -133,13 +141,16 @@ def new_question(rng: random.Random, taken: set) -> str:
             return question
 
 
-def plan_runs(n: int, seed: int, used: Iterable[str] = ()) -> list[Run]:
-    """n Blöcke, je Block alle Bedingungen gemischt; jede Frage nur einmal, auch über frühere Läufe."""
+def plan_runs(n: int, seed: int, used: Iterable[str] = (),
+              conditions: Iterable[Condition] = CONDITIONS) -> list[Run]:
+    """n Blöcke, je Block alle (gewählten) Bedingungen gemischt; jede Frage nur einmal, auch über
+    frühere Läufe."""
+    conditions = tuple(conditions)
     rng = random.Random(seed)
     taken = set(used)
     runs: list[Run] = []
     for block in range(1, n + 1):
-        order = list(CONDITIONS)
+        order = list(conditions)
         rng.shuffle(order)
         for condition in order:
             question = new_question(rng, taken)
@@ -260,6 +271,9 @@ def measure(events: list[dict]) -> dict:
     settings = next((e for e in events if e.get("event") == "instantrag_settings"), {})
     shown = {k: settings.get(k) for k in ("resume", "content_call", "block_window", "parallel") if k in settings}
     calls = [len(b.get("calls") or []) for b in blocks]
+    # Die Bedingung gilt nicht mehr, wenn das Backend die Fortsetzung ablehnte (4xx-Rückfall)
+    violation = next((str(r["fallback"]) for r in resumes
+                      if str(r.get("fallback") or "").startswith("continuation rejected")), "")
     return {
         "request_id": stats.get("request_id", ""),
         "prompt": _detect_prompt(system),
@@ -296,6 +310,8 @@ def measure(events: list[dict]) -> dict:
         "completion_tokens": sum(u.get("completion_tokens") or 0 for u in usage),
         "replay_verdacht": int(replay),
         "einstellungen": json.dumps(shown, ensure_ascii=False) if shown else "",
+        "bedingung_verletzt": int(bool(violation)),
+        "verletzung": violation,
     }
 
 
@@ -316,18 +332,28 @@ def _count(rows: list[dict], key: str) -> int:
     return sum(int(row[key]) for row in rows if str(row.get(key, "")).strip().lstrip("-").isdigit())
 
 
+def counts_as_measured(row: dict) -> bool:
+    """Nur gültige Läufe: ohne Fehler (Abbruch) und ohne verletzte Bedingung."""
+    return not str(row.get("fehler") or "").strip() and str(row.get("bedingung_verletzt") or "0") != "1"
+
+
 def table(rows: list[dict]) -> str:
-    """Eine Zeile je Bedingung (Mediane über die Läufe, Summen bei Zählern)."""
-    header = ("| Bedingung | n | korrekt | R1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged "
+    """Eine Zeile je Bedingung: Mediane und Summen nur über gültige Läufe; verletzte und
+    abgebrochene Läufe getrennt gezählt."""
+    header = ("| Bedingung | n | verletzt | abgebrochen | korrekt | R1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged "
               "| gesamt s | LLM s | Overhead s | Fenster ms | Tool-Wand ms | Deltas R | Replay? |")
     lines = [header, "|" + "---|" * (header.count("|") - 1)]
     groups: dict[str, list[dict]] = {}
     for row in rows:
         groups.setdefault(row.get("bedingung") or "?", []).append(row)
     for name in sorted(groups):
-        group = groups[name]
+        everything = groups[name]
+        group = [row for row in everything if counts_as_measured(row)]
+        aborted = sum(1 for row in everything if str(row.get("fehler") or "").strip())
+        violated = sum(1 for row in everything if not str(row.get("fehler") or "").strip()
+                       and str(row.get("bedingung_verletzt") or "0") == "1")
         lines.append(
-            f"| {name} | {len(group)} | {_count(group, 'korrekt')}/{len(group)} "
+            f"| {name} | {len(group)} | {violated} | {aborted} | {_count(group, 'korrekt')}/{len(group)} "
             f"| {_count(group, 'runde1_gebuendelt')}/{len(group)} | {_median(group, 'runden')} "
             f"| {_mean(group, 'llm_anfragen')} | {_count(group, 'recoveries')} | {_count(group, 'rueckfaelle')} "
             f"| {_count(group, 'forged')} | {_median(group, 'gesamt_ms', 1000)} | {_median(group, 'llm_ms', 1000)} "
@@ -356,11 +382,25 @@ class Output:
             csv.DictWriter(handle, FIELDS, extrasaction="ignore").writerow(row)
 
     def finish(self) -> str:
-        text = f"# {self.study}\n\n" + table(self.rows)
-        if "pilot" in self.study.lower():
-            text = f"# {self.study}\n\n{PILOT_NOTE}\n\n" + table(self.rows)
+        text = table_text(self.rows, self.study)
         self.table_path.write_text(text + "\n", encoding="utf-8")
         return text
+
+
+def table_text(rows: list[dict], study: str) -> str:
+    note = f"{PILOT_NOTE}\n\n" if "pilot" in study.lower() else ""
+    return (f"# {study}\n\n{note}Ausgewertet nur gültige Läufe; verletzte Bedingung (4xx-Rückfall) und "
+            f"Abbrüche stehen in der CSV und hier getrennt.\n\n" + table(rows))
+
+
+def retable(csv_path: Path) -> Path:
+    """Die Tabelle einer vorhandenen CSV neu bauen (ohne Anfragen); die CSV bleibt unverändert."""
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    study = next((row.get("studie") for row in rows if row.get("studie")), DEFAULT_STUDY)
+    table_path = csv_path.with_suffix(".md")
+    table_path.write_text(table_text(rows, study) + "\n", encoding="utf-8")
+    return table_path
 
 
 # --- Lauf --------------------------------------------------------------------------------------
@@ -402,6 +442,8 @@ def run_all(runs: list[Run], send: Sender, prompts: dict, output: Output, *, max
             return 1
         output.add(row)
         mark = "✓" if row["korrekt"] == 1 else "✗"
+        if row["bedingung_verletzt"]:
+            mark += " Bedingung verletzt (" + row["verletzung"] + ", nicht ausgewertet)"
         say(f"[{run.index}/{len(runs)}] {run.condition.name:<18} {mark} {row['antwort'][:50]!r} "
             f"| {row['llm_anfragen']} Anfr., {row['runden']} Runden, {row['gesamt_ms'] / 1000:.1f} s "
             f"| gesamt {used_requests} Anfr.")
@@ -444,18 +486,30 @@ def dry_run_text(runs: list[Run], args: argparse.Namespace) -> str:
     estimate_low = sum(3 if run.condition.window else 4 for run in runs)
     lines = [
         f"Studie: {args.studie}" + (f" – {PILOT_NOTE}" if "pilot" in args.studie.lower() else ""),
-        f"Plan: {len(runs)} Läufe = {len(CONDITIONS)} Bedingungen × n={args.n}, Seed {args.seed}, "
+        f"Plan: {len(runs)} Läufe = {len({r.condition for r in runs})} Bedingungen × n={args.n}, Seed {args.seed}, "
         f"Modell {args.model}",
         f"LLM-Anfragen: etwa {estimate_low} ohne Recoveries (3 je Lauf mit Fenster 200, 4 mit 0); "
         f"Obergrenze --max-requests {args.max_requests}",
         "Bedingungen (de2generator.instantrag je Anfrage):",
-        *(f"  {c.name:<18} {json.dumps(c.overrides())}" for c in CONDITIONS),
+        *(f"  {c.name:<18} {json.dumps(c.overrides())}" for c in CONDITIONS
+          if c in {run.condition for run in runs}),
         "",
         "| Lauf | Block | Bedingung | Frage | Erwartung |",
         "|---|---|---|---|---|",
         *(f"| {r.index} | {r.block} | {r.condition.name} | {r.question} | {r.expected} |" for r in runs),
     ]
     return "\n".join(lines)
+
+
+def selected_conditions(names: Optional[list[str]]) -> tuple[Condition, ...]:
+    """Alle Bedingungen, oder die genannten in der festen Reihenfolge; unbekannte Namen: Fehler."""
+    if not names:
+        return CONDITIONS
+    known = {condition.name: condition for condition in CONDITIONS}
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(f"unbekannte Bedingung(en) {unknown}; möglich: {', '.join(known)}")
+    return tuple(condition for condition in CONDITIONS if condition.name in names)
 
 
 def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
@@ -468,6 +522,9 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
                         help=f"Kennzeichnung jeder Zeile (Standard {DEFAULT_STUDY}: Pilot, nicht Hauptmessung)")
     parser.add_argument("--dry-run", action="store_true", help="nur Plan und Fragen, keine Anfrage")
     parser.add_argument("--from-traces", nargs="+", metavar="PFAD", help="Traces auswerten, keine Anfrage")
+    parser.add_argument("--conditions", nargs="+", metavar="NAME",
+                        help="nur diese Bedingungen, z. B. P1-restart-w200 (Standard: alle 8)")
+    parser.add_argument("--table", metavar="CSV", help="Tabelle einer vorhandenen CSV neu bauen, keine Anfrage")
     return parser.parse_args(argv)
 
 
@@ -483,7 +540,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(output.finish())
         print(f"\nCSV: {dc.shown_path(output.csv_path)}")
         return 0
-    runs = plan_runs(args.n, args.seed, read_used())
+    if args.table:
+        path = retable(Path(args.table))
+        print(path.read_text(encoding="utf-8"))
+        print(f"Tabelle: {dc.shown_path(path)}")
+        return 0
+    try:
+        conditions = selected_conditions(args.conditions)
+    except ValueError as exc:
+        print(f"Fehler: {exc}", file=sys.stderr)
+        return 2
+    runs = plan_runs(args.n, args.seed, read_used(), conditions)
     if args.dry_run:
         print(dry_run_text(runs, args))
         print("\nKeine Anfrage gesendet.")

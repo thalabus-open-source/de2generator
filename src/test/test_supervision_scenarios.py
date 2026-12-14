@@ -888,6 +888,36 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          ["initial", "instantrag:continue", "instantrag:fallback_4xx"])
         self.assertEqual((self._content_of(response), session.instantrag_rounds), ("3", 1))
 
+    async def test_after_a_rejected_continuation_every_later_round_restarts(self) -> None:
+        """Live 2026-12-14: the backend rejects continue_final_message (HTTP 400). After the one
+        fallback the rest of the request stays in the restart form; no second 400 reaches the
+        client. The trace shows the fallback once, then sticky restarts."""
+        from streaming import BackendHTTPError
+
+        self._rounds_mode(INSTANTRAG_CONTENT_CALL="into_think")
+        events = self._trace_events()
+        rejected = BackendHTTPError(400, '{"error": {"message": "does not support continuing a final message"}}')
+        response, session, requests, _ = await self._run(
+            [[reasoning(self.BOTH_SUMS, tokens=40, reasoning_tokens=40)],
+             rejected,
+             [reasoning(f"The sums are 3 and 9. Now I must obtain {self.MUL_39}.", tokens=20, reasoning_tokens=20)],
+             [reasoning("The product is 27.", tokens=10, reasoning_tokens=10), content("27"), finish(20, 10)]])
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(requests[1]["messages"][-1]["role"], "assistant", "the one continuation sent")
+        for later in requests[2:]:
+            self.assertNotIn("continue_final_message", later)
+            self.assertEqual([m["role"] for m in later["messages"]], ["user", "user"])
+        self.assertEqual(requests[3]["messages"][-1]["content"],
+                         '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD> <MUL id="mul-1">27</MUL></RESULTS>')
+        resumes = [(f.get("mode"), f.get("sticky"), f.get("fallback")) for kind, f in events
+                   if kind == "instantrag_resume"]
+        self.assertEqual(resumes, [("continue", None, None),
+                                   ("restart", None, "continuation rejected with HTTP 400"),
+                                   ("restart", True, "sticky: continuation rejected with HTTP 400")])
+        self.assertEqual([e["reason"] for e in _ui_find(session.request_id)["llm_inputs"]],
+                         ["initial", "instantrag:continue", "instantrag:fallback_4xx", "instantrag"])
+        self.assertEqual((self._content_of(response), session.instantrag_rounds), ("27", 2))
+
     async def test_instantrag_ignores_other_series(self) -> None:
         call = '<RAG domain="fiction" book_series_id="S-charly_the_dog" query="where is the pier"/>'
         self._start(patch.object(instantrag_module, "_enabled", True))
