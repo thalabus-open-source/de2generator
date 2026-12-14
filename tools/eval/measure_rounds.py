@@ -464,7 +464,7 @@ def table(rows: list[dict]) -> str:
     """Eine Zeile je Bedingung: Mediane und Summen nur über gültige Läufe; verletzte und
     abgebrochene Läufe getrennt gezählt."""
     header = ("| Bedingung | n | verletzt | abgebrochen | sauber korrekt | Wartesatz + Antw. | protokolltreu "
-              "| R1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged | RESULTS erwähnt "
+              "| Runde 1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged | RESULTS erwähnt "
               "| gesamt s | LLM s | Overhead s | Fenster ms | Tool-Wand ms | Deltas R | Replay? |")
     lines = [header, "|" + "---|" * (header.count("|") - 1)]
     groups: dict[str, list[dict]] = {}
