@@ -806,6 +806,9 @@ class GenerationSupervisor:
                 return
             other = state.response_text if channel == "reasoning" else state.thinking_text
             state.block = _Block(channel, [call], now, now, call.end, len(other))
+        elif block.done:
+            self._trace_instantrag(where, call.raw, None, "ignored: after the cut")
+            return
         elif channel != block.channel:
             self._trace_instantrag(where, call.raw, None, "ignored: other channel than the block")
             return
@@ -816,10 +819,29 @@ class GenerationSupervisor:
             # forged results before this call (same event): the block ends there (11.2)
             self._trace_instantrag(where, call.raw, None, "ignored: after forged results")
             return
+        elif reason := self._ended_before(block, text, call.start):
+            # the hold message or the full window came before this call, in the same event: the
+            # block ended there, whatever the size of the backend's deltas (11.13 Q6, Q7)
+            self._end_block(state, reason)
+            self._trace_instantrag(where, call.raw, None, "ignored: after the cut")
+            return
         else:
             block.calls.append(call)
             block.last_at, block.last_end = now, call.end
         self._trace_instantrag(where, call.raw, None, "collected")
+
+    @staticmethod
+    def _ended_before(block: _Block, text: str, start: int) -> str:
+        """Why the block ended in the text between its last call and ``start``: the hold message
+        or the full window (11.13 Q6, Q7); empty while it is still open there."""
+        gap = text[block.last_end:start]
+        if HOLD_MESSAGE_RE.search(gap):
+            return "hold"
+        window = block_window()
+        for length in range(window, len(gap) + 1):  # the first point where the window is full
+            if not ends_in_open_call(gap[:length]) or length >= window + 200:
+                return "window"
+        return ""
 
     def _block_ended(self, state: _Attempt) -> bool:
         """End of the block (11.2): window 0 right after the first call; otherwise <RESULTS>
@@ -828,6 +850,8 @@ class GenerationSupervisor:
         block = state.block
         if block is None:
             return False
+        if block.done:  # ended while its calls were collected (_ended_before)
+            return True
         window = block_window()
         if block.channel == "reasoning":
             text, other = state.thinking_text, state.response_text

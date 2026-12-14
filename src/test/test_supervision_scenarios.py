@@ -887,6 +887,25 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self._assistant(requests[1]).endswith(self.ADD_45 + "\n" + self.ADD_RESULTS + "\n"))
         self.assertEqual(session.instantrag_rounds, 1)
 
+    async def test_the_window_is_checked_per_call_not_per_event(self) -> None:
+        """Bench F2.15 (PROTOCOL.md 11.13 Q6, Q7): 200 characters after the first call, the second
+        call arrives in the same event; the window was full before it, so it is the next block."""
+        gap = ("The harbour master checked the tide table twice. " * 5)[:200]
+        for size in (200, 199):
+            with self.subTest(gap=size):
+                self._rounds_mode()
+                response, session, requests, _ = await self._run(
+                    [[reasoning(f"I must obtain {self.ADD_12}{gap[:size]}{self.ADD_45} done.", tokens=60,
+                                reasoning_tokens=60), content(self.HOLD)],
+                     [reasoning(f" Now I must obtain {self.ADD_45}.", tokens=10, reasoning_tokens=10),
+                      content(self.HOLD)],
+                     [content("27"), finish(10)]])
+                first = self._assistant(requests[1])
+                self.assertEqual(first.endswith(self.ADD_45 + "\n" + self.ADD_RESULTS + "\n"), size == 199)
+                if size == 200:
+                    self.assertTrue(first.endswith(self.ADD_12 + "\n" + '<RESULTS><ADD id="add-1">3</ADD></RESULTS>\n'))
+                    self.assertEqual(session.instantrag_rounds, 2)
+
     async def test_placeholders_and_repeated_calls_start_no_round(self) -> None:
         self._rounds_mode()
         quoted = 'The tag format is <RAG domain="fiction" query="..."/>; this is plain arithmetic.'
