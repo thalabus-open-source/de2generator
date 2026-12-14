@@ -1,7 +1,9 @@
 """InstantRAG with the http backend: calls go to the tool service, answers become <RESULTS>.
 
 The tool service is an httpx.MockTransport, so no test opens a connection. Format and error
-codes follow tools/PROTOCOL.md (sections 3, 5 and 8). The supervisor scenarios reuse the
+codes follow tools/PROTOCOL.md (sections 3, 5 and 8). A RAG call runs through the tool layer of
+the proxy mode (instantrag.calls, instantrag.execution), as one block of one call; the
+single-call helpers of the first prototype are gone. The supervisor scenarios reuse the
 scripted-stream helpers of test_supervision_scenarios.
 """
 
@@ -21,6 +23,8 @@ for path in (SRC_DIR, Path(__file__).resolve().parent):
         sys.path.insert(0, str(path))
 
 import instantrag.instantrag as instantrag_module                        # noqa: E402
+from instantrag.calls import CallRegistry, find_calls                    # noqa: E402
+from instantrag.execution import run_block                               # noqa: E402
 import orchestration.supervisor as supervisor_module                     # noqa: E402
 from orchestration.request_context import parse_request                   # noqa: E402
 from orchestration.supervisor import GenerationSupervisor                # noqa: E402
@@ -76,7 +80,16 @@ def service(monkeypatch):
 
 
 def results_for(call: str) -> str:
-    return asyncio.run(instantrag_module.rag_results(call))
+    """The <RESULTS> line of one block holding only this call, from the active backend."""
+    registry = CallRegistry()
+    plan = registry.plan(find_calls(call))
+    outcome = asyncio.run(run_block(plan, registry, backend=instantrag_module.instantrag_backend()))
+    return outcome.line
+
+
+def answers(call: str) -> bool:
+    (found,) = find_calls(call)
+    return instantrag_module.backend_answers(found)
 
 
 def error_element(code: str, message: str) -> str:
@@ -88,13 +101,13 @@ def error_element(code: str, message: str) -> str:
 def test_http_is_the_default_and_answers_every_call(service) -> None:
     assert instantrag_module.instantrag_backend() == "http"
     assert instantrag_module.instantrag_url() == "http://127.0.0.1:8357"
-    assert instantrag_module.answers_call(CHARLY_CALL) and instantrag_module.answers_call(BOB_CALL)
+    assert answers(CHARLY_CALL) and answers(BOB_CALL)
 
 
 def test_mock_switch_keeps_the_mock_and_asks_no_service(service, monkeypatch) -> None:
     monkeypatch.setenv("INSTANTRAG_BACKEND", "mock")
-    assert instantrag_module.answers_call(BOB_CALL)
-    assert not instantrag_module.answers_call(CHARLY_CALL), "the mock ignores other series"
+    assert answers(BOB_CALL)
+    assert not answers(CHARLY_CALL), "the mock ignores other series"
     assert results_for(BOB_CALL) == instantrag_module.mock_rag_results(BOB_CALL)
     assert results_for(BOB_CALL).startswith('<RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-1">')
     assert service.requests == []
@@ -169,7 +182,7 @@ def test_unreachable_or_broken_service_becomes_tool_unavailable(service, setup, 
     ('<RAG id="rag-1" domain="fiction" query="where is Charly"/>', "id together with arguments"),
 ])
 def test_invalid_tags_are_answered_without_asking_the_service(service, call, message) -> None:
-    assert instantrag_module.find_rag_call(f"I must obtain {call} now.") == call, "detected as a call"
+    assert [found.raw for found in find_calls(f"I must obtain {call} now.")] == [call], "detected as a call"
     assert results_for(call) == error_element("invalid_tag", message)
     assert service.requests == []
 
