@@ -108,7 +108,8 @@ def test_mock_switch_keeps_the_mock_and_asks_no_service(service, monkeypatch) ->
     monkeypatch.setenv("INSTANTRAG_BACKEND", "mock")
     assert answers(BOB_CALL)
     assert not answers(CHARLY_CALL), "the mock ignores other series"
-    assert results_for(BOB_CALL) == instantrag_module.mock_rag_results(BOB_CALL)
+    passage = instantrag_module.mock_passage(BOB_CALL)
+    assert results_for(BOB_CALL) == f'<RESULTS><RAG id="rag-1" source="{instantrag_module.MOCK_SOURCE}">{passage}</RAG></RESULTS>'
     assert results_for(BOB_CALL).startswith('<RESULTS><RAG id="rag-1" source="fiction/S-bob_the_cat/B-1">')
     assert service.requests == []
 

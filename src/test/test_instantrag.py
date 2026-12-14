@@ -11,19 +11,23 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from detection import ends_inside_tag  # noqa: E402
-from instantrag.instantrag import contains_rag_tag  # noqa: E402
+from instantrag.calls import find_calls  # noqa: E402
 from recovery import CheckpointManager  # noqa: E402
 
 
-def test_rag_tag_detected() -> None:
-    assert contains_rag_tag('I must obtain <RAG domain="fiction" query="where"/> now')
-    assert contains_rag_tag('<RAG query="x">')
+def test_rag_call_detected() -> None:
+    """The tool layer (instantrag.calls) finds a complete RAG call in the text."""
+    (call,) = find_calls('I must obtain <RAG domain="fiction" query="where"/> now')
+    assert (call.name, call.args) == ("RAG", {"domain": "fiction", "query": "where"})
 
 
-def test_rag_tag_not_detected() -> None:
-    assert not contains_rag_tag("no tag here")
-    assert not contains_rag_tag('<RAGGED query="x"/>')
-    assert not contains_rag_tag('<RAG query="unfinished')
+def test_rag_call_not_detected() -> None:
+    """No call without "/>" (PROTOCOL.md section 2); the prototype's contains_rag_tag counted an
+    open <RAG ...> tag as a tag, the proxy mode never runs it."""
+    assert find_calls("no tag here") == []
+    assert find_calls('<RAGGED query="x"/>') == []
+    assert find_calls('<RAG query="unfinished') == []
+    assert find_calls('<RAG query="x">') == []
 
 
 def test_ends_inside_tag() -> None:

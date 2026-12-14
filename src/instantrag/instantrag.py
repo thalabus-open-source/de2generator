@@ -11,7 +11,6 @@ INSTANTRAG_BACKEND:
 """
 
 import os
-import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -23,11 +22,9 @@ from instantrag.calls import ARITHMETIC_TOOLS, FoundCall, clean as _clean
 from utils import get_logger
 
 log = get_logger()
-_RAG_TAG = re.compile(r"<RAG\b[^<>]*>")
 
 MOCK_FILE = Path(__file__).resolve().parents[2] / "data" / "stories" / "S-bob_the_cat" / "B-1.md"
 MOCK_SOURCE = "fiction/S-bob_the_cat/B-1"
-MOCK_ID = "rag-1"
 
 BACKEND_ENV = "INSTANTRAG_BACKEND"
 URL_ENV = "INSTANTRAG_URL"
@@ -211,24 +208,12 @@ def instantrag_url() -> str:
     return (os.environ.get(URL_ENV, "").strip() or DEFAULT_URL).rstrip("/")
 
 
-def contains_rag_tag(text: str) -> bool:
-    """True when the block holds a complete <RAG ...> or <RAG .../> tag."""
-    return bool(_RAG_TAG.search(text))
-
-
 def mock_passage(call: str) -> Optional[str]:
     """The Bob the Cat story as the mock's passage for a Bob call, otherwise None."""
     if "bob" in call.lower() and MOCK_FILE.is_file():
         return _clean(MOCK_FILE.read_text(encoding="utf-8").strip())
     return None
 
-
-def mock_rag_results(call: str) -> Optional[str]:
-    """The <RESULTS> message for a supported call, or None when the mockup has no answer."""
-    passage = mock_passage(call)
-    if passage is None:
-        return None
-    return f'<RESULTS><RAG id="{MOCK_ID}" source="{MOCK_SOURCE}">{passage}</RAG></RESULTS>'
 
 
 def backend_answers(call: FoundCall) -> bool:

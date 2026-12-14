@@ -26,6 +26,7 @@ if str(SRC_DIR) not in sys.path:
 import orchestration.supervisor as supervisor_module                     # noqa: E402
 import detection.semantic as semantic_module                             # noqa: E402
 import instantrag.instantrag as instantrag_module                        # noqa: E402
+from instantrag.calls import results_line                                # noqa: E402
 from orchestration.request_context import parse_request                   # noqa: E402
 from orchestration.supervisor import GenerationSupervisor                # noqa: E402
 from ui import _ui_find                                                  # noqa: E402
@@ -429,7 +430,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     patch.dict(os.environ, {**self.DEFAULT_RESUME_ENV, **env}))
 
     def _results(self) -> str:
-        return instantrag_module.mock_rag_results(self.BOB_CALL)
+        """The mock backend's <RESULTS> line for the Bob call (instantrag.execution, mock path)."""
+        passage = instantrag_module.mock_passage(self.BOB_CALL)
+        return results_line([f'<RAG id="rag-1" source="{instantrag_module.MOCK_SOURCE}">{passage}</RAG>'])
 
     async def test_continue_sends_block_one_as_a_partial_assistant_turn(self) -> None:
         """Default: block 1 up to the call, the call, <RESULTS> on its own line; nothing that
@@ -459,7 +462,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_continue_prefill_shapes_and_switches(self) -> None:
         before = f"{THOUGHT} I must obtain "
-        results = instantrag_module.mock_rag_results(self.BOB_CALL)
+        results = self._results()
         kept = before + self.BOB_CALL + "\n" + results + "\n"
         cases = {
             "reasoning_field": ({"INSTANTRAG_PREFILL": "reasoning_field"},
