@@ -151,7 +151,18 @@ def test_local_errors_never_reach_the_backend(raw, element):
     plan, elements = plan_round(registry, raw)
     assert plan.to_execute == [] and elements == [element]
     again, _ = plan_round(registry, raw)
-    assert again.items[0].kind == "cached", "a malformed tag stays malformed"
+    assert (again.items[0].kind, again.items[0].tool_id[-2:]) == ("error", "-2"), "errors are not reused (Q3)"
+
+
+def test_an_error_from_the_tool_service_is_not_reused():
+    """PROTOCOL.md 11.13 Q3 (bench F8.7): the repeat of a call answered with an error is a new call."""
+    registry = CallRegistry()
+    failed = ('<ADD id="add-1" error="invalid_arguments">x1 is rejected</ADD>', None)
+    plan_round(registry, '<ADD x1="7" x2="8"/>', outcomes={"add-1": failed})
+    plan, elements = plan_round(registry, '<ADD x1="7" x2="8"/>')
+    assert [(i.kind, i.tool_id) for i in plan.items] == [("execute", "add-2")]
+    assert elements == ['<ADD id="add-2">15</ADD>']
+    assert registry.new_call_count(find_calls('<ADD x1="7" x2="8"/>')) == 0, "the result is reused"
 
 
 # ── <DEP> (section 11.7) ─────────────────────────────────────────────────────

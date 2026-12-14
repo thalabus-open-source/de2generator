@@ -374,7 +374,9 @@ class CallRegistry:
                                             "no answer from the tool service")
                 entry = Entry(item.tool_id, item.call.name, element, number, self.round)
                 self.entries.append(entry)
-                if item.cacheable:
+                # Only results are reused; an error element never is: repeating the call is a new
+                # call with a new id (PROTOCOL.md 11.13 Q3)
+                if item.cacheable and ' error="' not in element:
                     self._by_key[item.key] = entry
             elements.append(entry.element)
         return elements
