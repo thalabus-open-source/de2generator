@@ -105,11 +105,22 @@ def is_placeholder(call: FoundCall) -> bool:
                for name in REQUIRED_ARGUMENTS.get(call.name, ()))
 
 
+def _number_key(value: str) -> str:
+    """A number in its normalized form (2 = 2.0 = 02), anything else as written."""
+    if len(value) <= _MAX_NUMBER_CHARS and _NUMBER.fullmatch(value):
+        return _format_number(Decimal(value))
+    return value
+
+
 def call_key(call: FoundCall, arguments: Optional[dict[str, str]] = None) -> tuple:
-    """Identity of a call within a request: name and arguments (after <DEP>), or the raw tag."""
+    """Identity of a call within a request: name and arguments (after <DEP>), or the raw tag.
+    MUL, ADD, SUB and DIV compare their numbers by value, RAG its texts (PROTOCOL.md 11.13 Q18)."""
     if call.arguments is None or call.problem:
         return ("raw", call.raw)
-    return (call.name, tuple(sorted((arguments if arguments is not None else call.args).items())))
+    args = arguments if arguments is not None else call.args
+    if call.name in REQUIRED_ARGUMENTS and call.name != "RAG":
+        args = {name: _number_key(value) for name, value in args.items()}
+    return (call.name, tuple(sorted(args.items())))
 
 
 # --- elements (sections 3 and 5) ----------------------------------------------------------------

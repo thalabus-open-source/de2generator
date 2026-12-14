@@ -115,6 +115,23 @@ def test_an_identical_call_is_a_cache_hit_and_listed_again():
         '<RESULTS><ADD id="add-1">3</ADD> <ADD id="add-2">9</ADD> <MUL id="mul-1">27</MUL></RESULTS>')
 
 
+def test_numbers_are_identical_by_value_rag_texts_as_written():
+    """PROTOCOL.md 11.13 Q18 (bench F8.6): 2 = 2.0 = 02 for the arithmetic tools."""
+    registry = CallRegistry()
+    plan_round(registry, '<ADD x1="2" x2="3"/>')
+    for same in ('<ADD x1="2.0" x2="3"/>', '<ADD x1="02" x2="3.00"/>', '<ADD x2="3" x1="2"/>'):
+        plan, elements = plan_round(registry, same)
+        assert [(i.kind, i.tool_id) for i in plan.items] == [("cached", "add-1")], same
+        assert elements == ['<ADD id="add-1">5</ADD>']
+    plan, _ = plan_round(registry, '<ADD x1="-0" x2="5"/>')
+    plan_round(registry, '<ADD x1="0" x2="5"/>')
+    assert plan.items[0].kind == "execute"
+    assert registry.new_call_count(find_calls('<ADD x1="0.0" x2="5"/>')) == 0, "-0 = 0 = 0.0"
+    plan_round(registry, '<RAG domain="fiction" query="where"/>', outcomes={"rag-1": ('<RAG id="rag-1">x</RAG>', None)})
+    plan, _ = plan_round(registry, '<RAG domain="fiction" query="where "/>')
+    assert plan.items[0].kind == "execute", "RAG compares its texts as written"
+
+
 def test_the_same_call_twice_in_a_block_runs_once_and_is_listed_once():
     registry = CallRegistry()
     plan, elements = plan_round(registry, f"{ADD_12} and again {ADD_12}")
