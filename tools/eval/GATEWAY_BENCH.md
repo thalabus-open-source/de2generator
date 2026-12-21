@@ -599,6 +599,6 @@ Zuordnung:
 | Datum | Änderung | Begründung |
 |---|---|---|
 | 2026-12-14 | Spezifikation Schritt 1 (Entwurf, 834 Streams, 20 offene Fragen) | – |
-| 2026-12-14 | Fragen nach PROTOCOL.md §11.13 beantwortet, alle Fälle bewertet, eingefroren | Entscheidung Roland, 14.12.2026 12:20 |
-| 2026-12-14 | Q1 ergänzt: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen ist ein Platzhalter (G11, F5); neue Fälle F5.9–F5.14 für RAG, ADD, MUL in beiden Formen; 858 statt 834 Streams. Übrige Fälle und Erwartungen unverändert | Entscheidung Roland, 14.12.2026: Modelle schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine Fehlerrunde |
+| 2026-12-14 | Fragen nach PROTOCOL.md §11.13 beantwortet, alle Fälle bewertet, eingefroren | Entscheidung vom 14.12.2026, 12:20 |
+| 2026-12-14 | Q1 ergänzt: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen ist ein Platzhalter (G11, F5); neue Fälle F5.9–F5.14 für RAG, ADD, MUL in beiden Formen; 858 statt 834 Streams. Übrige Fälle und Erwartungen unverändert | Entscheidung vom 14.12.2026: Modelle schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine Fehlerrunde |
 | 2026-12-14 | F5.9–F5.14 erwarten jetzt das Ereignis `instantrag_placeholder` wie alle Platzhalter (§11.3); vorher nicht vorausgesetzt | Entscheidung 14.12.2026: für die spätere Zählung ignorierter Platzhalter in RQ3 |

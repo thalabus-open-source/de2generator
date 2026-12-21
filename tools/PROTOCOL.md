@@ -541,7 +541,7 @@ Fehler. Richtig ist `<MUL x1="3" x2="9"/>`.
 
 ### 11.13 Präzisierungen V2.1 (14.12.2026)
 
-Entschieden von Roland am 2026-12-14 auf die offenen Fragen Q1–Q20 der Gateway-Mikrobenchmark-
+Entschieden am 2026-12-14 auf die offenen Fragen Q1–Q20 der Gateway-Mikrobenchmark-
 Spezifikation (`tools/eval/GATEWAY_BENCH.md`, Abschnitt 8). Grundsätze: einfach und
 deterministisch, im Zweifel nicht ausführen, Rückmeldung an das Modell bei erkennbaren
 Call-Versuchen. Die Abschnitte 11.1–11.12 bleiben im Wortlaut stehen; wo ein Satz dort einer
