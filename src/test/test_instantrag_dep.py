@@ -68,3 +68,126 @@ def test_tags_that_were_no_calls_stay_no_calls_in_v22():
 def test_an_open_call_may_hold_a_reference_in_v22(text, v21, v22):
     """Q6 with section 12.2: the window waits while a reference is still being written."""
     assert (ends_in_open_call(text), ends_in_open_call(text, mode="v2.2")) == (v21, v22)
+
+
+# ── numbering and planning (sections 12.3, 12.4, 12.6) ───────────────────────
+
+from instantrag.calls import (  # noqa: E402
+    CallRegistry, DepOutcome, compute, error_element, value_element, with_dep,
+)
+
+
+def plan_v22(registry: CallRegistry, text: str, **options):
+    return registry.plan(find_calls(text, mode="v2.2"), **options)
+
+
+def finish_locally(registry: CallRegistry, plan) -> list[str]:
+    """Commit a plan whose calls need no value from the block itself (planning tests only;
+    the dependency graph is instantrag.execution)."""
+    outcomes = []
+    for item in plan.items:
+        assert item.kind != "pending", "graph cases belong to the execution tests"
+        if item.kind == "execute":
+            answer = compute(item.call.name, item.arguments)
+            outcomes.append(DepOutcome(item.tool_id, value_element(item.call.name, item.tool_id, answer["value"]),
+                                       answer["value"], True, [], True, item.key))
+        elif item.kind == "dup":
+            source = outcomes[item.source]
+            outcomes.append(DepOutcome(source.tool_id, source.element, source.value, source.ok, source.roots))
+        elif item.kind == "cached":
+            outcomes.append(DepOutcome(item.tool_id, item.element, item.value, True))
+        else:
+            outcomes.append(DepOutcome(item.tool_id, item.element, None, False, item.roots, status="error"))
+    return registry.commit_v22(plan, outcomes)
+
+
+def test_every_written_call_gets_the_next_number_of_its_kind():
+    """12.3 (D1 B, D7 A): repeats, errors and SUB count; RAG has its own counter."""
+    registry = CallRegistry("v2.2")
+    plan = plan_v22(registry, '<MUL x1="10" x2="12"/> <RAG domain="fiction" query="where"/> '
+                              '<MUL x1="7" x2="9"/> <SUB x1="3" x2="1"/> <MUL x1="10" x2="12"/>')
+    assert [(i.call.name, i.number, i.kind, i.tool_id) for i in plan.items] == [
+        ("MUL", 1, "execute", "mul-1"), ("RAG", 1, "execute", "rag-1"), ("MUL", 2, "execute", "mul-2"),
+        ("SUB", 3, "error", "sub-1"), ("MUL", 4, "dup", "mul-1")]
+
+
+def test_references_wait_for_calls_of_the_block_and_take_earlier_values():
+    registry = CallRegistry("v2.2")
+    plan = plan_v22(registry, f'<MUL x1="10" x2="12"/> <MUL x1="7" x2="9"/> {SUM}')
+    total = plan.items[2]
+    assert (total.number, total.kind, total.tool_id, total.waits_on) == (3, "pending", "add-1", {1: 0, 2: 1})
+    finish = CallRegistry("v2.2")
+    finish_locally(finish, plan_v22(finish, '<MUL x1="10" x2="12"/> <MUL x1="7" x2="9"/>'))
+    later = plan_v22(finish, SUM).items[0]
+    assert (later.number, later.kind, later.arguments) == (3, "execute", {"x1": "120", "x2": "63"})
+
+
+def test_elements_carry_the_number_and_a_repeat_has_its_own():
+    """12.5: dep right after id; one element per number, a repeat with id and value of the first."""
+    registry = CallRegistry("v2.2")
+    assert finish_locally(registry, plan_v22(registry, '<ADD x1="1" x2="2"/>')) == ['<ADD id="add-1" dep="1">3</ADD>']
+    line = finish_locally(registry, plan_v22(registry, '<ADD x1="1" x2="2"/> <MUL x1="<DEP-2>" x2="3"/>'))
+    assert line == ['<ADD id="add-1" dep="2">3</ADD>', '<MUL id="mul-1" dep="3">9</MUL>']
+    assert registry.all_results_line() == ('<RESULTS><ADD id="add-1" dep="1">3</ADD> '
+                                           '<ADD id="add-1" dep="2">3</ADD> <MUL id="mul-1" dep="3">9</MUL></RESULTS>')
+    assert with_dep('<RAG id="rag-1" source="s">t</RAG>', 4) == '<RAG id="rag-1" dep="4" source="s">t</RAG>'
+
+
+def test_identity_after_substitution_by_value():
+    """12.4 (D2 B): <ADD x1="<DEP-1>" x2="1"/> with DEP-1 = 8 is the earlier ADD(8, 1)."""
+    registry = CallRegistry("v2.2")
+    finish_locally(registry, plan_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="8.0" x2="1"/>'))
+    (item,) = plan_v22(registry, '<ADD x1="<DEP-1>" x2="1"/>').items
+    assert (item.number, item.kind, item.tool_id, item.value) == (3, "cached", "add-1", "9")
+
+
+@pytest.mark.parametrize("text, code, message", [
+    ('<ADD x1="<DEP>" x2="1"/>', "dep_syntax", "write DEP-n"),
+    ('<RAG domain="fiction" query="<DEP-1>"/>', "invalid_arguments", "not allowed in RAG"),
+    ('<ADD x1="<DEP-01>" x2="1"/>', "invalid_arguments", "x1 is neither a number nor a reference"),
+    ('<ADD x1="2*<DEP-1>" x2="1"/>', "invalid_arguments", "x1 is neither"),
+    ('<ADD x1="<DEP-2>" x2="1"/>', "dep_value_error", "DEP-2 is not an earlier call"),   # its own number
+    ('<ADD x1="<DEP-5>" x2="1"/>', "dep_value_error", "DEP-5 is not an earlier call"),
+    ('<ADD x1="1" x2="2" x3="3"/>', None, None),                                         # the service checks
+])
+def test_local_errors_of_v22(text, code, message):
+    """12.2, 12.4 (D3 A, D5 A, D10 B, D13 A): answered without the backend, with a number."""
+    registry = CallRegistry("v2.2")
+    finish_locally(registry, plan_v22(registry, '<MUL x1="2" x2="3"/>'))
+    (item,) = plan_v22(registry, text).items
+    assert item.number == (1 if item.call.name == "RAG" else 2), "RAG counts on its own"
+    if code is None:
+        assert item.kind == "execute"
+    else:
+        assert item.kind == "error" and f'error="{code}"' in item.element and message in item.element
+
+
+def test_a_failed_input_names_the_first_failure_of_the_chain():
+    """12.6 (D9 B): DEP-1 fails; DEP-3 depends on it, DEP-4 on DEP-3: both name DEP-1."""
+    registry = CallRegistry("v2.2")
+    finish_locally(registry, plan_v22(registry, '<SUB x1="10" x2="12"/> <MUL x1="7" x2="9"/>'))
+    total, outer = plan_v22(registry, f'{SUM} <MUL x1="<DEP-3>" x2="3"/>').items
+    assert (total.number, total.kind, outer.number, outer.kind) == (3, "error", 4, "error")
+    assert total.element == '<ADD id="add-1" error="dep_value_error">DEP-1 failed (unknown_tool)</ADD>'
+    assert outer.element == '<MUL id="mul-2" error="dep_value_error">DEP-1 failed (unknown_tool)</MUL>'
+
+
+def test_eight_new_calls_per_block_in_v22_and_the_round_limit():
+    """12.4 (D8 B): 8 new calls per block, cache hits not counted; round_limit as before."""
+    registry = CallRegistry("v2.2")
+    finish_locally(registry, plan_v22(registry, '<ADD x1="1" x2="1"/>'))
+    text = '<ADD x1="1" x2="1"/> ' + " ".join(f'<ADD x1="{n}" x2="0"/>' for n in range(2, 11))
+    plan = plan_v22(registry, text)
+    assert [i.kind for i in plan.items] == ["cached"] + ["execute"] * 8 + ["error"]
+    assert [i.number for i in plan.items] == list(range(2, 12))
+    assert 'error="too_many_calls">more than 8 new calls in one block' in plan.items[-1].element
+    plan = plan_v22(registry, '<ADD x1="1" x2="1"/> <ADD x1="5" x2="5"/>', limit_reached=True)
+    assert [i.kind for i in plan.items] == ["cached", "error"] and "round_limit" in plan.items[1].element
+
+
+def test_v21_registry_is_untouched():
+    """Mode v2.1 keeps BlockPlan, elements without dep and the limit of 4 (section 12.8)."""
+    registry = CallRegistry()
+    plan = registry.plan(find_calls(" ".join(f'<ADD x1="{n}" x2="0"/>' for n in range(1, 6))))
+    assert type(plan).__name__ == "BlockPlan" and plan.items[4].kind == "error"
+    assert "dep=" not in plan.items[4].element and "more than 4 new calls" in plan.items[4].element

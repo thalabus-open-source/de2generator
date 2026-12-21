@@ -218,6 +218,11 @@ def results_line(elements: list[str]) -> str:
     return "<RESULTS>" + " ".join(elements) + "</RESULTS>"
 
 
+def with_dep(element: str, number: int) -> str:
+    """The element with its dependency number right after the id (section 12.5)."""
+    return re.sub(r'^(<[A-Z]+ id="[^"]*")', lambda m: f'{m.group(1)} dep="{number}"', element, count=1)
+
+
 # --- arithmetic as tools/service.py (for the mock backend) ---------------------------------------
 
 
@@ -301,15 +306,97 @@ class BlockPlan:
         return self._unique(("execute",))
 
 
+@dataclass
+class DepItem:
+    """One call of a block in mode v2.2 (section 12): its number and how it is answered.
+
+    ``kind``: ``execute`` (all values known, runs now), ``pending`` (waits for calls of this
+    block), ``cached`` (identical to an earlier result), ``dup`` (identical to call ``source`` of
+    this block) or ``error`` (answered locally). ``tool_id`` of a pending call is provisional: if it
+    turns out identical after the values are in, it takes the existing id (section 12.9, item 3).
+    """
+
+    call: FoundCall
+    number: int
+    kind: str
+    tool_id: str
+    arguments: dict[str, str] = field(default_factory=dict)  # after substitution, where known
+    references: list[int] = field(default_factory=list)     # referenced numbers, each once
+    values: dict[int, str] = field(default_factory=dict)    # values known when planning
+    waits_on: dict[int, int] = field(default_factory=dict)  # number -> index of a call of this block
+    element: str = ""                    # base element (no dep) of cached and error calls
+    value: Optional[str] = None          # the number of a cached result
+    key: tuple = ()
+    source: Optional[int] = None         # dup: index of the identical earlier call
+    roots: list = field(default_factory=list)  # (number, code) that made this call fail
+
+    @property
+    def counter(self) -> str:
+        return "rag" if self.call.name == "RAG" else "arith"
+
+
+@dataclass
+class DepPlan:
+    """A block in mode v2.2: one item per call in text order; ``owners`` maps the identity of a
+    call that runs now to its index (section 12.4)."""
+
+    items: list[DepItem]
+    owners: dict[tuple, int] = field(default_factory=dict)
+
+
+@dataclass
+class DepEntry:
+    """One numbered call of a request in mode v2.2, as its element shows it."""
+
+    number: int
+    counter: str
+    tool_id: str
+    element: str                 # base element, without dep
+    value: Optional[str]         # the number of a successful MUL/ADD
+    ok: bool
+    roots: list = field(default_factory=list)
+    round: int = 0
+
+    @property
+    def shown(self) -> str:
+        return with_dep(self.element, self.number)
+
+
+@dataclass
+class DepOutcome:
+    """How one call of a v2.2 block ended (instantrag.execution): its element without dep, the
+    value of a successful MUL/ADD, and whether it ran at the backend (only those are reused)."""
+
+    tool_id: str
+    element: str
+    value: Optional[str] = None
+    ok: bool = True
+    roots: list = field(default_factory=list)
+    executed: bool = False
+    key: tuple = ()
+    values: dict = field(default_factory=dict)   # number -> value of its references, for the trace
+    status: str = "resolved"
+
+
+def dep_failure(roots: list) -> str:
+    """The text of dep_value_error: the call that failed first in the chain (section 12.6, D9)."""
+    return "; ".join(f"DEP-{number} failed ({code})" for number, code in sorted(set(roots)))
+
+
 class CallRegistry:
     """Ids and results of one request (section 11.3): ids per tool in order of appearance,
-    identical calls answered from here, every result of the request (restart form, <DEP>)."""
+    identical calls answered from here, every result of the request (restart form, <DEP>).
+    In mode v2.2 also the dependency numbers (section 12.3) and one entry per number."""
 
-    def __init__(self) -> None:
+    def __init__(self, mode: str = "v2.1") -> None:
         self._counters: dict[str, int] = {}
         self._by_key: dict[tuple, Entry] = {}
         self.entries: list[Entry] = []
         self.round = 0
+        self.mode = mode
+        self._dep_counters = {"arith": 0, "rag": 0}
+        self.dep_entries: list[DepEntry] = []
+        self._dep_by_number: dict[tuple[str, int], DepEntry] = {}
 
     def _next_id(self, name: str) -> str:
         self._counters[name] = self._counters.get(name, 0) + 1
@@ -333,13 +420,18 @@ class CallRegistry:
                 distinct.add(call_key(call))
         return len(distinct) + with_dep
 
-    def plan(self, calls: list[FoundCall], max_new: int = MAX_CALLS_PER_BLOCK,
-             limit_reached: bool = False) -> BlockPlan:
+    def plan(self, calls: list[FoundCall], max_new: Optional[int] = None,
+             limit_reached: bool = False):
         """Ids and kinds for a block's calls in text order; placeholders must be filtered out.
 
         ``limit_reached``: the round limit is used up, every new call is answered with a
         ``round_limit`` error (section 11.8); identical calls are still answered from here.
+        Mode v2.2 returns a DepPlan (section 12).
         """
+        if self.mode == "v2.2":
+            return self._plan_v22(calls, MAX_CALLS_PER_BLOCK_V22 if max_new is None else max_new,
+                                  limit_reached)
+        max_new = MAX_CALLS_PER_BLOCK if max_new is None else max_new
         new_count = self.new_call_count(calls)
         items: list[PlannedCall] = []
         planned: dict[tuple, PlannedCall] = {}
@@ -434,5 +526,149 @@ class CallRegistry:
         return elements
 
     def all_results_line(self) -> str:
-        """Every result of the request in the order of its id (restart form, section 11.5)."""
+        """Every result of the request in the order of its id (restart form, section 11.5); in
+        mode v2.2 every numbered element in the order of its number (section 12.5)."""
+        if self.mode == "v2.2":
+            return results_line([entry.shown for entry in self.dep_entries])
         return results_line([entry.element for entry in self.entries])
+
+    # --- mode v2.2 (section 12) ------------------------------------------------------------------
+
+    def _plan_v22(self, calls: list[FoundCall], max_new: int, limit_reached: bool) -> DepPlan:
+        """Numbers, identity and local errors of a block in text order (sections 12.3, 12.4, 12.6).
+
+        Checks per call (section 12.9, item 5): round_limit, too_many_calls, invalid_tag,
+        unknown_tool, dep_syntax, invalid_arguments, dep_value_error; what remains runs now or as
+        soon as the calls it refers to in this block have values.
+        """
+        items: list[DepItem] = []
+        here: dict[tuple[str, int], int] = {}    # (counter, number) -> index in this block
+        owners: dict[tuple, int] = {}
+        fresh = 0
+        for call in calls:
+            counter = "rag" if call.name == "RAG" else "arith"
+            self._dep_counters[counter] += 1
+            number = self._dep_counters[counter]
+            args = call.args
+            syntax = self._dep_syntax(call, args)
+            references: list[int] = []
+            for value in args.values():
+                match = DEP_REFERENCE_RE.fullmatch(value)
+                if match and int(match.group(1)) not in references:
+                    references.append(int(match.group(1)))
+            item = DepItem(call, number, "", "", dict(args), references)
+            forward = self._dep_inputs(item, here, items) if syntax is None else None
+            if syntax is None and forward is None and not item.roots and not item.waits_on:
+                arguments = self._dep_substituted(args, item.values)
+                key = call_key(call, arguments)
+                item.arguments, item.key = arguments, key
+                if key in owners:                             # the same call earlier in this block
+                    owner = items[owners[key]]
+                    item.kind, item.tool_id, item.source = "dup", owner.tool_id, owners[key]
+                elif key in self._by_key:                     # an earlier result (section 11.3)
+                    entry = self._by_key[key]
+                    item.kind, item.tool_id, item.element, item.value = "cached", entry.tool_id, entry.element, entry.number
+            if not item.kind:
+                fresh += 1
+                item.tool_id = self._next_id(call.name)
+                problem = self._dep_problem(item, syntax, forward, fresh > max_new, max_new, limit_reached)
+                if problem:
+                    item.kind = "error"
+                    item.element = error_element(call.name, item.tool_id, *problem)
+                    if not (problem[0] == "dep_value_error" and forward is None):
+                        item.roots = [(number, problem[0])]    # its own failure, not an input's
+                elif item.waits_on:
+                    item.kind = "pending"
+                else:
+                    item.kind = "execute"
+                    owners[item.key] = len(items)
+            here[(counter, number)] = len(items)
+            items.append(item)
+        return DepPlan(items, owners)
+
+    @staticmethod
+    def _dep_syntax(call: FoundCall, args: dict[str, str]) -> Optional[tuple[str, str]]:
+        """Errors of the written form, before any value (sections 12.2, 5, 11.13 Q1)."""
+        if call.problem == "malformed":
+            return ("invalid_tag", f"malformed attributes in the {call.name} tag")
+        if call.problem == "id_with_arguments":
+            return ("invalid_tag", "id together with arguments")
+        if call.name in RESERVED_TOOLS:
+            return ("unknown_tool", f"{call.name} is reserved and not available")
+        kinds = {name: dep_value_kind(value) for name, value in args.items()}
+        if "old" in kinds.values():
+            return ("dep_syntax", "DEP is replaced by numbered references: write DEP-n with the "
+                                  "number of a result, for example DEP-1")
+        if call.name == "RAG" and any(kind != "plain" for kind in kinds.values()):
+            return ("invalid_arguments", "DEP references are not allowed in RAG")
+        for name, kind in kinds.items():
+            if kind == "invalid":
+                return ("invalid_arguments", f"{name} is neither a number nor a reference DEP-n")
+        return None
+
+    def _dep_inputs(self, item: DepItem, here: dict, items: list[DepItem]) -> Optional[str]:
+        """Values, waits and failed inputs of the item's references (sections 12.3, 12.4, 12.6).
+        Returns the message for a reference to no earlier call (D3), else None."""
+        failed: list = []
+        for number in item.references:
+            if number >= item.number:          # numbers below the own one belong to earlier calls
+                item.values, item.waits_on = {}, {}
+                return f"DEP-{number} is not an earlier call"
+            if (item.counter, number) in here:
+                index = here[(item.counter, number)]
+                target = items[index]
+                if target.kind == "error":
+                    failed.extend(target.roots)
+                elif target.kind == "cached":
+                    item.values[number] = target.value
+                else:                                          # execute, pending or dup
+                    item.waits_on[number] = index
+            else:
+                entry = self._dep_by_number[(item.counter, number)]
+                if entry.ok and entry.value is not None:
+                    item.values[number] = entry.value
+                else:
+                    failed.extend(entry.roots)
+        if failed:
+            item.roots, item.waits_on = sorted(set(failed)), {}
+        return None
+
+    @staticmethod
+    def _dep_substituted(args: dict[str, str], values: dict[int, str]) -> dict[str, str]:
+        substituted = {}
+        for name, value in args.items():
+            match = DEP_REFERENCE_RE.fullmatch(value)
+            substituted[name] = values[int(match.group(1))] if match else value
+        return substituted
+
+    @staticmethod
+    def _dep_problem(item: DepItem, syntax: Optional[tuple[str, str]], forward: Optional[str],
+                     too_many: bool, max_new: int, limit_reached: bool) -> Optional[tuple[str, str]]:
+        """(code, message) of a new call answered without the backend, in the order of 12.9 item 5."""
+        if limit_reached:
+            return ("round_limit", "no more tool rounds; answer with the results you have")
+        if too_many:
+            return ("too_many_calls", f"more than {max_new} new calls in one block")
+        if syntax is not None:
+            return syntax
+        if forward is not None:
+            return ("dep_value_error", forward)
+        if item.roots:
+            return ("dep_value_error", dep_failure(item.roots))
+        return None
+
+    def commit_v22(self, plan: DepPlan, outcomes: list) -> list[str]:
+        """Store a finished v2.2 round; ``outcomes`` holds one DepOutcome per item (execution).
+        Returns the round's elements in text order, one per number (section 12.5)."""
+        self.round += 1
+        shown = []
+        for item, outcome in zip(plan.items, outcomes):
+            entry = DepEntry(item.number, item.counter, outcome.tool_id, outcome.element, outcome.value,
+                             outcome.ok, list(outcome.roots), self.round)
+            self.dep_entries.append(entry)
+            self._dep_by_number[(item.counter, item.number)] = entry
+            if outcome.executed and outcome.ok:          # only results are reused (11.13 Q3)
+                self._by_key[outcome.key] = Entry(outcome.tool_id, item.call.name, outcome.element,
+                                                  outcome.value, self.round)
+            shown.append(entry.shown)
+        return shown
