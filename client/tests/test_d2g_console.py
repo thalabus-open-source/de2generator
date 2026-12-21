@@ -230,3 +230,12 @@ def test_fehlender_token_stoppt_vor_dem_start(server, monkeypatch, capsys):
     monkeypatch.delenv("D2G_TEST_TOKEN")
     assert console.main([], read=lines(QUESTION)) == console.EXIT_CONFIG
     assert server.posts == [] and "D2G_TEST_TOKEN" in capsys.readouterr().err
+
+
+def test_instantdep_karte_wird_eine_zeile():
+    """V2.2 (PROTOCOL.md 12.7): die InstantDEP-Karte erscheint als eigene Zeile."""
+    ui = {"available": True, "llm_inputs": [], "cards": [
+        {"kind": "instantrag_dependencies", "label": "InstantDEP round 1",
+         "text": "DEP-3 (add-1) <- DEP-1 = 120, DEP-2 = 63: resolved"}]}
+    info = console.attempt_info(ui)
+    assert info["instantrag"] == [{"kind": "deps", "text": "DEP-3 (add-1) <- DEP-1 = 120, DEP-2 = 63: resolved"}]

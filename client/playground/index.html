@@ -179,6 +179,8 @@ function promptBadge(run) {
 function instantragHtml(run) {
   const items = (run.instantrag || []).map(event => event.kind === 'call'
     ? `<div class="call"><mark>${esc(event.call || '(Aufruf ausgeblendet)')}</mark> <span class="dim small">${esc(event.label)}</span></div>`
+    : event.kind === 'deps'
+    ? `<div class="small">InstantDEP: ${esc(event.text).split('\n').join('<br>')}</div>`
     : `<div class="dim small">InstantRESULT: ${event.chars != null ? `${event.chars.toLocaleString('de-DE')} Zeichen ` : ''}eingespielt</div>`);
   if (items.length) return items.join('');
   // Ohne UI-History ist unbekannt, ob ein Aufruf erkannt wurde

@@ -470,7 +470,7 @@ dürfen hinzukommen; Namen und Pflichtfelder ändern sich nur mit neuer Protokol
 
 | Ereignis | wann | Pflichtfelder |
 |---|---|---|
-| `instantrag_settings` | einmal je Anfrage, als erstes | `resume`, `content_call`, `block_window`, `parallel`, `prefill`, `cut`, `continue_final`, `max_rounds`, `backend`, `overrides`, `ignored` |
+| `instantrag_settings` | einmal je Anfrage, als erstes | `resume`, `content_call`, `block_window`, `parallel`, `prefill`, `cut`, `continue_final`, `max_rounds`, `backend`, `overrides`, `ignored`; seit V2.2 `dep` (§12.8) |
 | `instantrag` | je erkanntem Aufruf im Stream | `where` (`thinking` oder `content`), `call` (Rohtext), `outcome` (`collected` oder `ignored: <Grund>`) |
 | `instantrag_placeholder` | je ignoriertem Platzhalter | `where`, `call` |
 | `instantrag_forged` | je vom Modell geschriebenem `<RESULTS` | `round`, `channel`, `at`, `cut` (Wahrheitswert: Schnitt ja/nein), `text` |
@@ -481,6 +481,7 @@ dürfen hinzukommen; Namen und Pflichtfelder ändern sich nur mit neuer Protokol
 | `instantrag_resume` | je Fortsetzung (`mode=continue`), je Rückfall auf die Neustart-Form (`mode=restart` mit `fallback`) und je `close_think`; ein Neustart nach `INSTANTRAG_RESUME=restart` hat kein eigenes Ereignis | `mode` (`continue`, `restart`, `close_think`), `channel`; `round` bei Fortsetzung und dauerhaftem Neustart; `fallback` bei Rückfällen, `sticky` bei dauerhaftem Neustart |
 | `upstream_request` | je Anfrage ans Modell | `reason`, `client_ms` |
 | `upstream_end` | je Ende eines Modell-Streams | `deltas` (`reasoning`, `content`), `end` |
+| `instantrag_dependencies` | Modus v2.2: je Block mit Verweisen, nach der Ausführung (§12.7) | `round`, `calls` (je Eintrag `id`, `dep`, `references`, `values`, `status`) |
 
 Codes für `instantrag_block.reason` (Blockende, §11.2):
 

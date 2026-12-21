@@ -184,8 +184,9 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
 
 
 def attempt_info(ui: dict) -> dict:
-    """Gründe der Versuche und, in Kartenreihenfolge, erkannte InstantRAG-Aufrufe (kind „call“)
-    und eingespielte Ergebnisse (kind „result“; chars ist None bei ausgeblendeten Inhalten)."""
+    """Gründe der Versuche und, in Kartenreihenfolge, erkannte InstantRAG-Aufrufe (kind „call“),
+    eingespielte Ergebnisse (kind „result“; chars ist None bei ausgeblendeten Inhalten) und die
+    Abhängigkeiten eines Blocks im Modus v2.2 (kind „deps“, Text der InstantDEP-Karte)."""
     if not ui.get("available"):
         return {"available": False, "reasons": [], "instantrag": []}
     events = []
@@ -193,6 +194,9 @@ def attempt_info(ui: dict) -> dict:
         if card.get("instantrag"):
             events.append({"kind": "call", "call": card.get("instantrag_call") or "",
                            "label": card.get("label") or ""})
+        elif card.get("kind") == "instantrag_dependencies":
+            # V2.2 (PROTOCOL.md 12.7): Verweise des Blocks und die eingesetzten Werte
+            events.append({"kind": "deps", "text": str(card.get("text") or "")})
         elif card.get("kind") == "instantrag_result":
             # Bei ausgeblendeten Inhalten steht statt der Ergebnisse ein Platzhalter im Text
             text = str(card.get("text") or "")
@@ -363,6 +367,8 @@ class Console:
             if event["kind"] == "call":
                 call = event["call"] or "(Aufruf ausgeblendet)"
                 lines.append(f"InstantRAG: {self.paint(call, 'call')}  [{event['label']}]")
+            elif event["kind"] == "deps":
+                lines.append("InstantDEP: " + "; ".join(event["text"].splitlines()))
             else:
                 size = f"{thousands(event['chars'])} Zeichen " if event["chars"] is not None else ""
                 lines.append(f"InstantRESULT: {size}eingespielt")

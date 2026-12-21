@@ -242,6 +242,14 @@ def summary(event: dict) -> str:
         action = "cut" if event.get("cut") else "no block, not cut"
         return (f"forged results round={event.get('round')} channel={event.get('channel')} "
                 f"at={event.get('at')} {action} | {event.get('text')}")
+    if kind == "instantrag_dependencies":
+        parts = []
+        for call in event.get("calls") or []:
+            values = call.get("values") or {}
+            references = ", ".join(f"{ref}={values[ref]}" if ref in values else ref
+                                   for ref in call.get("references") or [])
+            parts.append(f"DEP-{call.get('dep')} {call.get('id')} <- {references} {call.get('status')}")
+        return f"round={event.get('round')} dependencies: " + "; ".join(parts)
     if kind == "instantrag_block":
         calls = event.get("calls") or []
         return (f"round={event.get('round')} channel={event.get('channel')} end={event.get('reason')} "

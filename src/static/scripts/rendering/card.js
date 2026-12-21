@@ -300,6 +300,7 @@ export function renderCard(d) {
       let statusBadge = '';
       if (cp.kind === 'ok') statusBadge = `<span class="cp-status ok-status">✓ OK</span>`;
       else if (cp.kind === 'instantrag_result') statusBadge = `<span class="instantrag-badge" title="Mock RAG result supplied to the resumed request">InstantRESULT</span>`;
+      else if (cp.kind === 'instantrag_dependencies') statusBadge = `<span class="instantrag-badge" title="Dependency references of the block and the values the proxy set in">InstantDEP</span>`;
       else if (cp.kind === 'reject') statusBadge = `<span class="cp-status reject-status">⊘ REJECTED</span>`;
       else if (cp.kind === 'error') statusBadge = `<span class="cp-status error-status">✕ ERROR</span>`;
       

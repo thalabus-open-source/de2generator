@@ -963,6 +963,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         (deps,) = [f for kind, f in events if kind == "instantrag_dependencies"]
         self.assertEqual(deps["calls"], [{"id": "add-1", "dep": 3, "references": ["DEP-1", "DEP-2"],
                                           "values": {"DEP-1": "120", "DEP-2": "63"}, "status": "resolved"}])
+        (card,) = [cp for cp in _ui_find(session.request_id)["checkpoints"] if cp["kind"] == "instantrag_dependencies"]
+        self.assertEqual(card["text"], "DEP-3 (add-1) <- DEP-1 = 120, DEP-2 = 63: resolved")
 
     async def test_v21_leaves_numbered_references_as_prose(self) -> None:
         """PROTOCOL.md 12.8: with INSTANTRAG_DEP=v2.1 (default) <DEP-n> is no value of section 2,

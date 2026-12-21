@@ -1209,6 +1209,14 @@ class GenerationSupervisor:
                   f"stream cut ({block.reason}) after {block.calls[-1].raw}")
         print_block(detail, False, results, note=self._attempt_label)
         ui_add_checkpoint(session.request_id, "instantrag_result", detail, results)
+        if outcome.dependencies:          # mode v2.2: references of the block and their values (12.7)
+            lines = [f"DEP-{entry['dep']} ({entry['id']}) <- "
+                     + ", ".join(f"{ref} = {entry['values'][ref]}" if ref in entry["values"] else ref
+                                 for ref in entry["references"])
+                     + f": {entry['status']}" for entry in outcome.dependencies]
+            ui_add_checkpoint(session.request_id, "instantrag_dependencies",
+                              f"InstantDEP round {outcome.round} — {len(lines)} call(s) with references",
+                              "\n".join(lines))
         log.warning(f"[{session.request_id}] {detail}. {self._attempt_label}")
         log_telemetry(session, session.token_count, "InstantRAG", 0.0, "rag_resume")
 

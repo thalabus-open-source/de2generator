@@ -147,7 +147,7 @@ def details(event: dict) -> str:
     if kind == "instantrag_placeholder":
         return f"Platzhalter ignoriert, where={event.get('where', '–')}, call={short(event.get('call'))}"
     if kind == "instantrag_settings":
-        keys = ("resume", "content_call", "block_window", "parallel", "prefill", "cut",
+        keys = ("resume", "content_call", "block_window", "parallel", "dep", "prefill", "cut",
                 "continue_final", "max_rounds", "backend", "overrides")
         return ", ".join(f"{key}={event[key]}" for key in keys if key in event)
     if kind == "instantrag_forged":
@@ -155,6 +155,15 @@ def details(event: dict) -> str:
         return (f"Ergebnisse vom Modell gefälscht, Runde {event.get('round', '–')}, "
                 f"{event.get('channel', '–')}, Zeichen {event.get('at', '–')}: {action} | "
                 f"{short(event.get('text'))}")
+    if kind == "instantrag_dependencies":
+        parts = []
+        for call in event.get("calls") or []:
+            values = call.get("values") or {}
+            references = ", ".join(f"{ref} = {values[ref]}" if ref in values else ref
+                                   for ref in call.get("references") or [])
+            parts.append(f"DEP-{call.get('dep', '–')} ({call.get('id', '–')}) ← {references}: "
+                         f"{call.get('status', '–')}")
+        return f"Runde {event.get('round', '–')}, Abhängigkeiten: " + "; ".join(parts)
     if kind == "instantrag_block":
         calls = event.get("calls") or []
         mode = "gleichzeitig" if event.get("parallel") else "seriell"
