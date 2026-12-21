@@ -13,7 +13,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import ui.events as events_module  # noqa: E402
-from orchestration.telemetry import summarize_messages  # noqa: E402
+from orchestration.telemetry import message_texts, summarize_messages  # noqa: E402
 from ui import _ui_find, ui_add_llm_input, ui_start_interaction  # noqa: E402
 
 
@@ -60,4 +60,44 @@ def test_ui_record_hides_previews_when_content_is_hidden() -> None:
         ui_add_llm_input(request_id, 0, 1, "instantrag", summary)
     (entry,) = _ui_find(request_id)["llm_inputs"]
     assert (entry["restart"], entry["attempt"], entry["reason"]) == (0, 1, "instantrag")
+    assert entry["messages"] == [{"role": "user", "chars": 15, "preview": "[...] OMITTED [...]"}]
+
+
+def test_message_texts_are_full_and_aligned_with_the_summary() -> None:
+    results = '<RESULTS><MUL id="mul-1">120</MUL>\n' + "x" * 500 + '\n<ADD id="add-1" error="bad"/></RESULTS>'
+    messages = [
+        {"role": "system", "content": "Be  brief.\n"},
+        "not a message",
+        {"role": "user", "content": [{"type": "text", "text": "Look:"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]},
+        {"role": "user", "content": results},
+    ]
+    texts = message_texts(messages)
+    assert len(texts) == len(summarize_messages(messages))
+    assert texts == ["Be  brief.\n", "Look: [image_url]", results]
+    assert "base64" not in "".join(texts)
+    assert message_texts(None) == []
+
+
+def test_ui_record_carries_full_texts_when_content_is_shown() -> None:
+    request_id = f"llm-input-{uuid.uuid4()}"
+    ui_start_interaction(request_id, "test-model")
+    results = "<RESULTS>" + "y" * 400 + ' error="division by zero"</RESULTS>'
+    messages = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": results}]
+    with patch.object(events_module, "UI_SHOW_CONTENT", True):
+        ui_add_llm_input(request_id, 0, 1, "instantrag", summarize_messages(messages),
+                         full_texts=message_texts(messages))
+    (entry,) = _ui_find(request_id)["llm_inputs"]
+    assert [m["full_text"] for m in entry["messages"]] == ["Be brief.", results]
+    assert len(entry["messages"][1]["preview"]) < len(results), "the preview stays shortened"
+
+
+def test_ui_record_leaves_out_full_texts_when_content_is_hidden() -> None:
+    request_id = f"llm-input-{uuid.uuid4()}"
+    ui_start_interaction(request_id, "test-model")
+    messages = [{"role": "user", "content": "secret question"}]
+    with patch.object(events_module, "UI_SHOW_CONTENT", False):
+        ui_add_llm_input(request_id, 0, 0, "initial", summarize_messages(messages),
+                         full_texts=message_texts(messages))
+    (entry,) = _ui_find(request_id)["llm_inputs"]
     assert entry["messages"] == [{"role": "user", "chars": 15, "preview": "[...] OMITTED [...]"}]

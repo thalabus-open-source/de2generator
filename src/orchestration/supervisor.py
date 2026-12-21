@@ -81,7 +81,7 @@ from ui import (
 from utils import get_logger, print_block, print_thinking_block, trace
 
 from .request_context import RequestContext, parse_request
-from .telemetry import log_llm_input, log_telemetry, summarize_messages
+from .telemetry import log_llm_input, log_telemetry, message_texts, summarize_messages
 
 log = get_logger()
 
@@ -495,17 +495,19 @@ class GenerationSupervisor:
     def _record_llm_input(self) -> None:
         """Log and broadcast what this attempt sends upstream: roles, lengths, previews.
 
-        Only ``current_request``'s messages and two settings are read — never the
-        authorization header, keys, endpoints or environment values.
+        The log gets the previews only; the UI also gets the full message texts for
+        its expanded view. Only ``current_request``'s messages and two settings are
+        read — never the authorization header, keys, endpoints or environment values.
         """
-        summary = summarize_messages(self.current_request.get("messages"))
+        messages = self.current_request.get("messages")
+        summary = summarize_messages(messages)
         log_llm_input(
             self.session, restart=self.restart_index, attempt=self.attempt_index,
             reason=self._request_reason, request=self.current_request, summary=summary,
         )
         ui_add_llm_input(
             self.session.request_id, self.restart_index, self.attempt_index,
-            self._request_reason, summary,
+            self._request_reason, summary, full_texts=message_texts(messages),
         )
         # Request trace (--trace): the stream client writes the exact payload with this
         trace.set_attempt(

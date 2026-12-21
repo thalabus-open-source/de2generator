@@ -6,7 +6,7 @@ import { loadConfig, CONFIG } from '/ui/scripts/config.js';
 import { initTheme, toggleTheme } from '/ui/scripts/utils/theme.js';
 import { initTranslationSelector, updateTranslation } from '/ui/scripts/utils/translation.js';
 import { initLogprobs } from '/ui/scripts/utils/logprobs.js';
-import { toggleCard, toggleLlmIn, toggleLlmInRow, toggleCheckpointText, clearDone, rerenderAll } from '/ui/scripts/rendering/card.js';
+import { toggleCard, toggleLlmIn, toggleLlmInRow, toggleCheckpointText, toggleAttemptFull, clearDone, rerenderAll } from '/ui/scripts/rendering/card.js';
 import { connect } from '/ui/scripts/connection.js';
 import { initTotals } from '/ui/scripts/utils/totals.js';
 
@@ -52,5 +52,6 @@ window.toggleCard = toggleCard;
 window.toggleLlmIn = toggleLlmIn;
 window.toggleLlmInRow = toggleLlmInRow;
 window.toggleCheckpointText = toggleCheckpointText;
+window.toggleAttemptFull = toggleAttemptFull;
 window.clearDone = clearDone;
 window.updateTranslation = updateTranslation;

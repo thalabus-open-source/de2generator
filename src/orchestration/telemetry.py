@@ -5,6 +5,8 @@ it can later be aggregated (the TODO is a durable sink, e.g. Elasticsearch).
 
 ``summarize_messages`` and ``log_llm_input`` record what each attempt sends
 upstream: role, length and a shortened preview per message, nothing else.
+``message_texts`` gives the full message texts for the UI's expanded LLM-IN
+view; they are never logged.
 """
 
 import json
@@ -65,6 +67,16 @@ def summarize_messages(
         preview = flat if len(flat) <= head + tail else f"{flat[:head]} … {flat[-tail:]}"
         summary.append({"role": str(message.get("role") or "?"), "chars": len(text), "preview": preview})
     return summary
+
+
+def message_texts(messages: Optional[list]) -> list[str]:
+    """Full text per message, aligned with ``summarize_messages`` (same entries skipped).
+
+    Only the message content is read; non-text parts stay placeholders such as
+    ``[image_url]``, so no embedded data is copied.
+    """
+    return [_message_text(message.get("content")) for message in messages or []
+            if isinstance(message, dict)]
 
 
 def log_llm_input(

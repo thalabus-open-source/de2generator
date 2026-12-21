@@ -326,11 +326,14 @@ def ui_add_llm_input(
     attempt: int,
     reason: str,
     messages: list,
+    full_texts: Optional[list] = None,
 ) -> None:
     """Record what one attempt sends to the LLM and broadcast it (event ``llm_input``).
 
     ``messages`` is a summary (role, chars, preview) from ``summarize_messages``;
     previews are hidden like checkpoint text when UI_SHOW_CONTENT is off.
+    ``full_texts`` (from ``message_texts``, same order) adds ``full_text`` to each
+    message for the expanded view; it is left out while UI_SHOW_CONTENT is off.
     ``restart`` and ``attempt`` are 0-based.
     """
     interaction = _ui_find(request_id)
@@ -350,6 +353,9 @@ def ui_add_llm_input(
             for message in messages
         ],
     }
+    if UI_SHOW_CONTENT and full_texts:
+        for item, text in zip(entry["messages"], full_texts):
+            item["full_text"] = str(text or "")
     interaction.setdefault("llm_inputs", []).append(entry)
     _ui_broadcast({"type": "llm_input", "request_id": request_id, "llm_input": entry})
 

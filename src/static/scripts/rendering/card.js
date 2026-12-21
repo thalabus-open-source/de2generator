@@ -94,24 +94,53 @@ function highlightCall(text, call) {
   return esc(text.slice(0, at)) + `<mark class="rag-call">${esc(call)}</mark>` + esc(text.slice(at + call.length));
 }
 
+// Key of one attempt row for its expanded state (restart and attempt are 0-based)
+const attemptKey = entry => `${Number(entry.restart) || 0}-${Number(entry.attempt) || 0}`;
+
+/**
+ * Expand or collapse one attempt row: full message texts instead of previews.
+ */
+export function toggleAttemptFull(id, key, e) {
+  if (e) e.stopPropagation();
+  const d = store.get(id);
+  if (!d) return;
+  d.attemptFullExpanded = d.attemptFullExpanded || {};
+  d.attemptFullExpanded[key] = !d.attemptFullExpanded[key];
+  // Rendering replaces the checkpoint list; keep the reader's place in it
+  const listOf = () => document.getElementById('card-' + id)?.querySelector('.checkpoints');
+  const listTop = listOf()?.scrollTop;
+  renderCard(d);
+  const list = listOf();
+  if (list && listTop !== undefined) list.scrollTop = listTop;
+}
+
 /**
  * One row per LLM call (llm_inputs): attempt, restart, reason and the messages it
  * received as role, length and shortened preview. The <RESULTS> message is highlighted.
+ * When the server sent full texts (UI_SHOW_CONTENT on), the row can be expanded to
+ * show every message complete and unshortened.
  */
-function attemptRowHtml(entry) {
+function attemptRowHtml(d, entry) {
   const messages = entry.messages || [];
+  const key = attemptKey(entry);
+  const hasFull = messages.some(m => typeof m.full_text === 'string');
+  const expanded = hasFull && Boolean(d.attemptFullExpanded?.[key]);
   const rows = messages.map(m => {
     const preview = m.preview || '';
+    const shown = expanded && typeof m.full_text === 'string' ? m.full_text : preview;
     const results = preview.startsWith('<RESULTS>') ? ' results' : '';
-    return `<div class="attempt-msg${results}"><span class="attempt-role">${esc(String(m.role || ''))}</span>`
+    return `<div class="attempt-msg${results}${expanded ? ' full' : ''}"><span class="attempt-role">${esc(String(m.role || ''))}</span>`
       + `<span class="attempt-chars">${(Number(m.chars) || 0).toLocaleString('en-US')} chars</span>`
-      + `<span class="attempt-preview">${esc(preview)}</span></div>`;
+      + `<span class="attempt-preview">${esc(shown)}</span></div>`;
   }).join('');
   const reason = String(entry.reason || '');
   const title = `LLM-IN · attempt ${(entry.attempt ?? 0) + 1} · restart ${entry.restart ?? 0} · ${reason}`;
   const count = `${messages.length} message${messages.length !== 1 ? 's' : ''}`;
+  const toggle = hasFull
+    ? `<button class="toggle-btn attempt-toggle" onclick="window.toggleAttemptFull('${d.id}','${key}',event)">${expanded ? '▲ collapse' : '▼ full text'}</button>`
+    : '';
   return `<div class="cp attempt${reason === 'instantrag' ? ' instantrag' : ''}">`
-    + `<div class="cp-hdr"><div class="cpl">${esc(title)}</div><div class="cp-badges"><span class="attempt-count">${count}</span></div></div>`
+    + `<div class="cp-hdr"><div class="cpl">${esc(title)}</div><div class="cp-badges"><span class="attempt-count">${count}</span>${toggle}</div></div>`
     + `${rows}</div>`;
 }
 
@@ -125,10 +154,10 @@ function withAttemptRows(d, cards) {
   let next = 0;
   cards.forEach((html, i) => {
     const cpTime = d.checkpoints[i]?.time ?? Infinity;
-    while (next < inputs.length && (inputs[next].time ?? 0) <= cpTime) out.push(attemptRowHtml(inputs[next++]));
+    while (next < inputs.length && (inputs[next].time ?? 0) <= cpTime) out.push(attemptRowHtml(d, inputs[next++]));
     out.push(html);
   });
-  while (next < inputs.length) out.push(attemptRowHtml(inputs[next++]));
+  while (next < inputs.length) out.push(attemptRowHtml(d, inputs[next++]));
   return out.join('');
 }
 

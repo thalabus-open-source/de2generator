@@ -162,6 +162,9 @@ header{position:sticky;top:0;z-index:100;background:var(--hdr-bg);border-bottom:
 .attempt-role{font-weight:700}
 .attempt-chars{color:var(--text-dim);text-align:right;white-space:nowrap}
 .attempt-preview{font-family:Consolas,monospace;overflow-wrap:anywhere;word-break:break-word}
+.attempt-msg.full .attempt-preview{white-space:pre-wrap}
+.attempt-msg.full{padding:3px 0;border-top:1px solid var(--border)}
+.attempt-toggle{padding:1px 6px;font-size:.65rem}
 .attempt-msg.results .attempt-role{color:#fdba74}
 .attempt-msg.results .attempt-preview{background:rgba(254,215,170,.14);border-radius:3px;padding:0 3px}
 :root[data-theme="light"] .attempt-msg.results .attempt-role{color:#c2410c}
