@@ -3,6 +3,9 @@
 **EINGEFROREN am 2026-12-14 (Protokoll V2.1).** Spätere Änderungen nur mit Datum und Begründung
 im Änderungsprotokoll am Ende dieser Datei.
 
+**Version 2 vom 2026-12-21 (Protokoll V2.2):** Abschnitt 9 ergänzt den Modus v2.2 und die Familie
+F15. Die Abschnitte 1–8 beschreiben Version 1; sie gilt unverändert als Modus v2.1.
+
 Bezug: `tools/PROTOCOL.md` Abschnitt 11 (V2, Proxy-Modus) mit §11.7 in der Fassung von Commit
 12f2797, den Präzisierungen V2.1 in §11.13 und der festen Trace-Schnittstelle in §11.11, dazu die
 V1-Abschnitte, auf die §11 verweist (§2 Erkennung, §3 Ergebnisse, §4 IDs, §5 Fehler, §8
@@ -594,6 +597,100 @@ Zuordnung:
 | Q19 | Inline-Think | ist Reasoning-Kanal | F14 |
 | Q20 | Wiederholung im Block | gehört zum Block, setzt das Fenster zurück; Block nur aus Wiederholungen = Runde | F8.3, F8.8, F11.14 |
 
+## 9. Version 2: Modus v2.2 und Familie F15 (2026-12-21)
+
+Version 2 prüft zusätzlich die Dependency-Verweise des Protokolls V2.2 (PROTOCOL.md §12). Die
+Abschnitte 1–8 beschreiben Version 1. Sie gilt unverändert als Modus v2.1; ihre Streams und ihre
+Wahrheit sind byte-gleich.
+
+### 9.1 Modus als Dimension
+
+- Jeder Fall aus F1–F14 und jeder Fall aus F15 läuft in beiden Modi:
+  - v2.1: ohne Schalter, wie Version 1 (Standard des Schalters, §12.8).
+  - v2.2: mit `de2generator.instantrag.dep = "v2.2"` (§12.8). Stream-ID und Gruppe enden auf `-v22`.
+- Die Bench setzt in der Umgebung `INSTANTRAG_DEP=v2.1`, damit eine Variable der Shell den Modus
+  v2.1 nicht verändert.
+- Chunking-Invarianz (5.9) und Bericht werden je Modus gebildet.
+- Wahrheit (Abschnitt 3):
+  - Im Modus v2.2 trägt `variant` das Feld `dep` mit `"v2.2"`.
+  - Ein Block mit Verweisen trägt `dependencies`: je Aufruf mit Verweis `dep` und `status`
+    (`resolved` oder Fehlercode), in Textreihenfolge.
+  - `executions` nennt die Argumente nach dem Einsetzen.
+  - `graded` ist auch in Version 2 bei allen Fällen `true`.
+
+### 9.2 Erwartungen im Modus v2.2
+
+Zusätzlich zu G1–G12 (Abschnitt 2.2):
+
+| Nr. | Erwartung | § |
+|---|---|---|
+| G13 | Jeder Aufruf eines Blocks erhält die nächste Nummer seiner Art, auch Wiederholungen und Aufrufe mit Fehlerelement. `SUB`/`DIV` zählen als Rechenaufrufe, `RAG` hat einen eigenen Zähler. | 12.3 (D1, D7) |
+| G14 | Jedes Element trägt `dep` direkt nach `id`. Je Nummer genau ein Element; dieselbe ID kann mehrmals stehen. Die Neustart-Nachricht enthält alle Elemente in der Reihenfolge, in der ihre Nummern vergeben wurden. | 12.5 |
+| G15 | Ein Block läuft als Abhängigkeitsgraph: Der abhängige Aufruf geht mit den eingesetzten Werten an den Tool-Dienst. Die Identität gilt nach dem Einsetzen. Steht sie erst dabei fest und gleicht der Aufruf einem Aufruf mit Ergebnis, trägt sein Element dessen ID; die vorgesehene ID bleibt frei. | 12.4 (D2), 12.9 Folgerung 3 |
+| G16 | `<DEP>` ergibt `dep_syntax`. Ein Verweis in `RAG` und ungültige Verweisformen ergeben `invalid_arguments`. Ein Verweis auf eine Nummer, die kein früherer Aufruf trägt, ergibt `dep_value_error`. | 12.2 (D5, D10, D13), 12.4 (D3) |
+| G17 | Hat eine Eingabe keinen Wert, läuft der abhängige Aufruf nicht und erhält `dep_value_error`, auch über Ketten hinweg. | 12.6 |
+| G18 | Höchstens 8 neue Aufrufe je Block (Modus v2.1: 4). Rundengrenze, Fenster und Blockende bleiben unverändert. | 12.4 (D6, D8) |
+| G19 | Je Block mit Verweisen ein Ereignis `instantrag_dependencies`; bewertet werden `dep` und `status` je Aufruf mit Verweis. | 12.7 |
+
+Folgen für F1–F14 im Modus v2.2, nach denselben Regeln abgeleitet:
+- Alle Elemente tragen `dep`.
+- Wiederholungen (F8) stehen mit eigener Nummer in der Zeile.
+- `<DEP>` (F11) ergibt `dep_syntax`; F11.3, F11.5 und F11.13 führen deshalb einen Aufruf weniger aus.
+- F12.2 und F12.3 führen alle Aufrufe aus (Grenze 8 statt 4).
+- `unknown_tool` beantwortet der Proxy selbst (12.9 Folgerung 5). Solche Aufrufe sind im Modus v2.2
+  nicht `neutral` (Abschnitt 3); ein Aufruf am Tool-Dienst ist dort überzählig.
+
+### 9.3 Familie F15: Dependency-Verweise
+
+Variation je Fall: `resume` 2 × Chunking {1, rnd} 2 × `parallel` 2 = 8. Fenster 200, nur F15.16
+mit Fenster 0.
+
+| Fall | Aufbau | Erwartung im Modus v2.2 | § |
+|---|---|---|---|
+| F15.1 | `(10*12)+(7*9)` in einem Block | Graph; ADD mit 120 und 63; zwei Modellanfragen | 12.4 |
+| F15.2 | `((10*12)+(7*9))*3` in einem Block | Kette, DEP-4 = 549 | 12.3, 12.4 |
+| F15.3 | Runde 1 `10*12`, Runde 2 `7*9` und das ADD | DEP-1 aus Runde 1, DEP-2 aus demselben Block | 12.4 |
+| F15.4 | Verweis auf eine spätere Nummer | `dep_value_error`, der übrige Block läuft | 12.4 (D3) |
+| F15.5 | Verweis auf die eigene Nummer | `dep_value_error` | 12.4 (D3) |
+| F15.6 | Eingabe mit ungültiger Verweisform, Kette dahinter | `invalid_arguments`, danach zweimal `dep_value_error` | 12.2 (D13), 12.6 |
+| F15.7 | Tool-Dienst antwortet für `10*12` mit HTTP 500 | `tool_unavailable`, Kette mit `dep_value_error`; die abhängigen Aufrufe erreichen den Dienst nicht | 12.6 |
+| F15.8 | `<DEP>` | `dep_syntax` | 12.2 (D10) |
+| F15.9 | Verweis in `RAG` | `invalid_arguments` | 12.2 (D5) |
+| F15.10 | `<DEP-0>`, `2*<DEP-1>`, `<dep-1>` | je `invalid_arguments` | 12.2 (D13) |
+| F15.11 | Wiederholung in Runde 2, Verweis auf ihre Nummer | Wiederholung ist DEP-2 (Cache-Treffer); MUL mit 3 und 3 | 12.3 (D1) |
+| F15.12 | Verweis auf Runde 1, nach dem Einsetzen gleich einem früheren Aufruf | Cache-Treffer mit bestehender ID, beim Planen entschieden | 12.4 (D2) |
+| F15.13 | wie F15.12, der Wert entsteht erst im Block | bestehende ID; die vorgesehene bleibt frei, der nächste neue Aufruf erhält die folgende | 12.9 Folgerung 3 |
+| F15.14 | derselbe Aufruf zweimal im Block, danach ein Verweis auf beide | eine Ausführung, zwei Elemente mit derselben ID | 12.5 |
+| F15.15 | 9 neue Aufrufe in einem Block | der 9. erhält `too_many_calls` | 12.4 (D8) |
+| F15.16 | wie F15.1 mit Fenster 0 | drei Runden, eine je Aufruf | 12.4 (D6) |
+| F15.17 | zwei Verweise, die nach dem Einsetzen gleich werden | eine Ausführung, durch den früheren im Text | 12.9 Folgerung 3 |
+| F15.18 | wie F15.1 in der sichtbaren Antwort | Neustart-Form mit allen Elementen | 11.1, 12.5 |
+| F15.19 | `RAG`, `MUL` und ein Verweis auf den `MUL` | getrennte Zähler je Art | 12.3 |
+| F15.20 | derselbe Verweis zweimal in einem Aufruf | 120 × 120 = 14400 | 12.2 |
+| F15.21 | wie F15.17, der Tool-Dienst antwortet für `8+1` mit HTTP 500 | eine Ausführung; beide Elemente mit derselben ID und `tool_unavailable` | 12.4, 12.5 |
+| F15.22 | Verweis, der nach dem Einsetzen einem späteren Aufruf ohne Verweis gleicht | der spätere läuft; beide Elemente tragen seine ID, die vorgesehene bleibt frei | 12.4, 12.9 Folgerung 3 |
+
+- Fehlertexte, auch die Ursache in Ketten (D9), bewertet die Bench nach Q2 nicht. Sie prüfen die
+  Unit-Tests in `src/test/test_instantrag_dep.py`.
+- Im Modus v2.1 sind `<DEP-n>`-Werte nach §2 keine Werte, Tags mit ihnen also keine Aufrufe. Dort
+  prüfen die Streams von F15, dass sich v2.1 nicht geändert hat.
+
+### 9.4 Umfang, Metriken, Erwartung
+
+- Streams: je Modus 858 (F1–F14) + 176 (F15) = 1034, zusammen 2068. Bewertet werden je Modus 1014;
+  die 20 Streams mit zitierter Syntax (F6.1–F6.5) bleiben die bekannte Grenze aus Abschnitt 6.
+- Metriken wie Abschnitt 5, je Modus berichtet:
+  - Fehlerelemente (5.6) und Präfix (5.4) lesen Elemente mit `dep`.
+  - Die Trace-Konsistenz (5.8) prüft zusätzlich G19.
+- Erwartet sind 100 % in beiden Modi, wie in Abschnitt 6. Im Modus v2.1 besteht F1–F14 unverändert
+  mit 838 von 838 bewerteten Streams.
+- Gegenprobe gegen den Code vor V2.2 (Commit 46e9666):
+  - Die Erwartungen des Modus v2.1 müssen bestehen.
+  - Die Erwartungen des Modus v2.2 müssen in jedem Stream scheitern, dessen Folgeanfrage ein
+    Ergebniselement enthält.
+- Einfrieren: Version 2 gilt mit dem Commit, der diesen Abschnitt einführt. Für spätere Änderungen
+  gilt Abschnitt 6: nur als neue Version mit Datum und Begründung im Änderungsprotokoll.
+
 ## Änderungsprotokoll
 
 | Datum | Änderung | Begründung |
@@ -602,3 +699,4 @@ Zuordnung:
 | 2026-12-14 | Fragen nach PROTOCOL.md §11.13 beantwortet, alle Fälle bewertet, eingefroren | Entscheidung vom 14.12.2026, 12:20 |
 | 2026-12-14 | Q1 ergänzt: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen ist ein Platzhalter (G11, F5); neue Fälle F5.9–F5.14 für RAG, ADD, MUL in beiden Formen; 858 statt 834 Streams. Übrige Fälle und Erwartungen unverändert | Entscheidung vom 14.12.2026: Modelle schreiben solche Tags beim Nachdenken über das Protokoll; als Call-Versuch kosteten sie je eine Fehlerrunde |
 | 2026-12-14 | F5.9–F5.14 erwarten jetzt das Ereignis `instantrag_placeholder` wie alle Platzhalter (§11.3); vorher nicht vorausgesetzt | Entscheidung 14.12.2026: für die spätere Zählung ignorierter Platzhalter in RQ3 |
+| 2026-12-21 | Version 2: Modus v2.2 als Dimension, alle Fälle in beiden Modi; Erwartungen G13–G19; Familie F15 mit 22 Fällen (176 Streams je Modus); Trace-Ereignis `instantrag_dependencies`; Bericht je Modus; 2068 statt 858 Streams. Version 1 unverändert: Streams und Wahrheit des Modus v2.1 byte-gleich | Protokoll V2.2 (PROTOCOL.md §12) mit den Entscheidungen D1–D14 vom 21.12.2026 |
