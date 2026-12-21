@@ -38,6 +38,9 @@ CONTENT_CALL_ENV = "INSTANTRAG_CONTENT_CALL"  # restart | into_think | as_conten
 MAX_ROUNDS_ENV = "INSTANTRAG_MAX_ROUNDS"    # tool rounds per request (default 4)
 BLOCK_WINDOW_ENV = "INSTANTRAG_BLOCK_WINDOW"  # chars without a new call that end a block (200; 0 = first call)
 PARALLEL_ENV = "INSTANTRAG_PARALLEL"        # 1 = calls of a block at once, 0 = one after the other
+# Dependency references (tools/PROTOCOL.md section 12): v2.1 = <DEP> as before, v2.2 = <DEP-n>
+DEP_ENV = "INSTANTRAG_DEP"
+DEP_MODES = ("v2.1", "v2.2")
 RESUME_MODES = ("continue", "restart")
 CONTENT_CALL_MODES = ("restart", "into_think", "as_content")
 PREFILL_MODES = ("think_content", "reasoning_field", "im_start")
@@ -68,7 +71,7 @@ def instantrag_backend() -> str:
 # set these keys for one request; anything else is ignored. A ContextVar keeps them to the
 # request's task, so concurrent requests never see each other's values.
 OVERRIDE_KEYS = {"resume": RESUME_ENV, "content_call": CONTENT_CALL_ENV,
-                 "block_window": BLOCK_WINDOW_ENV, "parallel": PARALLEL_ENV}
+                 "block_window": BLOCK_WINDOW_ENV, "parallel": PARALLEL_ENV, "dep": DEP_ENV}
 _overrides: ContextVar[dict] = ContextVar("instantrag_overrides", default={})
 
 
@@ -80,8 +83,8 @@ def _raw(env: str) -> str:
 
 def _override_value(key: str, value: object) -> Optional[str]:
     """The value as the environment would carry it, or None when it is not allowed."""
-    if key in ("resume", "content_call"):
-        allowed = RESUME_MODES if key == "resume" else CONTENT_CALL_MODES
+    if key in ("resume", "content_call", "dep"):
+        allowed = {"resume": RESUME_MODES, "content_call": CONTENT_CALL_MODES, "dep": DEP_MODES}[key]
         text = value.strip().lower() if isinstance(value, str) else ""
         return text if text in allowed else None
     if key == "block_window":
@@ -165,6 +168,12 @@ def content_call_mode() -> str:
     return _choice(CONTENT_CALL_ENV, CONTENT_CALL_MODES, "restart")
 
 
+def dep_mode() -> str:
+    """'v2.1' (default): <DEP> as in PROTOCOL.md 11.7, exactly as before; 'v2.2': dependency
+    references <DEP-n> run as a graph (PROTOCOL.md section 12)."""
+    return _choice(DEP_ENV, DEP_MODES, "v2.1")
+
+
 def _int_setting(env: str, default: int, minimum: int = 0) -> int:
     """A whole number from the request or the environment, at least ``minimum``; else ``default``."""
     raw = _raw(env).strip()
@@ -200,7 +209,8 @@ def effective_settings() -> dict:
     """The switches in effect for this request (trace event instantrag_settings)."""
     return {"resume": resume_mode(), "prefill": prefill_mode(), "continue_final": continue_final(),
             "cut": cut_mode(), "content_call": content_call_mode(), "block_window": block_window(),
-            "parallel": parallel_calls(), "max_rounds": max_rounds(), "backend": instantrag_backend()}
+            "parallel": parallel_calls(), "max_rounds": max_rounds(), "backend": instantrag_backend(),
+            "dep": dep_mode()}
 
 
 def instantrag_url() -> str:
