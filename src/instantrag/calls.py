@@ -657,6 +657,10 @@ class CallRegistry:
             return ("dep_value_error", dep_failure(item.roots))
         return None
 
+    def result_for(self, key: tuple) -> Optional[Entry]:
+        """The earlier result of an identical call (section 11.3), or None."""
+        return self._by_key.get(key)
+
     def commit_v22(self, plan: DepPlan, outcomes: list) -> list[str]:
         """Store a finished v2.2 round; ``outcomes`` holds one DepOutcome per item (execution).
         Returns the round's elements in text order, one per number (section 12.5)."""

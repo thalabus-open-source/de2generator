@@ -191,3 +191,127 @@ def test_v21_registry_is_untouched():
     plan = registry.plan(find_calls(" ".join(f'<ADD x1="{n}" x2="0"/>' for n in range(1, 6))))
     assert type(plan).__name__ == "BlockPlan" and plan.items[4].kind == "error"
     assert "dep=" not in plan.items[4].element and "more than 4 new calls" in plan.items[4].element
+
+
+# ── dependency graph and failed inputs at run time (sections 12.4, 12.6) ─────
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+
+import httpx  # noqa: E402
+
+import instantrag.execution as execution  # noqa: E402
+
+TWO_PRODUCTS = '<MUL x1="10" x2="12"/> <MUL x1="7" x2="9"/>'
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def event(self, request_id, kind, **fields) -> None:
+        self.events.append((kind, fields))
+
+    def of(self, kind: str) -> list:
+        return [fields for event_kind, fields in self.events if event_kind == kind]
+
+
+@pytest.fixture
+def recorder(monkeypatch) -> Recorder:
+    recorder = Recorder()
+    monkeypatch.setattr(execution, "trace", recorder)
+    return recorder
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """A tool service computing like tools/service.py; per request a delay and optional failure."""
+    state = {"log": [], "delay": {}, "fail": set()}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        name = request.url.path[1:].upper()
+        loop = asyncio.get_running_loop()
+        state["log"].append(("start", name, body, loop.time()))
+        await asyncio.sleep(state["delay"].get((name, body["x1"], body["x2"]), 0.05))
+        state["log"].append(("end", name, body, loop.time()))
+        if (name, body["x1"], body["x2"]) in state["fail"]:
+            return httpx.Response(500, json={"detail": "boom"})
+        return httpx.Response(200, json=compute(name, body))
+
+    monkeypatch.delenv("INSTANTRAG_URL", raising=False)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **options: real_client(transport=httpx.MockTransport(handler), **options))
+    return state
+
+
+def run_v22(registry: CallRegistry, text: str, **options) -> execution.BlockOutcome:
+    plan = registry.plan(find_calls(text, mode="v2.2"))
+    return asyncio.run(execution.run_block(plan, registry, **options))
+
+
+def test_the_sum_of_two_products_runs_as_a_graph(service, recorder):
+    """12.4: both MUL at once, the ADD after both, with 120 and 63 set in by the proxy."""
+    outcome = run_v22(CallRegistry("v2.2"), f"{TWO_PRODUCTS} {SUM}")
+    assert outcome.line == ('<RESULTS><MUL id="mul-1" dep="1">120</MUL> <MUL id="mul-2" dep="2">63</MUL> '
+                            '<ADD id="add-1" dep="3">183</ADD></RESULTS>')
+    starts = {entry[1] + str(entry[2]["x1"]): entry[3] for entry in service["log"] if entry[0] == "start"}
+    ends = {entry[1] + str(entry[2]["x1"]): entry[3] for entry in service["log"] if entry[0] == "end"}
+    assert max(starts["MUL10"], starts["MUL7"]) < min(ends["MUL10"], ends["MUL7"]), "the products run at once"
+    assert starts["ADD120"] >= max(ends["MUL10"], ends["MUL7"]), "the sum waits for both"
+    (arguments,) = [r["arguments"] for r in recorder.of("tool_request") if r["name"] == "ADD"]
+    assert arguments == {"x1": "120", "x2": "63"}
+    assert recorder.of("instantrag_dependencies") == [{"round": 1, "calls": [
+        {"id": "add-1", "dep": 3, "references": ["DEP-1", "DEP-2"], "values": {"DEP-1": "120", "DEP-2": "63"},
+         "status": "resolved"}]}]
+
+
+def test_a_chain_of_three_levels_and_serial_order(service, recorder):
+    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>', parallel=False)
+    assert outcome.elements[-1] == '<MUL id="mul-3" dep="4">549</MUL>'
+    order = [(entry[1], entry[2]["x1"]) for entry in service["log"] if entry[0] == "start"]
+    assert order == [("MUL", "10"), ("MUL", "7"), ("ADD", "120"), ("MUL", "183")], "PARALLEL=0: text order"
+
+
+def test_a_failed_input_stops_the_chain_and_names_its_cause(service, recorder):
+    """12.6: MUL 10*12 fails (HTTP 500); ADD and the outer MUL are not sent, both name DEP-1."""
+    service["fail"].add(("MUL", "10", "12"))
+    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>')
+    assert outcome.elements[2:] == [
+        '<ADD id="add-1" dep="3" error="dep_value_error">DEP-1 failed (tool_unavailable)</ADD>',
+        '<MUL id="mul-3" dep="4" error="dep_value_error">DEP-1 failed (tool_unavailable)</MUL>']
+    assert [entry[1] for entry in service["log"] if entry[0] == "start"] == ["MUL", "MUL"]
+    statuses = [call["status"] for call in recorder.of("instantrag_dependencies")[0]["calls"]]
+    assert statuses == ["dep_value_error", "dep_value_error"]
+
+
+def test_identical_after_substitution_takes_the_existing_id(service, recorder):
+    """12.4 (D2 B, 12.9 item 3): ADD(<DEP-3>, 1) with DEP-3 = 8 is the earlier ADD(8, 1): not run
+    again, id add-1; its provisional id add-3 stays free, the next new ADD is add-4."""
+    registry = CallRegistry("v2.2")
+    run_v22(registry, '<ADD x1="8" x2="1"/> <ADD x1="4" x2="4"/>')
+    outcome = run_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="<DEP-3>" x2="1"/> <ADD x1="6" x2="6"/>')
+    assert outcome.elements == ['<MUL id="mul-1" dep="3">8</MUL>', '<ADD id="add-1" dep="4">9</ADD>',
+                                '<ADD id="add-4" dep="5">12</ADD>']
+    assert ("ADD", {"x1": "8", "x2": "1"}) not in [(e[1], e[2]) for e in service["log"][4:] if e[0] == "start"]
+    cached = [r["id"] for r in recorder.of("tool_response") if r.get("cached")]
+    assert cached == ["add-1"]
+
+
+def test_two_pending_calls_that_become_identical_run_once_in_text_order(service, recorder):
+    """The earlier call in the text owns the identity, even when its inputs arrive later."""
+    service["delay"][("MUL", "2", "4")] = 0.2           # the first ADD's input is the slow one
+    outcome = run_v22(CallRegistry("v2.2"), '<MUL x1="2" x2="4"/> <MUL x1="4" x2="2"/> '
+                                            '<ADD x1="<DEP-1>" x2="1"/> <ADD x1="<DEP-2>" x2="1"/>')
+    assert outcome.elements[2:] == ['<ADD id="add-1" dep="3">9</ADD>', '<ADD id="add-1" dep="4">9</ADD>']
+    assert [e[2] for e in service["log"] if e[0] == "start" and e[1] == "ADD"] == [{"x1": "8", "x2": "1"}]
+
+
+def test_v22_blocks_with_the_mock_backend_and_round_two_values():
+    registry = CallRegistry("v2.2")
+    run_v22(registry, TWO_PRODUCTS, backend="mock")
+    outcome = run_v22(registry, SUM, backend="mock")
+    assert outcome.line == '<RESULTS><ADD id="add-1" dep="3">183</ADD></RESULTS>'
+    assert registry.all_results_line() == ('<RESULTS><MUL id="mul-1" dep="1">120</MUL> '
+                                           '<MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>')

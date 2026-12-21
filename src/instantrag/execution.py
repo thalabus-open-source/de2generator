@@ -10,6 +10,11 @@ Trace (--trace): ``tool_request`` when a call starts and ``tool_response`` when 
 time and the sum of the single durations, the basis of the efficiency measurements. The wall time
 runs from the first call's start to the last call's end; building the HTTP client before it is
 ``client_ms``, reported apart.
+
+Mode v2.2 (PROTOCOL.md section 12) runs a block as a dependency graph: calls without an open
+input start at once, a call that refers to calls of the block starts as soon as their values are
+in, with the values set in by the proxy; a failed input makes it a dep_value_error that names
+the first failure of the chain. Trace: ``instantrag_dependencies`` per block with references.
 """
 
 import asyncio
@@ -20,8 +25,8 @@ from typing import Optional
 import httpx
 
 from instantrag.calls import (
-    ARITHMETIC_TOOLS, BlockPlan, CallRegistry, PlannedCall, arithmetic_element, compute,
-    error_element, rag_element, results_line,
+    ARITHMETIC_TOOLS, BlockPlan, CallRegistry, DepOutcome, DepPlan, PlannedCall, arithmetic_element,
+    call_key, compute, dep_failure, error_element, rag_element, results_line,
 )
 from instantrag.instantrag import HTTP_TIMEOUT, MOCK_SOURCE, instantrag_url, mock_passage
 from utils import trace
@@ -53,6 +58,7 @@ class BlockOutcome:
     parallel: bool = True
     client_ms: Optional[float] = None    # building the HTTP client (http backend only)
     first_start: Optional[float] = None  # time.time() of the first call's start
+    dependencies: list = field(default_factory=list)  # mode v2.2: references and their values
 
     @property
     def line(self) -> str:
@@ -124,10 +130,13 @@ def _element(item: PlannedCall, answer: object) -> tuple[str, Optional[str]]:
     return rag_element(item.tool_id, answer), None
 
 
-async def run_block(plan: BlockPlan, registry: CallRegistry, *, backend: str = "http",
+async def run_block(plan, registry: CallRegistry, *, backend: str = "http",
                     parallel: bool = True, request_id: Optional[str] = None,
                     timeout: httpx.Timeout = HTTP_TIMEOUT) -> BlockOutcome:
     """Execute the block's new calls, commit the round to ``registry`` and measure it."""
+    if isinstance(plan, DepPlan):
+        return await _run_dep_block(plan, registry, backend=backend, parallel=parallel,
+                                    request_id=request_id, timeout=timeout)
     timings: list[CallTiming] = []
     listed: set[str] = set()
     for item in plan.items:
@@ -171,6 +180,153 @@ async def run_block(plan: BlockPlan, registry: CallRegistry, *, backend: str = "
                            first_start=min(starts) if starts else None)
     trace.event(request_id, "tool_batch", round=outcome.round, calls=len(elements),
                 executed=len(executed), cached=sum(1 for t in timings if t.cached),
+                local_errors=sum(1 for t in timings if t.local), parallel=parallel,
+                wall_ms=outcome.wall_ms, sum_ms=outcome.sum_ms, client_ms=client_ms,
+                results=outcome.line)
+    return outcome
+
+
+def _code(element: str) -> str:
+    """The error code of an element, or "resolved" for a result."""
+    start = element.find(' error="')
+    return element[start + 8:element.index('"', start + 8)] if start >= 0 else "resolved"
+
+
+async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str, parallel: bool,
+                         request_id: Optional[str], timeout: httpx.Timeout) -> BlockOutcome:
+    """Mode v2.2: the block as a dependency graph (PROTOCOL.md 12.4, 12.6).
+
+    Every call has a future with its DepOutcome. Calls known when planning (error, cached,
+    execute) settle at once; a dup waits for its source; a pending call waits for the calls it
+    refers to, then sets in their values. Its identity is decided after those of earlier pending
+    calls of the same tool, so ids do not depend on the tools' timing (12.9 item 3).
+    """
+    items = plan.items
+    loop = asyncio.get_running_loop()
+    done = [loop.create_future() for _ in items]
+    decided = [loop.create_future() for _ in items]
+    started = [False] * len(items)
+    owners = dict(plan.owners)           # identity -> index of the call that runs it
+    timings: list[CallTiming] = []
+    client: Optional[httpx.AsyncClient] = None
+    client_ms: Optional[float] = None
+    base_url = instantrag_url()
+    if backend != "mock" and any(item.kind in ("execute", "pending") for item in items):
+        building = time.monotonic()
+        client = httpx.AsyncClient(base_url=base_url, timeout=timeout, trust_env=False,
+                                   verify=shared_ssl_context())
+        client_ms = _ms(time.monotonic() - building)
+
+    async def call_backend(item, arguments: dict) -> tuple[str, Optional[str], CallTiming]:
+        planned = PlannedCall(item.call, "execute", item.tool_id, arguments)
+        if backend == "mock":
+            return await _run_mock(planned, request_id)
+        return await _run_http(client, planned, request_id, base_url)
+
+    def answered_here(item, outcome: DepOutcome, cached: bool) -> DepOutcome:
+        timings.append(CallTiming(outcome.tool_id, item.call.name, 0.0, cached=cached, local=not cached))
+        trace.event(request_id, "tool_response", backend="cache" if cached else "local",
+                    id=outcome.tool_id, name=item.call.name, results=outcome.element, duration_ms=0.0,
+                    cached=cached)
+        return outcome
+
+    async def executed(item, arguments: dict, key: tuple, values: dict) -> DepOutcome:
+        element, number, timing = await call_backend(item, arguments)
+        timings.append(timing)
+        code = _code(element)
+        failed = [] if code == "resolved" else [(item.number, code)]
+        return DepOutcome(item.tool_id, element, number, code == "resolved", failed, True, key, values, code)
+
+    async def ensure(index: int) -> DepOutcome:
+        if not started[index]:           # serial: an identical call later in the text runs now
+            started[index] = True
+            await settle(index)
+        return await done[index]
+
+    async def settle(index: int) -> None:
+        item = items[index]
+        values = dict(item.values)
+        if item.kind == "error":
+            outcome = answered_here(item, DepOutcome(item.tool_id, item.element, None, False, item.roots,
+                                                     values=values, status=_code(item.element)), cached=False)
+        elif item.kind == "cached":
+            outcome = answered_here(item, DepOutcome(item.tool_id, item.element, item.value, True, [], False,
+                                                     item.key, values), cached=True)
+        elif item.kind == "dup":
+            source = await ensure(item.source)
+            outcome = answered_here(item, DepOutcome(source.tool_id, source.element, source.value, source.ok,
+                                                     source.roots, False, source.key, values, source.status),
+                                    cached=True)
+        elif item.kind == "execute":
+            if not decided[index].done():
+                decided[index].set_result(True)
+            outcome = await executed(item, item.arguments, item.key, values)
+        else:
+            outcome = await settle_pending(index, item, values)
+        if not decided[index].done():
+            decided[index].set_result(True)
+        done[index].set_result(outcome)
+
+    async def settle_pending(index: int, item, values: dict) -> DepOutcome:
+        inputs = {number: await ensure(position) for number, position in item.waits_on.items()}
+        values.update({number: outcome.value for number, outcome in inputs.items() if outcome.ok})
+        failed = sorted({root for outcome in inputs.values() if not outcome.ok for root in outcome.roots})
+        if failed:
+            element = error_element(item.call.name, item.tool_id, "dep_value_error", dep_failure(failed))
+            return answered_here(item, DepOutcome(item.tool_id, element, None, False, failed, values=values,
+                                                  status="dep_value_error"), cached=False)
+        arguments = CallRegistry._dep_substituted(item.arguments, values)
+        key = call_key(item.call, arguments)
+        for earlier in range(index):     # earlier pending calls of the same tool decide first
+            if items[earlier].kind == "pending" and items[earlier].call.name == item.call.name:
+                await decided[earlier]
+        owner = owners.get(key)
+        if owner is not None and owner != index:
+            decided[index].set_result(True)
+            source = await ensure(owner)
+            return answered_here(item, DepOutcome(source.tool_id, source.element, source.value, source.ok,
+                                                  source.roots, False, key, values, source.status), cached=True)
+        entry = registry.result_for(key)
+        if entry is not None:            # identical to an earlier result (12.4, D2)
+            decided[index].set_result(True)
+            return answered_here(item, DepOutcome(entry.tool_id, entry.element, entry.number, True, [], False,
+                                                  key, values), cached=True)
+        owners[key] = index
+        decided[index].set_result(True)
+        return await executed(item, arguments, key, values)
+
+    try:
+        if parallel:
+            for index in range(len(items)):
+                started[index] = True
+            await asyncio.gather(*(settle(index) for index in range(len(items))))
+        else:
+            for index in range(len(items)):
+                await ensure(index)
+    finally:
+        if client is not None:
+            await client.aclose()
+
+    outcomes = [future.result() for future in done]
+    elements = registry.commit_v22(plan, outcomes)
+    dependencies = [{"id": outcome.tool_id, "dep": item.number,
+                     "references": [f"DEP-{number}" for number in item.references],
+                     "values": {f"DEP-{number}": value for number, value in sorted(outcome.values.items())
+                                if value is not None},
+                     "status": outcome.status}
+                    for item, outcome in zip(items, outcomes) if item.references]
+    executed_timings = [timing for timing in timings if not timing.cached and not timing.local]
+    starts = [timing.started_at for timing in executed_timings if timing.started_at is not None]
+    ends = [timing.ended_at for timing in executed_timings if timing.ended_at is not None]
+    outcome = BlockOutcome(round=registry.round, elements=elements, timings=timings,
+                           wall_ms=_ms(max(ends) - min(starts)) if starts and ends else 0.0,
+                           sum_ms=round(sum(timing.duration_ms for timing in executed_timings), 1),
+                           parallel=parallel, client_ms=client_ms,
+                           first_start=min(starts) if starts else None, dependencies=dependencies)
+    if dependencies:
+        trace.event(request_id, "instantrag_dependencies", round=outcome.round, calls=dependencies)
+    trace.event(request_id, "tool_batch", round=outcome.round, calls=len(elements),
+                executed=len(executed_timings), cached=sum(1 for t in timings if t.cached),
                 local_errors=sum(1 for t in timings if t.local), parallel=parallel,
                 wall_ms=outcome.wall_ms, sum_ms=outcome.sum_ms, client_ms=client_ms,
                 results=outcome.line)
