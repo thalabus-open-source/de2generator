@@ -1,6 +1,10 @@
 """Tool calls of the proxy mode (tools/PROTOCOL.md section 11, V2): detection, placeholders,
 ids per request, planning of a block and the result elements.
 
+Two rules for data dependencies, chosen per request by INSTANTRAG_DEP: ``v2.1`` (default) keeps
+<DEP> as in section 11.7, exactly as before; ``v2.2`` uses numbered references <DEP-n> and runs a
+block as a dependency graph (section 12). Every v2.2 path below is behind ``mode == "v2.2"``.
+
 Everything here is pure: no I/O, no clock. ``instantrag.execution`` runs a planned block
 against the tool service (or the mock) and hands the outcome back to ``CallRegistry.commit``.
 
@@ -27,7 +31,11 @@ RESERVED_TOOLS = ("SUB", "DIV")
 REQUIRED_ARGUMENTS = {"MUL": ("x1", "x2"), "ADD": ("x1", "x2"), "SUB": ("x1", "x2"),
                       "DIV": ("x1", "x2"), "RAG": ("domain", "query")}
 DEP = "<DEP>"
+DEP_MODES = ("v2.1", "v2.2")
 MAX_CALLS_PER_BLOCK = 4            # new calls per block (section 11.3)
+MAX_CALLS_PER_BLOCK_V22 = 8        # in mode v2.2 (section 12.4, D8)
+# A dependency reference of mode v2.2 (section 12.2): the complete value <DEP-n>, n from 1
+DEP_REFERENCE_RE = re.compile(r"<DEP-([1-9][0-9]*)>")
 MAX_RAG_SECTIONS = 2               # section 6
 
 # A tool tag: name, then anything but angle brackets (or a literal <DEP>), then "/>". Loose on
@@ -45,6 +53,13 @@ HOLD_MESSAGE_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the require
 # A call still being written at the end of the text (PROTOCOL.md 11.13 Q6): "<" followed by the
 # start of a tool name, or "<" as the last character; the collection window waits for it
 _OPEN_CALL_AT_END = re.compile(r"<(?:(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|MU?|AD?|RA?|SU?|DI?)?\Z")
+# Mode v2.2 (section 12.2): values may hold angle brackets (<DEP-n>, and broken forms that are
+# answered with invalid_arguments); the tag stays an attempted call. Nothing nests.
+_TAG_V22 = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>")
+_WELL_FORMED_V22 = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*\s*')
+_ATTRIBUTE_V22 = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
+_OPEN_CALL_AT_END_V22 = re.compile(
+    r"<(?:(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<[^<>]*>)*(?:<[^<>]*)?|MU?|AD?|RA?|SU?|DI?)?\Z")
 # Only the system writes <RESULTS>; the model writing it forges results (PROTOCOL.md 11.2). Only
 # "<RESULTS" exactly as written counts; "<results", "< RESULTS" or "</RESULTS>" are mentions
 # (PROTOCOL.md 11.13 Q10)
@@ -72,14 +87,18 @@ class FoundCall:
         return dict(self.arguments or ())
 
 
-def find_calls(text: str, base: int = 0) -> list[FoundCall]:
-    """All calls in ``text`` in order; ``base`` is added to the positions."""
+def find_calls(text: str, base: int = 0, mode: str = "v2.1") -> list[FoundCall]:
+    """All calls in ``text`` in order; ``base`` is added to the positions. ``mode`` "v2.2" also
+    reads values with angle brackets such as <DEP-n> (section 12.2)."""
+    v22 = mode == "v2.2"
+    tag, well_formed, attribute = ((_TAG_V22, _WELL_FORMED_V22, _ATTRIBUTE_V22) if v22
+                                   else (_TAG, _WELL_FORMED, _ATTRIBUTE))
     calls = []
-    for match in _TAG.finditer(text):
+    for match in tag.finditer(text):
         name, body = match.group(1), match.group(2)
         start, end = base + match.start(), base + match.end()
-        if _WELL_FORMED.fullmatch(body):
-            pairs = _ATTRIBUTE.findall(body)
+        if well_formed.fullmatch(body):
+            pairs = attribute.findall(body)
             arguments = dict(pairs)
             if len(arguments) != len(pairs):
                 calls.append(FoundCall(name, match.group(0), start, end, None, "malformed"))
@@ -98,9 +117,21 @@ def find_calls(text: str, base: int = 0) -> list[FoundCall]:
     return calls
 
 
-def ends_in_open_call(text: str) -> bool:
-    """The text stops inside a call that may still complete (PROTOCOL.md 11.13 Q6)."""
-    return _OPEN_CALL_AT_END.search(text) is not None
+def ends_in_open_call(text: str, mode: str = "v2.1") -> bool:
+    """The text stops inside a call that may still complete (PROTOCOL.md 11.13 Q6); in mode v2.2
+    also inside a value with angle brackets, e.g. a reference being written (section 12.2)."""
+    pattern = _OPEN_CALL_AT_END_V22 if mode == "v2.2" else _OPEN_CALL_AT_END
+    return pattern.search(text) is not None
+
+
+def dep_value_kind(value: str) -> str:
+    """Mode v2.2 (section 12.2): "plain" (no angle brackets), "reference" (<DEP-n>), "old" (<DEP>,
+    answered with dep_syntax) or "invalid" (any other form with angle brackets, D13)."""
+    if value == DEP:
+        return "old"
+    if DEP_REFERENCE_RE.fullmatch(value):
+        return "reference"
+    return "invalid" if "<" in value or ">" in value else "plain"
 
 
 def is_placeholder(call: FoundCall) -> bool:
