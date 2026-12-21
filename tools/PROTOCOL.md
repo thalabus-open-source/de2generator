@@ -4,7 +4,8 @@ Stand 2026-12-09: Abschnitt 11 (V2, Proxy-Modus von de²generator) ergänzt. V1 
 ist inhaltlich unverändert seit 2026-12-03, damit die bisherigen Läufe reproduzierbar bleiben.
 2026-12-14: §11.13 (Präzisierungen V2.1) und die feste Trace-Schnittstelle in §11.11 ergänzt; die
 offenen Punkte zu V2 stehen jetzt in §11.14.
-2026-12-21: Abschnitt 12 (V2.2 Dependency-Verweise) als Entwurf ergänzt, noch nicht umgesetzt.
+2026-12-21: Abschnitt 12 (V2.2 Dependency-Verweise) ergänzt und entschieden; gilt mit
+`INSTANTRAG_DEP=v2.2`, Standard bleibt V2.1.
 Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -636,12 +637,11 @@ Präzisierung widerspricht, gilt die Präzisierung (ausdrücklich bei Q3, Q10, Q
    `<DEP>` (eigener Schritt).
 2. Ein weiteres RAG-Backend hinter demselben `/rag`-Vertrag (§8), etwa mit asynchronen Abfragen.
 
-## 12. V2.2: Dependency-Verweise (Entwurf, 2026-12-21)
+## 12. V2.2: Dependency-Verweise (entschieden 2026-12-21)
 
-Status: Entwurf, nicht umgesetzt. Bis zur Umsetzung arbeitet der Proxy nach V2.1 (§11 mit §11.7 und
-§11.13), und die Gateway-Bench (`tools/eval/GATEWAY_BENCH.md`) prüft weiter V2.1. Die Regeln
-12.1–12.8 setzen das Konzept vom 2026-12-21 um. Was das Konzept offen lässt, steht in §12.9 als
-Frage mit zwei Optionen, ohne Entscheidung.
+Status: Die Regeln sind am 2026-12-21 entschieden (§12.9). Sie gelten im Proxy-Modus mit dem
+Schalter `INSTANTRAG_DEP=v2.2` (12.8). Mit `v2.1`, dem Standard, verhält sich der Proxy exakt wie
+V2.1 (§11 mit §11.13).
 
 ### 12.1 Zweck
 
@@ -655,33 +655,45 @@ Fortsetzung in zwei Modellanfragen.
 ### 12.2 Schreibweise
 
 - Ein Verweis ist der vollständige Attributwert `<DEP-n>`. `n` ist die Nummer eines Aufrufs (12.3),
-  eine ganze Zahl ab 1. Beispiel: `<ADD x1="<DEP-1>" x2="<DEP-2>"/>`.
-- Verweise ersetzen `<DEP>` vollständig. Ein Attributwert `<DEP>` ist in V2.2 ein Fehler; das
-  Fehlerelement weist auf die Schreibweise `<DEP-n>` hin (Code: §12.9 D10).
-- Verweise stehen in `x1` und `x2` von `MUL` und `ADD`. Ein Aufruf darf mehrere Verweise enthalten,
-  auch zweimal denselben (`<MUL x1="<DEP-1>" x2="<DEP-1>"/>`). Verweise in `RAG`: D5.
-- Erkennung (§2, §11.3, §11.13 Q1 und Q6): Ein Attributwert ist eine Zeichenkette ohne `"`, `<` und
-  `>`, genau ein Verweis `<DEP-n>` oder `<DEP>` (damit der Proxy die alte Schreibweise mit einem
-  Fehler beantworten kann). Ein Verweis ist kein Platzhalter im Sinne von §11.3, und ein
-  unvollständiger Tag am Fensterende (Q6) darf Verweise enthalten. Andere Formen: D13.
+  eine ganze Zahl ab 1 ohne führende Null. Beispiel: `<ADD x1="<DEP-1>" x2="<DEP-2>"/>`.
+- Verweise stehen in `x1` und `x2` der Rechenaufrufe. Ein Aufruf darf mehrere Verweise enthalten,
+  auch zweimal denselben (`<MUL x1="<DEP-1>" x2="<DEP-1>"/>`).
+- Verweise ersetzen `<DEP>` vollständig: Ein Attributwert `<DEP>` ergibt das Fehlerelement
+  `dep_syntax` mit einem Hinweis auf die Schreibweise `<DEP-n>` (D10).
+- Ein Verweis in einem `RAG`-Attribut ergibt `invalid_arguments` (D5).
+- Erkennung (präzisiert §2 und §11.13 Q1): In V2.2 dürfen Attributwerte spitze Klammern enthalten,
+  ohne dass der Tag aufhört, ein Call-Versuch zu sein:
+
+  ```text
+  Tag:   <(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>
+  Wert:  "(?:[^"<>]|<[^<>"]*>)*"
+  ```
+
+  Gültig ist ein Wert ohne `<` und `>` oder genau ein Verweis. Jede andere Form mit spitzen Klammern
+  ergibt `invalid_arguments`, etwa `<DEP-0>`, `<DEP-01>`, `<DEP-x>`, `<dep-1>` oder ein Verweis als
+  Teil eines Werts wie `x1="2*<DEP-1>"` (D13).
+- Ein Verweis ist kein Platzhalter (§11.3). Ein unvollständiger Tag am Fensterende (Q6) darf Werte
+  mit spitzen Klammern enthalten, auch einen angefangenen Verweis wie `<ADD x1="<DEP-1`.
 - Begriffe: „Verweis“ meint in diesem Abschnitt den Wert `<DEP-n>`, nicht den Tag mit nur `id` aus
   §2. Im Konzept heißen die Verweise auch „Platzhalter“; im Protokoll bleibt „Platzhalter“ der
   ignorierte Aufruf aus §11.3.
 
 ### 12.3 Nummerierung
 
-- Rechen- und RAG-Aufrufe einer Anfrage erhalten Nummern. Offen sind Wiederholungen identischer
-  Aufrufe (D1) sowie Aufrufe mit Fehlerelement und `SUB`/`DIV` (D7). Keine Nummer erhalten
-  Platzhalter (§11.3), Tags mit nur `id` (§2) und Aufrufe, die nach einem Schnitt verworfen wurden
-  (§11.1 Nr. 2).
-- Zwei Zähler je Anfrage, beide ab 1: einer für Rechenaufrufe (`MUL` und `ADD` teilen ihn) und einer
-  für `RAG`.
+- Jeder Aufruf eines Blocks erhält eine Nummer: neue Aufrufe, Wiederholungen identischer Aufrufe
+  (Cache-Treffer, D1) und Aufrufe mit Fehlerelement jedes Codes (D7). Das Modell zählt also jeden
+  Aufruf, den es schreibt. Keine Nummer erhalten Platzhalter (§11.3), Tags mit nur `id` (§2),
+  Aufrufe, die nach einem Schnitt verworfen wurden (§11.1 Nr. 2), und Aufrufe nach der Rundengrenze,
+  die nicht mehr geschnitten werden (§11.8).
+- Zwei Zähler je Anfrage, beide ab 1: einer für die Rechenaufrufe `MUL`, `ADD` und die reservierten
+  `SUB`, `DIV` (D7), einer für `RAG`.
 - Die Nummern folgen der Reihenfolge der Aufrufe: im Block in Textreihenfolge, über die Runden der
   Anfrage fortlaufend (nicht je Block). Sie werden nie zurückgesetzt oder neu vergeben, auch nicht
   nach einem Fehler, einem Neustart (§11.1 Nr. 3) oder einer Recovery.
-- Innere Operationen zuerst: Das Modell schreibt eine Operation erst, wenn die Aufrufe für ihre
-  Eingaben schon dastehen. So erhalten innere Operationen die kleineren Nummern.
-- Ein Verweis bezieht sich auf den Zähler seiner Art: in `MUL` und `ADD` auf Rechenaufrufe.
+- Innere Operationen zuerst: Ein Verweis darf nur auf eine Nummer zeigen, die ein früherer Aufruf
+  schon trägt, früher im Block oder in einer früheren Runde (D3). So erhalten innere Operationen die
+  kleineren Nummern.
+- Ein Verweis bezieht sich auf den Zähler seiner Art, in Rechenaufrufen also auf Rechenaufrufe.
   Abhängigkeiten zwischen Rechnung und `RAG` sind vorerst ausgeschlossen.
 - `id` (§4, je Werkzeug: `mul-1`, `mul-2`, `add-1`) und Nummer (je Art) sind getrennte Zählungen.
 - Beispiele:
@@ -690,25 +702,44 @@ Fortsetzung in zwei Modellanfragen.
   - `((10*12)+(7*9))*3`: wie oben, das ADD ist DEP-3, außen `<MUL x1="<DEP-3>" x2="3"/>` (DEP-4).
   - Über Runden: Rechnet Runde 1 nur `10*12` (DEP-1), ist ein `<MUL x1="7" x2="9"/>` in Runde 2
     DEP-2.
+  - Wiederholung: Steht `<ADD x1="1" x2="2"/>` in Runde 1 (DEP-1) und schreibt das Modell es in
+    Runde 2 erneut, ist die Wiederholung DEP-2 (Cache-Treffer mit `add-1`, der Tool-Dienst wird
+    nicht erneut gefragt).
 
 ### 12.4 Ausführung als Abhängigkeitsgraph
 
-- Die neuen Aufrufe eines Blocks bilden einen gerichteten Graphen: Aufruf j hängt von Aufruf i ab,
-  wenn j auf die Nummer von i verweist. Verweise auf Aufrufe früherer Runden sind bekannte Werte,
-  keine Kanten.
+- Die Aufrufe eines Blocks bilden einen gerichteten Graphen: Aufruf j hängt von Aufruf i ab, wenn j
+  auf die Nummer von i verweist und i in diesem Block erst ausgeführt wird. Verweise auf Aufrufe
+  früherer Runden und auf Cache-Treffer sind bekannte Werte, keine Kanten.
 - Der Proxy führt den Graphen in topologischer Reihenfolge aus. Aufrufe ohne offene Eingabe starten
   sofort und gleichzeitig (`INSTANTRAG_PARALLEL=1`). Ein abhängiger Aufruf startet, sobald alle
   seine Eingaben einen Wert haben. Der Proxy setzt die Werte ein (Inhalt des Ergebniselements,
   Zahlenformat §3) und schickt den Aufruf selbst an den Tool-Dienst; der Dienst bekommt nur Zahlen
-  (§8). Mit `INSTANTRAG_PARALLEL=0` laufen die Aufrufe nacheinander in Textreihenfolge (bei
-  Vorwärtsverweisen: D3).
+  (§8). Mit `INSTANTRAG_PARALLEL=0` laufen die Aufrufe nacheinander in Textreihenfolge; wegen
+  „innere Operationen zuerst“ liegen die Eingaben dann immer schon vor.
+- Ein Verweis auf eine Nummer, die noch kein früherer Aufruf trägt, auch auf die eigene, ergibt
+  `dep_value_error` mit dem Text `DEP-n is not an earlier call` (D3). Zyklen sind damit unmöglich
+  (D4 entfällt).
+- Identität (D2, präzisiert §11.3 und §11.13 Q4): Ein Aufruf ist identisch mit einem früheren, wenn
+  Name und Argumente nach dem Einsetzen gleich sind, bei Zahlen über den Zahlwert (Q18). Ein
+  identischer Aufruf läuft nicht erneut; sein Element trägt ID und Wert des früheren. Steht der Wert
+  eines Verweises beim Planen fest, entscheidet der Proxy beim Planen (bestehende oder neue ID,
+  §11.3). Hängt ein Aufruf von einem Aufruf ab, der im selben Block erst läuft, erhält er beim Planen
+  eine neue ID. Gleicht er nach dem Einsetzen einem Aufruf mit Ergebnis, läuft er nicht, sein Element
+  trägt dessen ID und Wert, und die vorgesehene ID bleibt frei (Folgerung, 12.9).
 - Der ganze Graph ist eine Runde (§11.1 Nr. 3). Die Folgeanfrage geht erst hinaus, wenn alle
-  Aufrufe des Blocks ein Element haben. Die RESULTS-Zeile listet alle in Textreihenfolge (§11.5).
+  Aufrufe des Blocks ein Element haben.
 - Beispiel `(10*12)+(7*9)`: Stream 1 schreibt die drei Aufrufe in einen Block. Die beiden MUL
   laufen gleichzeitig, danach das ADD mit 120 und 63. Anfrage 2 setzt mit allen drei Ergebnissen
   fort (§11.6), und das Modell antwortet: zwei Modellanfragen.
-- Grenzen unverändert: vier neue Aufrufe je Block (§11.3, Q16; D8), Runden (§11.8). Zeitgrenze bei
-  Ketten: D14. Fenster und Blockende: D6.
+- Grenzen (D8): Im Modus `v2.2` sind höchstens 8 neue Aufrufe je Block erlaubt, im Modus `v2.1`
+  weiter 4. Gezählt wird wie in §11.13 Q16 jedes Element außer Cache-Treffern; ein Aufruf, dessen
+  Identität erst nach dem Einsetzen feststeht, zählt als neu. Die Rundengrenze (§11.8) bleibt.
+- Zeitgrenze (D14): unverändert 5 s je Aufruf, davon 1 s für den Verbindungsaufbau (§11.13 Q15);
+  eine Kette der Tiefe k kann bis zu k × 5 s dauern.
+- Fenster und Blockende (D6): unverändert (§11.2, Q6, Q7). Ein abhängiger Aufruf hinter dem
+  Blockende kommt in die nächste Runde und findet seine Eingaben dann in RESULTS.
+  `INSTANTRAG_BLOCK_WINDOW=0` bleibt die serielle Vergleichsbedingung (eine Runde je Aufruf).
 - Messwerte (§11.11): `wall_ms` reicht wie bisher vom Start des ersten bis zum Ende des letzten
   ausgeführten Aufrufs und umfasst damit den ganzen Graphen.
 
@@ -717,219 +748,103 @@ Fortsetzung in zwei Modellanfragen.
 - Jedes Element trägt die Nummer seines Aufrufs im Attribut `dep`, direkt nach `id`:
   `<MUL id="mul-1" dep="1">120</MUL>`, `<RAG id="rag-1" dep="1" source="…">…</RAG>`, Fehler
   `<ADD id="add-1" dep="3" error="dep_value_error">…</ADD>`.
-- Das gilt für die RESULTS-Zeile der Fortsetzung und für die Gesamtzeile der Neustart-Form (§11.5).
-  So kennt das Modell die Zuordnung auch nach einem Neustart.
+- Je Nummer genau ein Element (D1): Eine Wiederholung steht mit ihrer eigenen Nummer und mit ID und
+  Wert des ersten Aufrufs in der Zeile. Dieselbe ID kann deshalb mehrmals in einer Zeile stehen; „jede
+  ID höchstens einmal“ (§11.5) gilt in V2.2 als „jede Nummer genau einmal“ (Folgerung, 12.9).
+- Fortsetzung: Die RESULTS-Zeile der Runde enthält die Elemente der Aufrufe des Blocks in
+  Textreihenfolge. Neustart: Die Ergebnis-Nachricht enthält alle Elemente der Anfrage in der
+  Reihenfolge, in der ihre Nummern vergeben wurden (Textreihenfolge über alle Runden).
 - Beispiel `(10*12)+(7*9)`:
   `<RESULTS><MUL id="mul-1" dep="1">120</MUL> <MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>`.
-- Ein Cache-Treffer (§11.3) erscheint mit seinem bisherigen Element; welche Nummer er trägt: D1.
 
 ### 12.6 Fehlerweitergabe
 
 - Hat eine Eingabe keinen Wert, weil ihr Element ein Fehlerelement ist (jeder Code, auch
   `dep_value_error`), wird der abhängige Aufruf nicht ausgeführt und nicht an den Tool-Dienst
-  geschickt. Sein Element bekommt `error="dep_value_error"`; der Text nennt den fehlgeschlagenen
-  Verweis, etwa `DEP-1 has no value`. Das gilt über Ketten hinweg (D9) und für Eingaben aus
-  früheren Runden.
-- Neuer Fehlercode, zusätzlich zu §5 und §11.9: `dep_value_error` – eine Eingabe des Aufrufs hat
-  keinen Wert.
+  geschickt. Sein Element bekommt `error="dep_value_error"`. Das gilt über Ketten hinweg und für
+  Eingaben aus früheren Runden.
+- Der Text nennt die Ursache (D9): den Verweis, dessen Aufruf als erster in der Kette scheiterte, mit
+  seinem Code, etwa `DEP-1 failed (invalid_arguments)`. Mehrere Ursachen stehen durch `; ` getrennt
+  in der Reihenfolge ihrer Nummern.
+- Neue Fehlercodes, zusätzlich zu §5 und §11.9:
+
+  | Code | Bedeutung |
+  |---|---|
+  | `dep_value_error` | eine Eingabe des Aufrufs hat keinen Wert, oder ein Verweis zeigt auf keinen früheren Aufruf |
+  | `dep_syntax` | der Aufruf enthält die alte Schreibweise `<DEP>` |
+
 - Das Modell darf den Aufruf korrigiert neu schreiben; der neue Aufruf erhält eine neue Nummer. Die
   Rundengrenze (§11.8) gilt unverändert.
-- `dep_value_error` ist ein Fehlerelement: kein Cache (§11.13 Q3), es zählt für die Grenze 4 (Q16).
-- Verweis auf eine Nummer ohne Aufruf: D3. Zyklen und Selbstbezug: D4.
+- Fehlerelemente werden nicht gecacht (§11.13 Q3) und zählen für die Grenze je Block (12.4).
 
 ### 12.7 Trace und Playground
 
-- Trace: je Block mit Verweisen ein eigenes Ereignis nach der Ausführung (Name im Entwurf:
-  `instantrag_dependencies`) mit `round` und je Aufruf mit Verweisen: `id`, `dep`, den
-  geschriebenen Verweisen (`references`, etwa `["DEP-1", "DEP-2"]`), den eingesetzten Werten
-  (`values`, etwa `{"DEP-1": "120", "DEP-2": "63"}`) und `status` (`resolved` oder
-  `dep_value_error` mit dem fehlgeschlagenen Verweis). `tool_request.arguments` zeigt wie bisher die
-  Argumente nach dem Einsetzen. Name und Pflichtfelder kommen mit der Umsetzung in die feste
-  Schnittstelle (§11.11).
-- Playground: ein eigener Abschnitt für Abhängigkeiten, wie die Karten „InstantRAG“ und
-  „InstantRESULT“. Er zeigt zuerst die Verweise des Blocks und nach der Ausführung ihre aufgelösten
+- Trace: Je Block mit Verweisen schreibt der Proxy nach der Ausführung ein Ereignis
+  `instantrag_dependencies` mit `round` und `calls`. Jeder Eintrag in `calls` gehört zu einem Aufruf
+  mit Verweisen und hat `id`, `dep`, `references` (die geschriebenen Verweise, etwa
+  `["DEP-1", "DEP-2"]`), `values` (die eingesetzten Werte, etwa `{"DEP-1": "120", "DEP-2": "63"}`;
+  leer, wenn keiner vorlag) und `status` (`resolved` oder der Fehlercode). `tool_request.arguments`
+  zeigt wie bisher die Argumente nach dem Einsetzen. Das Ereignis gehört zur festen Schnittstelle
+  (§11.11).
+- `instantrag_settings` nennt den wirksamen Schalter im Feld `dep` (12.8).
+- Playground: eine eigene Karte für Abhängigkeiten mit dem Abzeichen „InstantDEP“, neben
+  „InstantRAG“ und „InstantRESULT“. Sie zeigt je Aufruf die Verweise des Blocks und ihre aufgelösten
   Werte.
 
-### 12.8 Verhältnis zu V2.1 und V1, betroffene Prompts
+### 12.8 Schalter, Verhältnis zu V2.1 und V1, Prompts
 
-- V2.2 ersetzt im Proxy-Modus §11.7 (`<DEP>` in V2), §11.13 Q4 (Identität nach dem Einsetzen von
-  `<DEP>`, siehe D2) und Beispiel H (§11.12). Mit `<DEP>` entfällt auch das mehrdeutige `<DEP>` als
-  lokaler Fehler in §11.13 Q16.
-- Unverändert: Block und Blockende (§11.2, Q6–Q10, Q20), IDs (§11.3), Präfix (§11.6), Grenzen
-  (§11.8); die Ergebniselemente bekommen nur das Attribut `dep`.
-- V1 (Abschnitte 1–10, Client-Modus) ist nicht Teil dieses Entwurfs (D12).
-- Diese Prompts erwähnen `<DEP>` und sind nicht geändert; ihre Anpassung ist ein eigener Schritt
-  (D11): `prompts/system_v1.xml`, `prompts/system_v1_neutral.xml` (P1), `prompts/system_v2_multi.xml`
-  (V2). Dazu kennt die statische Prüfung `prompts/check_prompt.py` mit ihren Tests `<DEP>`.
+- Schalter (D11, ergänzt §11.10):
 
-### 12.9 Offene Fragen (nicht entschieden)
+  | Variable | Werte (Standard zuerst) | Wirkung |
+  |---|---|---|
+  | `INSTANTRAG_DEP` | `v2.1`, `v2.2` | DEP-Regel: `<DEP>` nach §11.7 oder Verweise `<DEP-n>` nach §12 |
 
-**D1 Wiederholter identischer Aufruf (Cache-Treffer): welche Nummer?** (12.3, 12.5; §11.3, Q20)
+  Pro Anfrage überschreibbar mit dem Schlüssel `dep` im Objekt `instantrag` des Felds `de2generator`
+  (§11.10), Werte `v2.1` und `v2.2`; andere Werte werden ignoriert.
+- Mit `v2.1` gilt V2.1 exakt wie bisher: `<DEP-n>` ist kein Attributwert nach §2, der Tag ist damit
+  kein Aufruf; die Elemente haben kein `dep`; die Grenze je Block ist 4. So bleiben frühere Läufe
+  (etwa der S6-Pilot vom 2026-12-14) reproduzierbar.
+- Mit `v2.2` ersetzt §12 im Proxy-Modus §11.7 (`<DEP>` in V2), §11.13 Q4 (Identität nach dem
+  Einsetzen von `<DEP>`) und Beispiel H (§11.12); das mehrdeutige `<DEP>` aus §11.13 Q16 wird zu
+  `dep_syntax`. Unverändert bleiben Block und Blockende, Präfix, Rundengrenze und alle übrigen
+  Präzisierungen aus §11.13.
+- V1 (Abschnitte 1–10, Client-Modus) bleibt bei `<DEP>` (D12).
+- Diese Prompts erwähnen `<DEP>` und sind nicht geändert; mit `v2.2` führt ihr `<DEP>` zu
+  `dep_syntax`: `prompts/system_v1.xml`, `prompts/system_v1_neutral.xml` (P1),
+  `prompts/system_v2_multi.xml` (V2). Dazu kennt die statische Prüfung `prompts/check_prompt.py` mit
+  ihren Tests `<DEP>`.
 
-- Option A: Die Wiederholung bekommt keine neue Nummer; ihr Element erscheint mit der Nummer des
-  ersten Aufrufs.
-  - Vorteil: ein Wert, eine Nummer; „jede ID höchstens einmal“ (§11.5) bleibt.
-  - Nachteil: Das Modell muss Wiederholungen beim Zählen auslassen, sonst verschieben sich alle
-    späteren Nummern.
-- Option B: Auch die Wiederholung bekommt die nächste Nummer (alte ID, alter Wert).
-  - Vorteil: einfache Zählregel: der n-te geschriebene Rechenaufruf ist DEP-n.
-  - Nachteil: ein Ergebnis mit zwei Nummern; das Element müsste mit beiden erscheinen, was §11.5
-    und das Format `dep="n"` berührt.
+### 12.9 Entscheidungen (2026-12-21)
 
-**D2 Identität von Aufrufen mit Verweisen** (12.4; §11.3, Q4, Q18)
+| Nr. | Frage | Entscheidung | Wo |
+|---|---|---|---|
+| D1 | Nummer einer Wiederholung | B: die nächste Nummer; das Modell zählt alles, was es schreibt | 12.3, 12.5 |
+| D2 | Identität von Aufrufen mit Verweisen | B: nach dem Einsetzen, über den Zahlwert | 12.4 |
+| D3 | Verweis auf eine noch nicht vergebene Nummer | A: Fehler; strikt „innere Operationen zuerst“ | 12.3, 12.4 |
+| D4 | Zyklen und Selbstbezug | entfällt: wegen D3 sind Zyklen unmöglich | 12.4 |
+| D5 | Verweise in `RAG` | A: vorerst nicht erlaubt, `invalid_arguments` | 12.2 |
+| D6 | Fenster und Blockende | A: unverändert; Fenster 0 bleibt seriell | 12.4 |
+| D7 | Nummern für Aufrufe mit Fehler, `SUB`/`DIV` | A: jeder Aufruf; `SUB`/`DIV` zählen als Rechenaufrufe | 12.3 |
+| D8 | Grenze neuer Aufrufe je Block | B: 8 im Modus `v2.2`, 4 im Modus `v2.1` | 12.4 |
+| D9 | Fehlertext in Ketten | B: nennt die Ursache | 12.6 |
+| D10 | Code für ein einzelnes `<DEP>` | B: `dep_syntax` | 12.2, 12.6 |
+| D11 | Übergang | B: Schalter `INSTANTRAG_DEP` mit `v2.1` und `v2.2`, pro Anfrage überschreibbar; `v2.1` exakt wie bisher | 12.8 |
+| D12 | Client-Modus V1 | A: bleibt bei `<DEP>` | 12.8 |
+| D13 | Ungültige Verweisformen | A: Call-Versuch mit `invalid_arguments` | 12.2 |
+| D14 | Zeitgrenze bei Ketten | A: 5 s je Aufruf, keine Gesamtgrenze | 12.4 |
 
-- Option A: nach dem geschriebenen Text; `<ADD x1="<DEP-1>" x2="5"/>` ist nicht identisch mit
-  `<ADD x1="120" x2="5"/>`, auch wenn DEP-1 = 120 ist.
-  - Vorteil: beim Planen des Blocks entscheidbar, bevor ein Wert vorliegt; Nummern bleiben
-    vorhersagbar.
-  - Nachteil: weicht von Q4 ab (Identität nach dem Einsetzen); dieselbe Rechnung kann zweimal laufen.
-- Option B: nach dem Einsetzen, über den Zahlwert wie Q18.
-  - Vorteil: wie Q4 und Q18; keine doppelte Ausführung.
-  - Nachteil: Bei Verweisen in denselben Block steht die Identität erst während der Ausführung fest.
-    Zusammen mit D1 Option A hinge die Nummer späterer Aufrufe von Werten ab, die das Modell beim
-    Schreiben nicht kennt.
+Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzung festgelegt:
 
-**D3 Verweis auf eine Nummer, die (noch) keinem Aufruf gehört** (12.3, 12.4)
-
-- Option A: immer ein Fehler. Gültig sind nur Nummern früherer Aufrufe, früher im Block oder in
-  früheren Runden.
-  - Vorteil: einfache Regel, passt zu „innere Operationen zuerst“; die Textreihenfolge ist immer
-    topologisch, und Zyklen sind unmöglich.
-  - Nachteil: Schreibt das Modell die äußere Operation zuerst, scheitert sie, obwohl die Eingabe im
-    selben Block folgt.
-- Option B: Vorwärtsverweise im selben Block sind erlaubt; Fehler ist nur eine Nummer, die bis zum
-  Blockende niemand erhält.
-  - Vorteil: Die Reihenfolge im Text ist egal.
-  - Nachteil: Zyklen werden möglich (D4), `PARALLEL=0` braucht eine eigene Reihenfolge, und das
-    Blockende muss eventuell auf die Eingabe warten (D6).
-- Bei beiden Optionen offen: der Fehlercode (`dep_value_error` oder `invalid_arguments`).
-
-**D4 Zyklen und Selbstbezug** (12.4, 12.6). Zyklen gibt es nur mit D3 Option B. Einen Selbstbezug
-(DEP-3 mit `<DEP-3>`) kann das Modell immer schreiben; mit D3 Option A fällt er unter D3.
-
-- Option A: Jeder beteiligte Aufruf erhält `dep_value_error`; die übrigen Aufrufe des Blocks laufen.
-  - Vorteil: kein neuer Code.
-  - Nachteil: `dep_value_error` deutet auf eine fehlgeschlagene Eingabe, nicht auf einen Fehler im
-    Aufbau; das Modell erkennt die Ursache schwerer.
-- Option B: eigener Fehlercode (etwa `dep_cycle`) für die beteiligten Aufrufe.
-  - Vorteil: eindeutig für Modell und Auswertung.
-  - Nachteil: ein weiterer Code in §11.9 und im Prompt.
-
-**D5 Verweise in `RAG`-Attributen** (12.2, 12.3)
-
-- Option A: ein Fehler wie heute `DEP is not allowed in RAG`. Die RAG-Nummern dienen dann nur der
-  Zuordnung der Ergebnisse (`dep` in RESULTS).
-  - Vorteil: einfach; kein Modelltext und kein Abschnitt wird ungeprüft in eine Suchanfrage
-    eingesetzt; die Grenzen aus §6 (`query` höchstens 200 Zeichen) bleiben sicher.
-  - Nachteil: Eine zweite Suche mit dem Ergebnis der ersten geht nicht in einem Block; der eigene
-    RAG-Zähler hat dann nur noch eine anzeigende Rolle.
-- Option B: Verweise von RAG auf RAG sind erlaubt.
-  - Vorteil: mehrstufige Recherche in einem Block.
-  - Nachteil: Offen bleibt, welcher Wert eingesetzt wird (Abschnittstext oder Quelle); ein Abschnitt
-    (bis etwa 800 Zeichen) passt nicht in `query`.
-
-**D6 Fenster und Blockende bei abhängigen Aufrufen** (§11.2, Q6, Q7; 12.4)
-
-- Option A: unverändert. Ein abhängiger Aufruf hinter dem Blockende kommt in die nächste Runde und
-  findet seine Eingaben dann in RESULTS. `BLOCK_WINDOW=0` bleibt die serielle Vergleichsbedingung
-  (eine Runde je Aufruf).
-  - Vorteil: Messbedingungen und Bench-Erwartungen von V2.1 bleiben vergleichbar; „seriell“
-    (Fenster 0) gegen „Graph“ (Fenster 200) ist direkt messbar.
-  - Nachteil: Schreibt das Modell zwischen den Aufrufen mehr als 200 Zeichen, kostet das eine Runde;
-    bei Fenster 0 bringt V2.2 per Konstruktion nichts.
-- Option B: In V2.2 gilt ein größeres Standardfenster (etwa 400 Zeichen), damit abhängige Aufrufe
-  nach einer Zwischenüberlegung noch in den Block fallen.
-  - Vorteil: weniger Runden bei Modellen, die zwischen den Schritten nachdenken.
-  - Nachteil: späterer Schnitt, längere Wartezeit vor den Werkzeugen; eine geänderte Messbedingung
-    gegenüber V2.1.
-
-**D7 Nummern für Aufrufe mit Fehlerelement und für `SUB`/`DIV`** (12.3, 12.5)
-
-- Option A: Jeder Aufruf mit neuer ID bekommt eine Nummer, auch mit Fehlerelement (`invalid_tag`,
-  `invalid_arguments`, `too_many_calls`, `round_limit`, `dep_value_error`); `SUB` und `DIV` zählen
-  als Rechenaufrufe.
-  - Vorteil: passt wörtlich zu „jede Ergebniszeile trägt ihre Nummer“; die Zählregel für das Modell
-    ist „jeder geschriebene Aufruf“.
-  - Nachteil: Nummern ohne Wert; Verweise auf sie enden immer in `dep_value_error`.
-- Option B: Nummern nur für wohlgeformte `MUL`/`ADD` bzw. `RAG`. Aufrufe mit `invalid_tag` und
-  reservierte Werkzeuge erhalten keine, ihr Element hat kein `dep`.
-  - Vorteil: Nummern nur für auswertbare Aufrufe.
-  - Nachteil: Das Modell muss beim Zählen wissen, welche seiner Aufrufe kaputt waren; Ausnahme von
-    „jede Ergebniszeile trägt ihre Nummer“.
-
-**D8 Grenze von vier neuen Aufrufen je Block** (§11.3, Q16)
-
-- Option A: unverändert vier.
-  - Vorteil: gleiche Bedingungen wie in den Pilotläufen; Schutz vor sehr langen Blöcken.
-  - Nachteil: `((10*12)+(7*9))*(3+4)` hat fünf Aufrufe und passt nicht in einen Block. Der fünfte
-    erhält `too_many_calls`, Aufrufe, die von ihm abhängen, `dep_value_error`.
-- Option B: eine höhere Grenze für V2.2 (etwa acht).
-  - Vorteil: übliche verschachtelte Ausdrücke in einer Runde.
-  - Nachteil: Abweichung von V2.1, mehr Last je Block; Pilotdaten nicht direkt vergleichbar.
-
-**D9 Text von `dep_value_error` in Ketten** (12.6; Texte sind informativ, Q2)
-
-- Option A: Der Text nennt die direkte Eingabe (`DEP-3 has no value`).
-  - Vorteil: kurz und an jedem Aufruf für sich prüfbar.
-  - Nachteil: Bei Ketten muss das Modell die Ursache selbst zurückverfolgen.
-- Option B: Der Text nennt die Ursache (`DEP-1 failed (invalid_arguments)`).
-  - Vorteil: direkter Hinweis, was zu korrigieren ist.
-  - Nachteil: längerer Text; bei mehreren fehlgeschlagenen Eingaben mehrere Ursachen.
-
-**D10 Fehlercode für ein einzelnes `<DEP>`** (12.2)
-
-- Option A: `invalid_arguments` mit Hinweis auf `<DEP-n>`.
-  - Vorteil: kein neuer Code; das Modell kennt `invalid_arguments`.
-  - Nachteil: In der Auswertung (RQ3) nur über den Text von anderen Argumentfehlern zu trennen, und
-    der Text ist nach Q2 nicht verbindlich.
-- Option B: ein eigener Code (etwa `dep_syntax`).
-  - Vorteil: zählbar, wie oft das Modell die alte Schreibweise benutzt.
-  - Nachteil: ein weiterer Code in §11.9 und im Prompt.
-
-**D11 Übergang von V2.1 auf V2.2** (12.8)
-
-- Option A: harte Umstellung; mit V2.2 ist `<DEP>` immer ein Fehler.
-  - Vorteil: eine Regel, kein Schalter.
-  - Nachteil: Die Prompts P1 und V2 lehren `<DEP>` und erzeugen bis zu ihrer Anpassung
-    Fehlerrunden; die Bedingungen des S6-Piloten sind nicht mehr reproduzierbar.
-- Option B: ein Schalter für die DEP-Regel (etwa `INSTANTRAG_DEP` mit `v2.1` und `v2.2`), pro
-  Anfrage überschreibbar wie die Schalter in §11.10.
-  - Vorteil: alte Läufe reproduzierbar; V2.1 und V2.2 direkt gegeneinander messbar.
-  - Nachteil: zwei Codepfade; die Bench braucht Fälle für beide.
-
-**D12 Client-Modus V1 (`client/chat.py`, Modus „tools“)** (Abschnitte 1–10)
-
-- Option A: V1 bleibt bei `<DEP>`.
-  - Vorteil: frühere V1-Läufe bleiben reproduzierbar; V1 führt ohnehin nur einen Aufruf je Stream
-    aus, dort ist `<DEP>` eindeutig.
-  - Nachteil: zwei Schreibweisen je nach Modus; ein gemeinsamer Prompt für beide Modi geht nicht mehr.
-- Option B: V1 übernimmt `<DEP-n>`.
-  - Vorteil: eine Schreibweise für beide Modi.
-  - Nachteil: V1 ist seit 2026-12-03 eingefroren; der Client müsste sich ändern, und ältere
-    V1-Ergebnisse wären nicht mehr vergleichbar.
-
-**D13 Ungültige Verweisformen** (12.2; §2, Q1, Q18)
-
-Gemeint sind etwa `<DEP-0>`, `<DEP-01>`, `<DEP-x>`, `<dep-1>` und ein Verweis als Teil eines Werts
-(`x1="2*<DEP-1>"`).
-
-- Option A: Der Tag ist ein Call-Versuch mit Fehlerelement (`invalid_arguments`).
-  - Vorteil: Rückmeldung statt Schweigen, wie der Grundsatz von Q1.
-  - Nachteil: Das Erkennungsmuster muss spitze Klammern in Werten zulassen; Fließtext mit spitzen
-    Klammern könnte als Aufruf gelten.
-- Option B: Nur `<DEP-n>` mit n ab 1 ohne führende Null als vollständiger Wert ist gültig. Ein Tag
-  mit einer anderen spitzen Klammer im Wert ist kein Aufruf, wie heute nach §2.
-  - Vorteil: strenges, einfaches Muster.
-  - Nachteil: Kaputte Verweise verschwinden still; das Modell bekommt keine Rückmeldung.
-
-**D14 Zeitgrenze bei Ketten** (12.4; §11.4, Q15)
-
-- Option A: unverändert 5 s je Aufruf (1 s Verbindungsaufbau); eine Kette der Tiefe k kann bis zu
-  k × 5 s dauern.
-  - Vorteil: keine neue Regel.
-  - Nachteil: lange Wartezeit im Block, wenn ein Werkzeug langsam ist.
-- Option B: zusätzlich eine Gesamtgrenze je Block. Nach ihrem Ablauf erhalten noch nicht gestartete
-  abhängige Aufrufe ein Fehlerelement.
-  - Vorteil: begrenzte Antwortzeit je Runde.
-  - Nachteil: eine neue Grenze und ein neuer Fehlerfall; bei langsameren RAG-Backends
-    möglicherweise zu knapp.
+1. Fehlercode bei D3: `dep_value_error` mit `DEP-n is not an earlier call`, weil der Verweis keinen
+   Wert liefern kann.
+2. Je Nummer ein Element (aus D1): Eine Wiederholung erscheint mit eigener Nummer, aber mit ID und
+   Wert des ersten Aufrufs; dieselbe ID kann mehrmals in einer Zeile stehen.
+3. ID bei Identität nach dem Einsetzen (aus D2): Ein Aufruf, dessen Identität erst während der
+   Ausführung feststeht, bekommt beim Planen eine neue ID. Ist er danach ein Cache-Treffer, trägt
+   sein Element die bestehende ID, und die vorgesehene bleibt frei. So bleiben die IDs unabhängig von
+   der Laufzeit der Werkzeuge in Textreihenfolge.
+4. Standard des Schalters (aus D11): `v2.1`, weil die Prompts weiter `<DEP>` lehren.
+5. Reihenfolge der Prüfungen je Aufruf im Modus `v2.2`: `round_limit`, `too_many_calls`,
+   `invalid_tag`, `unknown_tool`, `dep_syntax`, `invalid_arguments` (Verweis in `RAG`, ungültige
+   Verweisform), `dep_value_error` (Verweis ohne früheren Aufruf, Eingabe ohne Wert); danach die
+   Prüfung durch den Tool-Dienst (§8).
