@@ -51,7 +51,7 @@ from instantrag.calls import (
 )
 from instantrag.execution import run_block
 from instantrag.instantrag import (
-    backend_answers, block_window, content_call_mode, continue_final, cut_mode, effective_settings,
+    backend_answers, block_window, content_call_mode, continue_final, cut_mode, dep_mode, effective_settings,
     instantrag_backend, overrides_applied, request_overrides,
     instantrag_enabled, max_rounds, parallel_calls, prefill_mode, resume_mode,
 )
@@ -280,6 +280,8 @@ class GenerationSupervisor:
         if instantrag_enabled():  # the condition of this request, for measurements
             trace.event(self.session.request_id, "instantrag_settings", **effective_settings(),
                         overrides=overrides, ignored=ignored)
+            # The dependency rule of this request: v2.1 (<DEP>) or v2.2 (<DEP-n>, section 12)
+            self._registry = CallRegistry(dep_mode())
 
         for full_restart in range(max_restarts + 1):
             self._begin_restart(full_restart)
@@ -781,7 +783,7 @@ class GenerationSupervisor:
 
     def _collect_calls(self, state: _Attempt, channel: str, text: str) -> None:
         start = state.scan_from[channel]
-        found = find_calls(text[start:], base=start)
+        found = find_calls(text[start:], base=start, mode=self._registry.mode)
         if not found:
             return
         state.scan_from[channel] = found[-1].end
@@ -818,7 +820,7 @@ class GenerationSupervisor:
             # forged results before this call (same event): the block ends there (11.2)
             self._trace_instantrag(where, call.raw, None, "ignored: after forged results")
             return
-        elif reason := self._ended_before(block, text, call.start):
+        elif reason := self._ended_before(block, text, call.start, self._registry.mode):
             # the hold message or the full window came before this call, in the same event: the
             # block ended there, whatever the size of the backend's deltas (11.13 Q6, Q7)
             self._end_block(state, reason)
@@ -830,7 +832,7 @@ class GenerationSupervisor:
         self._trace_instantrag(where, call.raw, None, "collected")
 
     @staticmethod
-    def _ended_before(block: _Block, text: str, start: int) -> str:
+    def _ended_before(block: _Block, text: str, start: int, mode: str = "v2.1") -> str:
         """Why the block ended in the text between its last call and ``start``: the hold message
         or the full window (11.13 Q6, Q7); empty while it is still open there."""
         gap = text[block.last_end:start]
@@ -838,7 +840,7 @@ class GenerationSupervisor:
             return "hold"
         window = block_window()
         for length in range(window, len(gap) + 1):  # the first point where the window is full
-            if not ends_in_open_call(gap[:length]) or length >= window + 200:
+            if not ends_in_open_call(gap[:length], mode) or length >= window + 200:
                 return "window"
         return ""
 
@@ -868,7 +870,8 @@ class GenerationSupervisor:
             reason = "hold"
         elif other[block.other_len:].strip():
             reason = "channel"
-        elif len(after) >= window and (not ends_in_open_call(after) or len(after) >= window + 200):
+        elif len(after) >= window and (not ends_in_open_call(after, self._registry.mode)
+                                       or len(after) >= window + 200):
             reason = "window"
         if reason:
             self._end_block(state, reason)
@@ -1235,10 +1238,14 @@ class GenerationSupervisor:
         prefill = prefill_mode()
         if mode == "continue":
             # [system, user, assistant(prefix of the earlier rounds + this block + results)]
-            elements = {entry.tool_id: entry.element for entry in self._registry.entries}
             # Every occurrence in the block, also a repeated one: the cut follows the last (11.13 Q20)
-            spans = [(call.start, call.end, results_line([elements[item.tool_id]]))
-                     for call, item in zip(block.calls, plan.items)]
+            if self._registry.mode == "v2.2":    # one element per call, with its number (12.5)
+                spans = [(call.start, call.end, results_line([element]))
+                         for call, element in zip(block.calls, outcome.elements)]
+            else:
+                elements = {entry.tool_id: entry.element for entry in self._registry.entries}
+                spans = [(call.start, call.end, results_line([elements[item.tool_id]]))
+                         for call, item in zip(block.calls, plan.items)]
             prefix = build_round_prefix(
                 previous=previous, channel=block.channel, thinking=state.thinking_text,
                 content=self.accumulated_text + state.response_text, spans=spans,
