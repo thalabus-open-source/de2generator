@@ -20,11 +20,16 @@ def specs():
 
 
 def test_scope_and_determinism(specs, tmp_path):
-    counts = {}
-    for spec in specs.values():
-        counts[spec["family"]] = counts.get(spec["family"], 0) + 1
-    assert counts == {"F1": 80, "F2": 164, "F3": 110, "F4": 64, "F5": 56, "F6": 24, "F7": 48, "F8": 64,
-                      "F9": 40, "F10": 48, "F11": 56, "F12": 28, "F13": 28, "F14": 48}
+    """Version 2: F1–F14 und F15 in beiden Modi; v2.1 ohne Schalter wie Version 1."""
+    version_1 = {"F1": 80, "F2": 164, "F3": 110, "F4": 64, "F5": 56, "F6": 24, "F7": 48, "F8": 64,
+                 "F9": 40, "F10": 48, "F11": 56, "F12": 28, "F13": 28, "F14": 48}
+    for mode in ("v2.1", "v2.2"):
+        counts = {}
+        for spec in specs.values():
+            if spec["variant"].get("dep", "v2.1") == mode:
+                counts[spec["family"]] = counts.get(spec["family"], 0) + 1
+        assert counts == {**version_1, "F15": 176}, mode
+    assert not any("dep" in spec["variant"] for spec in list(specs.values())[:858]), "v2.1 wie Version 1"
     assert all(spec["graded"] for spec in specs.values())
     first = gt.write_truth(gt.generate(), tmp_path / "a.jsonl")
     assert first == gt.write_truth(gt.generate(), tmp_path / "b.jsonl"), "fester Seed, gleiche SHA-256"
@@ -76,6 +81,22 @@ def test_hand_case_block_of_only_a_repeat(specs):
     assert expect["rounds"] == 2
 
 
+def test_hand_case_dependency_graph_v22(specs):
+    """F15.1 im Modus v2.2 (§12.4, §12.5): ein Block, drei Aufrufe, ADD mit 120 und 63; zwei
+    Modellanfragen; derselbe Stream in v2.1 kennt <DEP-n> nicht (§12.8)."""
+    expect = specs["F15.1-fix1-continue-w200-restart-p1-r4-v22"]["expect"]
+    assert expect["executions"][-1] == {"id": "add-1", "name": "ADD", "arguments": {"x1": "120", "x2": "63"}}
+    (following,) = expect["next_requests"]
+    assert following["messages"][-1]["content"] == (
+        '<think>\nI must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then '
+        '<ADD x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><MUL id="mul-1" dep="1">120</MUL> '
+        '<MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>\n')
+    assert expect["blocks"][0]["dependencies"] == [{"dep": 3, "status": "resolved"}]
+    old = specs["F15.1-fix1-continue-w200-restart-p1-r4"]["expect"]
+    assert [call for block in old["blocks"] for call in block["calls"]] == ['<MUL x1="10" x2="12"/>',
+                                                                           '<MUL x1="7" x2="9"/>']
+
+
 def test_window_boundary_follows_q6(specs):
     in_block = specs["F2.14-fix7-continue-w200-restart-p1-r4"]["expect"]["blocks"][0]
     out_of_block = specs["F2.15-fix7-continue-w200-restart-p1-r4"]["expect"]["blocks"][0]
@@ -119,13 +140,14 @@ def test_bench_runs_streams_through_the_app(specs):
 
 
 def test_one_variant_per_case_matches_the_frozen_truth(specs):
-    """Regressionstest: je Fall die erste Variante (gut 130 Streams, wenige Sekunden) durch die echte
-    App; jede Abweichung von der eingefrorenen Wahrheit ist ein Fehlschlag. Der volle Lauf bleibt
-    tools/eval/gateway_bench.py."""
+    """Regressionstest: je Modus und Fall die erste Variante (knapp 300 Streams, wenige Sekunden) durch
+    die echte App; jede Abweichung von der eingefrorenen Wahrheit ist ein Fehlschlag. Der volle Lauf
+    bleibt tools/eval/gateway_bench.py."""
     chosen, seen = [], set()
-    for spec in specs.values():
-        if spec["case"] not in seen:
-            seen.add(spec["case"])
+    for spec in specs.values():                      # je Modus und Fall die erste Variante
+        key = (spec["variant"].get("dep", "v2.1"), spec["case"])
+        if key not in seen:
+            seen.add(key)
             chosen.append(spec)
     code, rows, _, seconds, guard = gb.run(chosen, gt.RESULTS_DIR, say=lambda text: None)
     assert code == 0 and not guard.tripped

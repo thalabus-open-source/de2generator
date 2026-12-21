@@ -6,6 +6,10 @@ Erkennung (§2, Q1), Blöcke und Blockende (§11.2, Q6–Q10, Q20), IDs und Cach
 Q18), <DEP> (§11.7), Grenzen (§11.3, §11.8, Q5, Q16), Ergebnisse (§11.5, §3), Folgeanfragen
 (§11.1, §11.6, Q11–Q13).
 
+Version 2 (2026-12-21): jeder Fall läuft zusätzlich im Modus v2.2 (Schalter INSTANTRAG_DEP,
+§12: Verweise <DEP-n>, Nummern, Abhängigkeitsgraph, Elemente mit dep), dazu die Familie F15. Die
+Streams des Modus v2.1 sind byte-gleich zu Version 1.
+
 Absichtlich importiert dieses Modul nichts aus src/: Die Wahrheit soll aus dem Protokoll kommen,
 nicht aus dem geprüften Code. Es rechnet selbst, dezimal wie §3.
 
@@ -52,6 +56,14 @@ PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
 BARE_BODY = re.compile(r"[\s.…]*")                    # Q1-Ergänzung: <RAG/>, <RAG …/>, <ADD .../>
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")             # §2 Zahlen, Q18
 INCOMPLETE_TAIL = re.compile(r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")  # Q6
+# Modus v2.2 (§12.2): Werte dürfen spitze Klammern enthalten; Verweis = vollständiger Wert <DEP-n>
+TAG_V22 = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>")
+WELL_FORMED_V22 = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*\s*')
+ATTRIBUTE_V22 = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
+INCOMPLETE_TAIL_V22 = re.compile(
+    r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<[^<>]*>)*(?:<[^<>]*)?|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")
+REFERENCE = re.compile(r"<DEP-([1-9][0-9]*)>")
+MAX_NEW_V22 = 8                                      # §12.4, D8
 
 
 # --- Zahlen und Elemente (§3, §5) ----------------------------------------------------------------
@@ -95,8 +107,28 @@ def results_line(elements: list) -> str:
 
 
 def mask_errors(text: str) -> str:
-    """Fehlertexte vor dem Vergleich ausblenden (Q2: nur der Code ist verbindlich)."""
-    return re.sub(r'(<([A-Z]+) id="[^"]*" error="[^"]*">)[^<]*(</\2>)', rf"\g<1>{MASK}\g<3>", text)
+    """Fehlertexte vor dem Vergleich ausblenden (Q2: nur der Code ist verbindlich); auch mit dep."""
+    return re.sub(r'(<([A-Z]+) id="[^"]*"(?: dep="[^"]*")? error="[^"]*">)[^<]*(</\2>)', rf"\g<1>{MASK}\g<3>",
+                  text)
+
+
+def with_dep(element: str, number: int) -> str:
+    """§12.5: das Attribut dep direkt nach id."""
+    return re.sub(r'^(<[A-Z]+ id="[^"]*")', lambda m: f'{m.group(1)} dep="{number}"', element, count=1)
+
+
+def value_kind(value: str) -> str:
+    """§12.2: plain, reference (<DEP-n>), old (<DEP>, D10) oder invalid (andere spitze Klammern, D13)."""
+    if value == DEP:
+        return "old"
+    if REFERENCE.fullmatch(value):
+        return "reference"
+    return "invalid" if "<" in value or ">" in value else "plain"
+
+
+def error_code(element: str) -> str:
+    match = re.search(r' error="([^"]+)"', element)
+    return match.group(1) if match else "resolved"
 
 
 # --- Erkennung (§2, Q1, §11.3) ---------------------------------------------------------------------
@@ -113,14 +145,15 @@ class Found:
     args: dict = field(default_factory=dict)
 
 
-def classify(channel: str, match: re.Match, base: int = 0) -> Found:
+def classify(channel: str, match: re.Match, base: int = 0, mode: str = "v2.1") -> Found:
     name, body = match.group(1), match.group(2)
     start, end, raw = base + match.start(), base + match.end(), match.group(0)
+    well_formed, attribute = (WELL_FORMED_V22, ATTRIBUTE_V22) if mode == "v2.2" else (WELL_FORMED, ATTRIBUTE)
     if BARE_BODY.fullmatch(body):
         return Found(channel, start, end, raw, name, "bare")                           # Q1, 2026-12-14
-    if not WELL_FORMED.fullmatch(body):
+    if not well_formed.fullmatch(body):
         return Found(channel, start, end, raw, name, "invalid_tag")                    # Q1
-    pairs = ATTRIBUTE.findall(body)
+    pairs = attribute.findall(body)
     names = [key for key, _ in pairs]
     if len(set(names)) != len(names) or ("id" in names and len(names) > 1):
         return Found(channel, start, end, raw, name, "invalid_tag")                    # §5
@@ -155,8 +188,9 @@ class StreamResult:
     mentions: int
 
 
-def run_stream(segments: list, window: int, closed: bool) -> StreamResult:
+def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") -> StreamResult:
     """Ein Upstream-Stream Zeichen für Zeichen: Blockbildung und Blockende über die Zeichenfolge (Q7)."""
+    tag_re, incomplete = (TAG_V22, INCOMPLETE_TAIL_V22) if mode == "v2.2" else (TAG_RE, INCOMPLETE_TAIL)
     texts = {"reasoning": "", "content": ""}
     scan = {"reasoning": 0, "content": 0}
     block = None
@@ -174,11 +208,11 @@ def run_stream(segments: list, window: int, closed: bool) -> StreamResult:
             # 1. ein Tag wurde vollständig
             if own.endswith("/>"):
                 while True:
-                    match = TAG_RE.search(own, scan[channel])
+                    match = tag_re.search(own, scan[channel])
                     if match is None or match.end() > len(own):
                         break
                     scan[channel] = match.end()
-                    found = classify(channel, match)
+                    found = classify(channel, match, mode=mode)
                     if found.kind in ("placeholder", "bare"):        # §11.3, Q1: Ereignis instantrag_placeholder
                         placeholders.append(found.raw)
                         if found.kind == "bare":
@@ -207,7 +241,7 @@ def run_stream(segments: list, window: int, closed: bool) -> StreamResult:
                 block["reason"] = "hold"
             elif channel != block["channel"] and not char.isspace():
                 block["reason"] = "channel"                                            # Q9
-            elif len(after) >= window and not (INCOMPLETE_TAIL.search(after) and len(after) - window < 200):
+            elif len(after) >= window and not (incomplete.search(after) and len(after) - window < 200):
                 block["reason"] = "window"                                             # Q6
             if block["reason"]:
                 break
@@ -236,6 +270,11 @@ class Request:
     def __init__(self, spec: dict) -> None:
         self.spec = spec
         self.variant = spec["variant"]
+        self.mode = self.variant.get("dep", "v2.1")
+        self.dep_counters = {"arith": 0, "rag": 0}
+        self.dep_list: list = []                 # je Nummer ein Element (§12.5), in Vergabereihenfolge
+        self.dep_by_number: dict = {}            # (Zähler, Nummer) -> ok, value, roots
+        self.last_dependencies: list = []
         self.entries: list = []
         self.cache: dict = {}
         self.counters: dict = {}
@@ -262,6 +301,8 @@ class Request:
 
     def plan_block(self, calls: list) -> list:
         """IDs, Cache, <DEP>, Grenzen für einen Block; Rückgabe: Elemente der Runde in Textreihenfolge."""
+        if self.mode == "v2.2":
+            return self.plan_block_v22(calls)
         limit = self.rounds >= self.variant["max_rounds"]
         # Neue Aufrufe für die <DEP>-Bedingung (Q4: ein <DEP>-Aufruf zählt vor dem Einsetzen als neu)
         new_keys = set()
@@ -360,7 +401,175 @@ class Request:
         return Entry(tool_id, name, error_element(name, tool_id, "tool_unavailable"), None, False)
 
     def all_results(self) -> str:
+        if self.mode == "v2.2":
+            return results_line(self.dep_list)
         return results_line([entry.element for entry in self.entries])
+
+    # --- Modus v2.2 (§12) ---------------------------------------------------------------------------
+
+    @staticmethod
+    def _syntax_v22(found: Found, args: dict) -> Optional[str]:
+        """Fehler der Schreibweise, in der Reihenfolge von §12.9 Folgerung 5."""
+        if found.kind == "invalid_tag":
+            return "invalid_tag"
+        if found.name in RESERVED:
+            return "unknown_tool"
+        kinds = [value_kind(value) for value in args.values()]
+        if "old" in kinds:
+            return "dep_syntax"                                             # D10
+        if found.name == "RAG" and any(kind != "plain" for kind in kinds):
+            return "invalid_arguments"                                      # D5
+        if "invalid" in kinds:
+            return "invalid_arguments"                                      # D13
+        return None
+
+    def plan_block_v22(self, calls: list) -> list:
+        """§12.3–12.6: Nummern, Identität nach dem Einsetzen, Fehler, Graph; Elemente mit dep."""
+        limit = self.rounds >= self.variant["max_rounds"]
+        items, here, owners, fresh = [], {}, {}, 0
+        for found in calls:
+            counter = "rag" if found.name == "RAG" else "arith"
+            self.dep_counters[counter] += 1
+            number = self.dep_counters[counter]
+            args = dict(found.args)
+            refs = []
+            for value in args.values():
+                match = REFERENCE.fullmatch(value)
+                if match and int(match.group(1)) not in refs:
+                    refs.append(int(match.group(1)))
+            item = {"found": found, "number": number, "counter": counter, "kind": "", "id": "", "args": args,
+                    "refs": refs, "values": {}, "waits": {}, "roots": [], "key": None, "source": None}
+            syntax = self._syntax_v22(found, args)
+            forward, failed = False, []
+            if syntax is None:
+                if any(n >= number for n in refs):                          # D3: nur frühere Nummern
+                    forward = True
+                else:
+                    for n in refs:
+                        if (counter, n) in here:
+                            target = items[here[(counter, n)]]
+                            if target["kind"] == "error":
+                                failed += target["roots"]
+                            elif target["kind"] == "cached":
+                                item["values"][n] = target["value"]
+                            else:
+                                item["waits"][n] = here[(counter, n)]
+                        else:
+                            earlier = self.dep_by_number[(counter, n)]
+                            if earlier["ok"] and earlier["value"] is not None:
+                                item["values"][n] = earlier["value"]
+                            else:
+                                failed += earlier["roots"]
+            if syntax is None and not forward and not failed and not item["waits"]:
+                arguments = self._set_in(args, item["values"])
+                key = identity(found.name, arguments)
+                item["args"], item["key"] = arguments, key
+                if key in owners:                                           # derselbe Aufruf im Block
+                    item["kind"], item["source"], item["id"] = "dup", owners[key], items[owners[key]]["id"]
+                elif key in self.cache:                                     # früheres Ergebnis (D2)
+                    entry = self.cache[key]
+                    item.update(kind="cached", id=entry.tool_id, element=entry.element, value=entry.number)
+            if not item["kind"]:
+                fresh += 1
+                item["id"] = self._next_id(found.name)
+                code = None
+                if limit:
+                    code = "round_limit"
+                elif fresh > MAX_NEW_V22:
+                    code = "too_many_calls"
+                elif syntax:
+                    code = syntax
+                elif forward or failed:
+                    code = "dep_value_error"
+                if code:
+                    item["kind"], item["code"] = "error", code
+                    item["roots"] = sorted(set(failed)) if code == "dep_value_error" and failed else [(number, code)]
+                elif item["waits"]:
+                    item["kind"] = "pending"
+                else:
+                    item["kind"] = "execute"
+                    owners[item["key"]] = len(items)
+            here[(counter, number)] = len(items)
+            items.append(item)
+        # Auswertung in Textreihenfolge; ein Aufruf mit Verweis in den Block entscheidet seine Identität
+        # nach den Werten (§12.4, Folgerung 3): früherer Aufruf mit gleichem Schlüssel gewinnt
+        outcomes: list = [None] * len(items)
+        runtime: dict = {}
+        new_cache: dict = {}
+
+        def outcome_of(index: int) -> dict:
+            if outcomes[index] is None:
+                outcomes[index] = self._settle_v22(items, index, owners, runtime, new_cache, outcome_of)
+            return outcomes[index]
+
+        for index in range(len(items)):          # Textreihenfolge; spätere Owner bei Bedarf vorher
+            outcome_of(index)
+        line, dependencies = [], []
+        for item, outcome in zip(items, outcomes):
+            self.dep_by_number[(item["counter"], item["number"])] = {
+                "ok": outcome["ok"], "value": outcome["value"], "roots": outcome["roots"]}
+            shown = with_dep(outcome["element"], item["number"])
+            self.dep_list.append(shown)
+            line.append(shown)
+            if item["refs"]:
+                dependencies.append({"dep": item["number"], "status": outcome["status"]})
+        self.cache.update(new_cache)
+        self.last_dependencies = dependencies
+        return line
+
+    @staticmethod
+    def _set_in(args: dict, values: dict) -> dict:
+        result = {}
+        for name, value in args.items():
+            match = REFERENCE.fullmatch(value)
+            result[name] = values[int(match.group(1))] if match else value
+        return result
+
+    def _settle_v22(self, items: list, index: int, owners: dict, runtime: dict, new_cache: dict,
+                    outcome_of) -> dict:
+        item = items[index]
+        name = item["found"].name
+        if item["kind"] == "error":
+            self.expect["errors"].append({"id": item["id"], "name": name, "code": item["code"]})
+            return {"id": item["id"], "element": error_element(name, item["id"], item["code"]), "value": None,
+                    "ok": False, "roots": item["roots"], "status": item["code"]}
+        if item["kind"] == "cached":
+            self.expect["cached"].append(item["id"])
+            return {"id": item["id"], "element": item["element"], "value": item["value"], "ok": True, "roots": [],
+                    "status": "resolved"}
+        if item["kind"] == "dup":
+            source = outcome_of(item["source"])
+            self.expect["cached"].append(source["id"])
+            return dict(source)
+        key, arguments = item["key"], item["args"]
+        if item["kind"] == "pending":
+            inputs = {n: outcome_of(j) for n, j in item["waits"].items()}
+            failed = sorted({root for outcome in inputs.values() if not outcome["ok"] for root in outcome["roots"]})
+            if failed:
+                self.expect["errors"].append({"id": item["id"], "name": name, "code": "dep_value_error"})
+                return {"id": item["id"], "element": error_element(name, item["id"], "dep_value_error"),
+                        "value": None, "ok": False, "roots": failed, "status": "dep_value_error"}
+            values = dict(item["values"])
+            values.update({n: outcome["value"] for n, outcome in inputs.items()})
+            arguments = self._set_in(item["args"], values)
+            key = identity(name, arguments)
+            owner = owners.get(key, runtime.get(key))
+            if owner is not None and owner != index:
+                source = outcome_of(owner)
+                self.expect["cached"].append(source["id"])
+                return dict(source)
+            if key in self.cache:
+                entry = self.cache[key]
+                self.expect["cached"].append(entry.tool_id)
+                return {"id": entry.tool_id, "element": entry.element, "value": entry.number, "ok": True,
+                        "roots": [], "status": "resolved"}
+            runtime[key] = index
+        entry = self._execute(name, item["id"], arguments)
+        if entry.success:
+            new_cache[key] = entry
+        code = error_code(entry.element)
+        return {"id": entry.tool_id, "element": entry.element, "value": entry.number, "ok": entry.success,
+                "roots": [] if entry.success else [(item["number"], code)], "status": code}
 
     def next_request(self, result: StreamResult, line: list) -> dict:
         """Folgeanfrage nach einer Runde (§11.1 Nr. 3, §11.5, §11.6, Q11–Q13)."""
@@ -398,7 +607,8 @@ class Request:
         upstream = self.spec["upstream"]
         for index, stream in enumerate(upstream):
             window = self.variant["block_window"]
-            result = run_stream([(s["channel"], s["text"]) for s in stream["segments"]], window, self.closed)
+            result = run_stream([(s["channel"], s["text"]) for s in stream["segments"]], window, self.closed,
+                                self.mode)
             self.expect["mentions"] += result.mentions
             self.expect["negatives"] += [raw for raw in result.references if raw not in self.expect["negatives"]]
             self.expect["placeholders"] += result.placeholders
@@ -412,9 +622,12 @@ class Request:
             self.rounds += 1
             if self.rounds > self.variant["max_rounds"]:
                 self.closed = True                                    # §11.8: danach kein Schnitt
-            self.expect["blocks"].append({"upstream": index, "round": self.rounds, "channel": block["channel"],
-                                          "calls": [found.raw for found in block["calls"]],
-                                          "cut_at": block["last_end"], "reason": block["reason"]})
+            entry = {"upstream": index, "round": self.rounds, "channel": block["channel"],
+                     "calls": [found.raw for found in block["calls"]],
+                     "cut_at": block["last_end"], "reason": block["reason"]}
+            if self.mode == "v2.2" and self.last_dependencies:
+                entry["dependencies"] = self.last_dependencies          # §12.7
+            self.expect["blocks"].append(entry)
             self.expect["next_requests"].append(self.next_request(result, line))
         raise ValueError(f"{self.spec['stream_id']}: das Skript endet mit einem Block")
 
@@ -741,6 +954,55 @@ def family_f14(case_id: str) -> Case:
     return Case(case_id, "F14", q, scripts[case_id], negatives=negatives)
 
 
+PROD_A, PROD_B = '<MUL x1="10" x2="12"/>', '<MUL x1="7" x2="9"/>'
+REF_SUM = '<ADD x1="<DEP-1>" x2="<DEP-2>"/>'
+WORKING = "Let me compute that."                     # kein Wartesatz: in v2.1 bleibt <DEP-n> Fließtext
+
+
+def family_f15(case_id: str) -> tuple:
+    """F15 Dependency-Verweise (Version 2, §12); Rückgabe: (Fall, Fenster)."""
+    q = "What is (10 * 12) + (7 * 9)?"
+    work = lambda text: think(text, WORKING)  # noqa: E731
+    outer = '<MUL x1="<DEP-3>" x2="3"/>'
+    fail_first = {"overrides": [{"name": "MUL", "arguments": {"x1": "10", "x2": "12"}, "mode": "http500"}]}
+    fail_sum = {"overrides": [{"name": "ADD", "arguments": {"x1": "8", "x2": "1"}, "mode": "http500"}]}
+    equal_later = f'{tag("MUL", 2, 4)} {tag("MUL", 4, 2)} <ADD x1="<DEP-1>" x2="1"/> <ADD x1="<DEP-2>" x2="1"/>.'
+    scripts = {
+        "F15.1": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}."), final("183")], 200, {}),
+        "F15.2": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}, then {outer}."), final("549")], 200, {}),
+        "F15.3": ([work(f"I must obtain {PROD_A}."), work(f"Next {PROD_B} and {REF_SUM}."), final("183")], 200, {}),
+        "F15.4": ([work(f'I must obtain <ADD x1="<DEP-2>" x2="1"/> and {tag("MUL", 3, 4)}.'), final()], 200, {}),
+        "F15.5": ([work(f'{tag("MUL", 2, 3)} and <ADD x1="<DEP-2>" x2="1"/>.'), final()], 200, {}),
+        "F15.6": ([work(f'<MUL x1="10" x2="<DEP-01>"/> {PROD_B} {REF_SUM} {outer}.'), final()], 200, {}),
+        "F15.7": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}, then {outer}."), final()], 200,
+                  fail_first),
+        "F15.8": ([work(f'{tag("MUL", 2, 3)} then <ADD x1="<DEP>" x2="1"/>.'), final()], 200, {}),
+        "F15.9": ([work(f'{tag("MUL", 2, 3)} then <RAG domain="fiction" query="<DEP-1>"/>.'), final()], 200, {}),
+        "F15.10": ([work(f'{tag("MUL", 2, 3)} then <ADD x1="<DEP-0>" x2="1"/> <ADD x1="2*<DEP-1>" x2="1"/> '
+                         f'<ADD x1="<dep-1>" x2="1"/>.'), final()], 200, {}),
+        "F15.11": ([work(f"I must obtain {tag('ADD', 1, 2)}."),
+                    work(f'Again {tag("ADD", 1, 2)} and <MUL x1="<DEP-2>" x2="3"/>.'), final("9")], 200, {}),
+        "F15.12": ([work(f"{tag('MUL', 2, 4)} and {tag('ADD', 8, 1)}."), work('Then <ADD x1="<DEP-1>" x2="1"/>.'),
+                    final("9")], 200, {}),
+        "F15.13": ([work(f"{tag('ADD', 8, 1)}."),
+                    work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP-2>" x2="1"/> {tag("ADD", 6, 6)}.'), final()], 200, {}),
+        "F15.14": ([work(f"{PROD_A} {PROD_A} {REF_SUM}."), final("240")], 200, {}),
+        "F15.15": ([work(" ".join(tag("ADD", n, 0) for n in range(1, 10)) + "."), final()], 200, {}),
+        "F15.16": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}."), work(f"Next {PROD_B}, then {REF_SUM}."),
+                    work(f"Now {REF_SUM}."), final("183")], 0, {}),
+        "F15.17": ([work(equal_later), final()], 200, {}),
+        "F15.18": ([stream(seg("reasoning", "I will use tools."),
+                           seg("content", f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}\n{HOLD}")),
+                    final("183")], 200, {}),
+        "F15.19": ([work(f'{RAG_BOB} {tag("MUL", 2, 3)} <ADD x1="<DEP-1>" x2="1"/>.'), final()], 200, {}),
+        "F15.20": ([work(f'{PROD_A} and <MUL x1="<DEP-1>" x2="<DEP-1>"/>.'), final("14400")], 200, {}),
+        "F15.21": ([work(equal_later), final()], 200, fail_sum),
+        "F15.22": ([work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP-1>" x2="1"/> {tag("ADD", 8, 1)}.'), final()], 200, {}),
+    }
+    upstream, window, fake = scripts[case_id]
+    return Case(case_id, "F15", q, upstream, tool_fake=fake), window
+
+
 # --- Varianten und Deltas -----------------------------------------------------------------------------
 
 
@@ -801,11 +1063,16 @@ def wire_deltas(stream_spec: dict, chunking: dict, rng: random.Random, continued
 
 
 def make_spec(case: Case, chunking: dict, *, resume: str = "continue", block_window: int = 200,
-              content_call: str = "restart", parallel: int = 1, max_rounds: int = 4, label: str = "") -> dict:
+              content_call: str = "restart", parallel: int = 1, max_rounds: int = 4, label: str = "",
+              dep: str = "v2.1") -> dict:
     variant = {"chunking": chunking["name"], "resume": resume, "block_window": block_window,
                "content_call": content_call, "parallel": parallel, "max_rounds": max_rounds}
-    group = f"{case.case}{label}-{resume}-w{block_window}-{content_call}-p{parallel}-r{max_rounds}"
-    stream_id = f"{case.case}{label}-{chunking['name']}-{resume}-w{block_window}-{content_call}-p{parallel}-r{max_rounds}"
+    mode = ""
+    if dep == "v2.2":                    # Version 2: nur v2.2 trägt den Schalter, v2.1 bleibt wie Version 1
+        variant["dep"], mode = "v2.2", "-v22"
+    group = f"{case.case}{label}-{resume}-w{block_window}-{content_call}-p{parallel}-r{max_rounds}{mode}"
+    stream_id = (f"{case.case}{label}-{chunking['name']}-{resume}-w{block_window}-{content_call}-p{parallel}"
+                 f"-r{max_rounds}{mode}")
     spec = {"stream_id": stream_id, "family": case.family, "case": case.case, "group": group, "graded": True,
             "variant": variant, "seed": SEED,
             "request": {"messages": [{"role": "system", "content": SYS}, {"role": "user", "content": case.question}]},
@@ -826,8 +1093,10 @@ def copy_case(case: Case) -> Case:
 
 
 def generate() -> list:
-    specs: list = []
-    add = lambda case, chunking, **kw: specs.append(make_spec(copy_case(case), chunking, **kw))  # noqa: E731
+    """Version 2: erst alle Streams des Modus v2.1 wie in Version 1, dann dieselben im Modus v2.2,
+    dann F15 in beiden Modi."""
+    recipes: list = []
+    add = lambda case, chunking, **kw: recipes.append((case, chunking, kw))  # noqa: E731
     named = {name: {"name": name, "kind": name} for name in CHUNKS4}
     for window in (200, 0):
         for case in family_f1(window):
@@ -905,6 +1174,16 @@ def generate() -> list:
         for chunking in CHUNKS4:
             for resume in ("continue", "restart"):
                 add(family_f14(f"F14.{number}"), named[chunking], resume=resume)
+    specs = [make_spec(copy_case(case), chunking, **kw) for case, chunking, kw in recipes]
+    specs += [make_spec(copy_case(case), chunking, dep="v2.2", **kw) for case, chunking, kw in recipes]
+    for dep in ("v2.1", "v2.2"):
+        for number in range(1, 23):
+            case, window = family_f15(f"F15.{number}")
+            for resume in ("continue", "restart"):
+                for chunking in ("fix1", "rnd"):
+                    for parallel in (1, 0):
+                        specs.append(make_spec(copy_case(case), named[chunking], resume=resume, block_window=window,
+                                               parallel=parallel, dep=dep))
     ids = [spec["stream_id"] for spec in specs]
     if len(set(ids)) != len(ids):
         raise ValueError("doppelte stream_id")
@@ -921,9 +1200,13 @@ def write_truth(specs: list, path: Path = TRUTH_FILE) -> str:
 def summary(specs: list) -> str:
     counts: dict = {}
     for spec in specs:
-        counts[spec["family"]] = counts.get(spec["family"], 0) + 1
-    order = sorted(counts, key=lambda name: int(name[1:]))
-    return "\n".join(f"{name}: {counts[name]}" for name in order) + f"\nSumme: {len(specs)}"
+        key = (spec["variant"].get("dep", "v2.1"), spec["family"])
+        counts[key] = counts.get(key, 0) + 1
+    order = sorted(counts, key=lambda key: (key[0], int(key[1][1:])))
+    lines = [f"{mode} {family}: {counts[(mode, family)]}" for mode, family in order]
+    totals = {mode: sum(n for (m, _), n in counts.items() if m == mode) for mode, _ in counts}
+    return "\n".join(lines) + "\n" + ", ".join(f"Summe {mode}: {n}" for mode, n in sorted(totals.items())) \
+        + f"\nSumme: {len(specs)}"
 
 
 def main(argv: Optional[list] = None) -> int:

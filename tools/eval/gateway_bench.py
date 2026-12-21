@@ -47,7 +47,7 @@ METRICS = (
     ("forged_sens", "forged Sens."), ("forged_spez", "forged Spez."), ("fehler", "Fehlerelemente"),
     ("absturzfrei", "Absturzfrei"), ("antwort", "Antwort/Runden"), ("trace", "Trace"),
 )
-ERROR_ELEMENT = re.compile(r'<([A-Z]+) id="([^"]+)" error="([^"]+)">([^<]*)</\1>')
+ERROR_ELEMENT = re.compile(r'<([A-Z]+) id="([^"]+)"(?: dep="\d+")? error="([^"]+)">([^<]*)</\1>')
 
 
 # --- Sperre für echte Transporte ------------------------------------------------------------------
@@ -184,7 +184,7 @@ class InertSemantic:
 
 ENV = {"INSTANTRAG_RESUME": "continue", "INSTANTRAG_PREFILL": "think_content", "INSTANTRAG_CONTINUE_FINAL": "1",
        "INSTANTRAG_CUT": "keep_call", "INSTANTRAG_CONTENT_CALL": "restart", "INSTANTRAG_BLOCK_WINDOW": "200",
-       "INSTANTRAG_PARALLEL": "1", "INSTANTRAG_MAX_ROUNDS": "4", "PYTHONUTF8": "1"}
+       "INSTANTRAG_PARALLEL": "1", "INSTANTRAG_MAX_ROUNDS": "4", "INSTANTRAG_DEP": "v2.1", "PYTHONUTF8": "1"}
 
 
 @contextlib.contextmanager
@@ -236,10 +236,12 @@ def run_stream(client, fake: Fake, spec: dict, workdir: Path) -> dict:
     variant = spec["variant"]
     os.environ["INSTANTRAG_MAX_ROUNDS"] = str(variant["max_rounds"])
     fake.reset(spec)
+    switches = {"resume": variant["resume"], "content_call": variant["content_call"],
+                "block_window": variant["block_window"], "parallel": variant["parallel"]}
+    if "dep" in variant:                 # Version 2: nur Streams des Modus v2.2 setzen den Schalter
+        switches["dep"] = variant["dep"]
     body = {"model": "bench-model", "max_tokens": 2048, "messages": spec["request"]["messages"],
-            "de2generator": {"model_endpoint": ENDPOINT, "agent_name": "gateway-bench",
-                             "instantrag": {"resume": variant["resume"], "content_call": variant["content_call"],
-                                            "block_window": variant["block_window"], "parallel": variant["parallel"]}}}
+            "de2generator": {"model_endpoint": ENDPOINT, "agent_name": "gateway-bench", "instantrag": switches}}
     capture = LogCapture()
     logging.getLogger().addHandler(capture)
     started = time.monotonic()
@@ -479,6 +481,12 @@ def evaluate(spec: dict, obs: dict) -> tuple:
         check(any(b.get("round") == block["round"] and b.get("reason") == block["reason"] for b in blocks),
               f"instantrag_block Runde {block['round']} ({block['reason']}) fehlt")
         check(any(b.get("round") == block["round"] for b in of("tool_batch")), f"tool_batch Runde {block['round']} fehlt")
+        if block.get("dependencies"):    # Version 2, §12.7
+            seen = [[(c.get("dep"), c.get("status")) for c in e.get("calls") or []]
+                    for e in of("instantrag_dependencies") if e.get("round") == block["round"]]
+            wanted = [(d["dep"], d["status"]) for d in block["dependencies"]]
+            check(wanted in seen, f"instantrag_dependencies Runde {block['round']}: erwartet {wanted}, "
+                                  f"beobachtet {seen}")
     traced_ids = Counter(e.get("id") for e in of("tool_request"))
     for item in expect["executions"]:
         check(traced_ids[item["id"]] > 0, f"tool_request {item['id']} fehlt")
@@ -556,20 +564,40 @@ def cell(k: int, n: int) -> str:
 
 
 def report(rows: list, groups: dict, digest: str, seconds: float, guard: Guard) -> str:
-    families = sorted({row["family"] for row in rows}, key=lambda name: int(name[1:]))
     lines = [
         "# Gateway-Mikrobenchmark: Ergebnis", "",
         f"Lauf {datetime.now().strftime('%Y-%m-%d %H:%M')}, {len(rows)} Streams, {seconds:.0f} s, offline "
         f"(alle Verbindungen über den Fake; Sperre echter Transporte: {len(guard.tripped)} Versuche).",
         f"Wahrheit: gateway_truth.jsonl, SHA-256 {digest}.",
-        "Zellen: k/n (Wilson-95-%-KI in %). F6.1–F6.5 (zitierte Syntax) gehen nur in die eigene Rate ein.", "",
-        "| Familie | Streams | bestanden | Chunking-Invarianz |", "|---|---|---|---|",
+        "Zellen: k/n (Wilson-95-%-KI in %). F6.1–F6.5 (zitierte Syntax) gehen nur in die eigene Rate ein.",
     ]
-    totals = Counter()
+    for mode in sorted({row["mode"] for row in rows}):
+        lines += ["", f"## Modus {mode}", ""] + _mode_tables([r for r in rows if r["mode"] == mode], groups, mode)
+    failures: dict = {}
+    for row in rows:
+        if not row["bestanden"] and not row["quoted"]:
+            failures.setdefault((row["mode"], row["case"]), []).append(row)
+    lines += ["", f"## Fehlschläge ({sum(len(v) for v in failures.values())} Streams in {len(failures)} Fällen)", ""]
+    for mode, case in sorted(failures, key=lambda k: (k[0], [int(x) if x.isdigit() else x
+                                                             for x in re.split(r"[.\-]", k[1][1:])])):
+        failing = failures[(mode, case)]
+        total = sum(1 for r in rows if r["case"] == case and r["mode"] == mode)
+        notes = Counter(note for r in failing for note in r["notes"])
+        lines.append(f"- **{case}** ({mode}): {len(failing)}/{total} Streams, z. B. `{failing[0]['stream_id']}`")
+        for note, count in notes.most_common(4):
+            lines.append(f"  - {count}× {note[:300]}")
+    return "\n".join(lines) + "\n"
+
+
+def _mode_tables(rows: list, groups: dict, mode: str) -> list:
+    families = sorted({row["family"] for row in rows}, key=lambda name: int(name[1:]))
+    lines = ["| Familie | Streams | bestanden | Chunking-Invarianz |", "|---|---|---|---|"]
     for family in families + ["gesamt"]:
         chosen = [r for r in rows if (family == "gesamt" or r["family"] == family) and not r["quoted"]]
         passed = sum(1 for r in chosen if r["bestanden"])
-        family_groups = [ok for key, ok in groups.items() if family == "gesamt" or key.split(".")[0] == family]
+        family_groups = [ok for key, ok in groups.items()
+                         if (key.endswith("-v22") == (mode == "v2.2"))
+                         and (family == "gesamt" or key.split(".")[0] == family)]
         lines.append(f"| {family} | {len(chosen)} | {cell(passed, len(chosen))} | "
                      f"{cell(sum(family_groups), len(family_groups))} |")
     lines += ["", "| Familie | " + " | ".join(label for _, label in METRICS) + " |",
@@ -587,19 +615,7 @@ def report(rows: list, groups: dict, digest: str, seconds: float, guard: Guard) 
         executed = sum(1 for r in quoted if r["quoted_executed"])
         lines += ["", f"Bekannte Grenze F6.1–F6.5 (zitierte Aufrufsyntax ausgeführt, wie vom Protokoll verlangt): "
                       f"{cell(executed, len(quoted))}."]
-    failures: dict = {}
-    for row in rows:
-        if not row["bestanden"] and not row["quoted"]:
-            failures.setdefault(row["case"], []).append(row)
-    lines += ["", f"## Fehlschläge ({sum(len(v) for v in failures.values())} Streams in {len(failures)} Fällen)", ""]
-    for case in sorted(failures, key=lambda c: [int(x) if x.isdigit() else x for x in re.split(r"[.\-]", c[1:])]):
-        failing = failures[case]
-        total = sum(1 for r in rows if r["case"] == case)
-        notes = Counter(note for r in failing for note in r["notes"])
-        lines.append(f"- **{case}**: {len(failing)}/{total} Streams, z. B. `{failing[0]['stream_id']}`")
-        for note, count in notes.most_common(4):
-            lines.append(f"  - {count}× {note[:300]}")
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 # --- Lauf --------------------------------------------------------------------------------------------------
@@ -624,6 +640,7 @@ def run(specs: list, out_dir: Path, *, say: Callable[[str], None] = print,
                 passed = all(k == n for k, n in metrics.values())
                 quoted_executed = bool(spec["expect"].get("quoted")) and bool(obs["tool_calls"])
                 rows.append({"stream_id": spec["stream_id"], "family": spec["family"], "case": spec["case"],
+                             "mode": spec["variant"].get("dep", "v2.1"),
                              "group": spec["group"], "variant": spec["variant"], "metrics": metrics,
                              "notes": notes, "bestanden": passed, "quoted": bool(spec["expect"].get("quoted")),
                              "quoted_executed": quoted_executed, "seconds": obs["seconds"], "status": obs["status"]})
@@ -639,14 +656,15 @@ def write_outputs(rows: list, groups: dict, digest: str, seconds: float, guard: 
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_path, md_path = out_dir / f"gateway_bench_{stamp}.csv", out_dir / f"gateway_bench_{stamp}.md"
-    fields = ["stream_id", "family", "case", "group", "chunking", "resume", "block_window", "content_call", "parallel",
+    fields = ["stream_id", "mode", "family", "case", "group", "chunking", "resume", "block_window", "content_call", "parallel",
               "max_rounds", "status", "sekunden", "bestanden"] + [f"{key}_{part}" for key, _ in METRICS for part in ("k", "n")] \
         + ["abweichungen"]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fields)
         writer.writeheader()
         for row in rows:
-            record = {"stream_id": row["stream_id"], "family": row["family"], "case": row["case"], "group": row["group"],
+            record = {"stream_id": row["stream_id"], "mode": row["mode"], "family": row["family"], "case": row["case"],
+                      "group": row["group"],
                       **{key: row["variant"][key] for key in ("resume", "block_window", "content_call", "parallel",
                                                               "max_rounds")},
                       "chunking": row["variant"]["chunking"], "status": row["status"],
