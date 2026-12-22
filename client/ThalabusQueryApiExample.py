@@ -32,7 +32,7 @@ Options:
                  (without it, an existing dataset is refused with HTTP 409)
     --rerank     Enable automated reranking (default: off, matching the REST contract)
     --level      Granularity to print: document, chapter or paragraph, or auto
-                 for the fragment's own level (default: document)
+                 for the fragment's own level (default: auto)
     --show-text  Print the fragment text after each line
     --max-chars  Truncate the printed text to this many characters (default: 400)
     --timeout    Max seconds to wait for the job to finish (default: 300)
@@ -253,13 +253,17 @@ def _print_results(contents: List[Dict[str, Any]], level: str, show_text: bool, 
     """
     seen: Dict[str, Dict[str, Any]] = {}
 
-    for content in contents:
+    for index, content in enumerate(contents):
         if not _matches_level(content, level):
             continue
 
-        content_url = content.get("content_url") or content.get("path") or ""
-        if content_url and content_url not in seen:
+        # An entry without any URI is never dropped: it gets a positional key so it is still printed.
+        content_url = content.get("content_url") or content.get("path") or f"<entry {index}>"
+        if content_url not in seen:
             seen[content_url] = content
+
+    if not seen:
+        print(f"No fragment at level '{level}' ({len(contents)} fragments at other levels; try --level auto).", file=sys.stderr)
 
     for content_url, content in seen.items():
         rank = content.get("rank")
@@ -285,8 +289,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help=f"Max wait seconds for the job (default: {DEFAULT_TIMEOUT_SECONDS}).")
     parser.add_argument("--poll", type=float, default=DEFAULT_POLL_SECONDS, help=f"Polling interval seconds (default: {DEFAULT_POLL_SECONDS}).")
     parser.add_argument("--ssl-cert-ignore", action="store_true", help="Ignore TLS certificate problems (hostname mismatch, self-signed certificates).")
-    parser.add_argument("--level", default="document", choices=("auto", "document", "chapter", "paragraph"),
-                        help="Granularity to print: the fragment's own level, or one of the three (default: document).")
+    parser.add_argument("--level", default="auto", choices=("auto", "document", "chapter", "paragraph"),
+                        help="Granularity to print: the fragment's own level, or one of the three (default: auto).")
     parser.add_argument("--show-text", action="store_true", help="Print the fragment text after each line.")
     parser.add_argument("--max-chars", type=int, default=MAX_SNIPPET_CHARS,
                         help=f"Truncate the printed text to this many characters (default: {MAX_SNIPPET_CHARS}).")
