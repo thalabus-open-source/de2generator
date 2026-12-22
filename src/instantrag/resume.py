@@ -23,6 +23,9 @@ from typing import Optional
 
 IM_START = "<|im_start|>"
 CONTINUE_PARAMS = {"continue_final_message": True, "add_generation_prompt": False}
+# Without continue_final_message the partial assistant turn is followed by this user message,
+# for backends whose chat encoding refuses a request that ends on an assistant message.
+CONTINUE_USER_MESSAGE = "Please continue your reasoning"
 
 
 @dataclass(frozen=True)
@@ -114,10 +117,13 @@ def build_resume_request(request_data: dict, messages: list, prefix: ResumePrefi
     """Copy of the original request: ``messages`` plus the partial assistant turn.
 
     ``continue_final`` adds continue_final_message=true and add_generation_prompt=false
-    (vLLM). Thinking stays as the client asked for it.
+    (vLLM); without it a user message (CONTINUE_USER_MESSAGE) follows the partial assistant turn.
+    Thinking stays as the client asked for it.
     """
     request = dict(request_data)
     request["messages"] = list(messages) + [partial_assistant(prefix, prefill)]
+    if not continue_final:
+        request["messages"].append({"role": "user", "content": CONTINUE_USER_MESSAGE})
     if isinstance(request.get("chat_template_kwargs"), dict):
         request["chat_template_kwargs"] = dict(request["chat_template_kwargs"])
     for key in CONTINUE_PARAMS:

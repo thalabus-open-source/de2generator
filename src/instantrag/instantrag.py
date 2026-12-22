@@ -151,8 +151,9 @@ def prefill_mode() -> str:
 
 
 def continue_final() -> bool:
-    """Send continue_final_message=true and add_generation_prompt=false (default on)."""
-    return _choice(CONTINUE_FINAL_ENV, ("1", "0", "true", "false", "on", "off"), "1") in ("1", "true", "on")
+    """Send continue_final_message=true and add_generation_prompt=false (vLLM); default off:
+    a user message 'Please continue your reasoning' follows the partial assistant turn instead."""
+    return _choice(CONTINUE_FINAL_ENV, ("1", "0", "true", "false", "on", "off"), "0") in ("1", "true", "on")
 
 
 def cut_mode() -> str:
@@ -163,9 +164,10 @@ def cut_mode() -> str:
 
 def content_call_mode() -> str:
     """A call found in the content (after the thinking phase), with INSTANTRAG_RESUME=continue:
-    'restart' (default; continuing after the model's own visible tag ended in the hold message),
-    'into_think' (content part moved into the open think) or 'as_content' (after a closed think)."""
-    return _choice(CONTENT_CALL_ENV, CONTENT_CALL_MODES, "restart")
+    'into_think' (default; content part moved into the open think, so the model continues its
+    reasoning), 'as_content' (after a closed think) or 'restart' (results as a user message;
+    continuing after the model's own visible tag ended in the hold message in the 2026-12-07 runs)."""
+    return _choice(CONTENT_CALL_ENV, CONTENT_CALL_MODES, "into_think")
 
 
 def dep_mode() -> str:

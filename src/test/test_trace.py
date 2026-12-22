@@ -162,7 +162,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     assert ends[0]["deltas"]["content"] == 0 and ends[0]["deltas"]["reasoning"] >= 2
     (settings,) = [e for e in events if e["event"] == "instantrag_settings"]
     assert {k: settings[k] for k in ("resume", "block_window", "parallel", "content_call")} == {
-        "resume": "restart", "block_window": 200, "parallel": True, "content_call": "restart"}
+        "resume": "restart", "block_window": 200, "parallel": True, "content_call": "into_think"}
     assert events.index(settings) < events.index(requests[0]), "the condition comes first"
 
     # Cards with their character ranges; the call is collected from the stream (section 11.2)

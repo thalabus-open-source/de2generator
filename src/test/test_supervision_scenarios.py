@@ -481,7 +481,10 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                     _, _, requests, _ = await self._run(
                         [[reasoning(f"{before}{self.BOB_CALL} now.", tokens=20, reasoning_tokens=20)],
                          [content(ANSWER), finish(30)]])
-                self.assertEqual(requests[1]["messages"][-1], expected)
+                self.assertEqual(requests[1]["messages"][-1 - (not with_params)], expected)
+                if not with_params:
+                    self.assertEqual(requests[1]["messages"][-1],
+                                     {"role": "user", "content": "Please continue your reasoning"})
                 self.assertEqual("continue_final_message" in requests[1], with_params)
 
     async def test_continue_starts_the_stream_in_think_only_when_think_stays_open(self) -> None:

@@ -85,6 +85,8 @@ def test_resume_request_adds_the_turn_and_the_switch():
 
     plain = build_resume_request(original, original["messages"], prefix, continue_final=False)
     assert "continue_final_message" not in plain and "add_generation_prompt" not in plain
+    assert [m["role"] for m in plain["messages"]] == ["user", "assistant", "user"]
+    assert plain["messages"][-1]["content"] == "Please continue your reasoning"
 
 
 # ── switches ─────────────────────────────────────────────────────────────────
@@ -94,23 +96,23 @@ def test_switch_defaults(monkeypatch):
     for name in ("INSTANTRAG_RESUME", "INSTANTRAG_PREFILL", "INSTANTRAG_CONTINUE_FINAL", "INSTANTRAG_CUT",
                  "INSTANTRAG_CONTENT_CALL"):
         monkeypatch.delenv(name, raising=False)
-    assert instantrag_module.content_call_mode() == "restart"
+    assert instantrag_module.content_call_mode() == "into_think"
     assert instantrag_module.resume_mode() == "continue"
     assert instantrag_module.prefill_mode() == "think_content"
-    assert instantrag_module.continue_final() is True
+    assert instantrag_module.continue_final() is False
     assert instantrag_module.cut_mode() == "keep_call"
 
 
 def test_switch_values(monkeypatch):
     monkeypatch.setenv("INSTANTRAG_RESUME", " Restart ")
     monkeypatch.setenv("INSTANTRAG_PREFILL", "reasoning_field")
-    monkeypatch.setenv("INSTANTRAG_CONTINUE_FINAL", "0")
+    monkeypatch.setenv("INSTANTRAG_CONTINUE_FINAL", "1")
     monkeypatch.setenv("INSTANTRAG_CUT", "replace_call")
     monkeypatch.setenv("INSTANTRAG_CONTENT_CALL", "into_think")
     assert instantrag_module.content_call_mode() == "into_think"
     assert instantrag_module.resume_mode() == "restart"
     assert instantrag_module.prefill_mode() == "reasoning_field"
-    assert instantrag_module.continue_final() is False
+    assert instantrag_module.continue_final() is True
     assert instantrag_module.cut_mode() == "replace_call"
 
 

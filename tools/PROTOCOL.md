@@ -281,9 +281,13 @@ Unterschiede zu V1 auf einen Blick:
 3. Er vergibt IDs (11.3), führt alle neuen Aufrufe des Blocks gleichzeitig aus (11.4) und baut die
    nächste Anfrage einer Runde:
    - Fortsetzung (`INSTANTRAG_RESUME=continue`, Standard): `[system, user, assistant(partiell)]`;
-     die Assistant-Nachricht ist der Präfix (11.6) und endet im offenen Reasoning.
+     die Assistant-Nachricht ist der Präfix (11.6) und endet im offenen Reasoning. Mit
+     `INSTANTRAG_CONTINUE_FINAL=1` gehen `continue_final_message=true` und
+     `add_generation_prompt=false` mit (vLLM); Standard ist `0`: Es folgt eine User-Nachricht
+     „Please continue your reasoning“, für Backends, die eine Anfrage mit einer Assistant-Nachricht
+     am Ende ablehnen (Qwen4 über LiteLLM: HTTP 400).
    - Neustart (`INSTANTRAG_RESUME=restart`, und für einen Block in der sichtbaren Antwort mit
-     `INSTANTRAG_CONTENT_CALL=restart`, Standard): die ursprünglichen Nachrichten plus eine
+     `INSTANTRAG_CONTENT_CALL=restart`): die ursprünglichen Nachrichten plus eine
      User-Nachricht mit allen Ergebnissen der Anfrage (11.5).
 4. Schritte 2–3 wiederholen sich, bis ein Stream ohne neuen Aufruf endet oder die Rundengrenze
    erreicht ist (11.8). Runden belegen keinen Recovery-Versuch; sie zählen in `instantrag_rounds`.
@@ -588,7 +592,8 @@ Präzisierung widerspricht, gilt die Präzisierung (ausdrücklich bei Q3, Q10, Q
     `</RESULTS>` oder ein Ergebniselement ohne `<RESULTS>` zählen nur als Erwähnung: kein Schnitt,
     kein Blockende. Das Ereignis `instantrag_forged` ist nur für `<RESULTS` vorgeschrieben.
 11. **Q11 Präfix bei einem Block in der sichtbaren Antwort (präzisiert §11.6, §11.10).** Gemäß der
-    Design-Entscheidung vom 2026-12-07: Bei `INSTANTRAG_CONTENT_CALL=restart` (Standard) folgt die
+    Design-Entscheidung vom 2026-12-07 (Standard seit 2026-12-22: `into_think`, weil Qwen4 sein
+    Reasoning in der sichtbaren Antwort schreibt): Bei `INSTANTRAG_CONTENT_CALL=restart` folgt die
     Neustart-Form. Sonst enthält die Assistant-Nachricht das ganze Reasoning und den Antworttext
     bis einschließlich des letzten Aufrufs, dann einen Zeilenumbruch, `<RESULTS>…</RESULTS>` und
     einen Zeilenumbruch.
