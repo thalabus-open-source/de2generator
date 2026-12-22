@@ -104,7 +104,7 @@ def chain(monkeypatch, tmp_path):
 
 def ask(client: TestClient) -> httpx.Response:
     body = {
-        "model": "qwen-3.5-35b", "max_tokens": 2048,
+        "model": "qwen-4.0-35b", "max_tokens": 2048,
         "messages": [{"role": "system", "content": "You answer questions about the books."},
                      {"role": "user", "content": "Where does Bob the Cat live?"}],
         "de2generator": {"model_endpoint": f"https://{GATEWAY_HOST}", "agent_name": "trace-test",

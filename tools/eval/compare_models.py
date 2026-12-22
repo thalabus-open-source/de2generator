@@ -1,6 +1,6 @@
 r"""Modellvergleich beim InstantRAG-Instruction-Following über de²generator.
 
-Anfrage von t2b: qwen-3.5-35b gegen inkling-2-mini. Das Skript schickt die Fragen Q1–Q5 an
+Anfrage von t2b: qwen-4.0-35b gegen inkling-2-mini. Das Skript schickt die Fragen Q1–Q5 an
 de²generator (Modus „chat“, Server mit --instantrag), je Frage beide Modelle direkt
 hintereinander in wechselnder Reihenfolge, und schreibt pro Anfrage eine JSONL-Zeile nach
 tools/eval/results/ (nicht versioniert). Am Ende steht eine Auswertungstabelle.
@@ -67,7 +67,7 @@ PROMPTS = {
     "P0": ROOT / "test" / "system_prompt.txt",
     "P1": ROOT / "prompts" / "system_v1_neutral.xml",
 }
-MODELS = ("qwen-3.5-35b", "inkling-2-mini")
+MODELS = ("qwen-4.0-35b", "inkling-2-mini")
 RUNS = 3
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 AGENT_NAME = "eval-compare-models"

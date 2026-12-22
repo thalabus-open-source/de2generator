@@ -58,7 +58,7 @@ def test_reihenfolge_ist_verschraenkt():
     for (run_a, q_a, m_a), (run_b, q_b, m_b) in pairs:
         assert (run_a, q_a) == (run_b, q_b) and {m_a, m_b} == set(cm.MODELS)
     starts = [pair[0][2] for pair in pairs]
-    assert starts[:5] == ["qwen-3.5-35b", "inkling-2-mini"] * 2 + ["qwen-3.5-35b"]
+    assert starts[:5] == ["qwen-4.0-35b", "inkling-2-mini"] * 2 + ["qwen-4.0-35b"]
     assert starts[5] == "inkling-2-mini", "im zweiten Lauf beginnt Q1 mit dem anderen Modell"
 
 

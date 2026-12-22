@@ -88,7 +88,7 @@ ROUTES = ("tools", "cli")
 # 4xx, nach denen weitere Anfragen an dasselbe Modell nichts messen würden
 MODEL_REJECTED_RE = re.compile(r"invalid model|model not found|does not exist|no such model", re.I)
 
-MODELS = ("qwen-3.5-35b", "inkling-2-mini")
+MODELS = ("qwen-4.0-35b", "inkling-2-mini")
 VARIANTS = ("V0", "V1", "V2", "V3", "V4")
 TESTS = ("T1", "T2", "T2B", "T3A", "T3B", "T3C")
 DEFAULT_TESTS = ("T1", "T2")  # T2B und T3 nur auf Anforderung (--tests …)

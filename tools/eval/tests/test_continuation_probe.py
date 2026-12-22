@@ -252,19 +252,19 @@ def test_5xx_setzt_nur_das_modell_aus(cases, tmp_path):
     code, records, printed, _ = run(cases, gateway, tmp_path)
     assert code == cp.EXIT_OK
     assert sum(1 for r in records if r["model"] == "inkling-2-mini") == 1
-    assert sum(1 for r in records if r["model"] == "qwen-3.5-35b") == 10
+    assert sum(1 for r in records if r["model"] == "qwen-4.0-35b") == 10
     assert any("übersprungen" in line for line in printed)
 
 
 def test_unbekanntes_modell_setzt_modell_aus(cases, tmp_path):
     def respond(body):
-        if body["model"] == "qwen-3.5-35b":
-            return httpx.Response(400, json={"error": {"message": "Invalid model name passed in model=qwen-3.5-35b"}})
+        if body["model"] == "qwen-4.0-35b":
+            return httpx.Response(400, json={"error": {"message": "Invalid model name passed in model=qwen-4.0-35b"}})
         return ok_stream(body)
 
     gateway = Gateway(respond)
     _, records, _, _ = run(cases, gateway, tmp_path)
-    assert sum(1 for r in records if r["model"] == "qwen-3.5-35b") == 1
+    assert sum(1 for r in records if r["model"] == "qwen-4.0-35b") == 1
     assert sum(1 for r in records if r["model"] == "inkling-2-mini") == 10
 
 
@@ -319,12 +319,12 @@ def test_auth_und_limit_stoppen_alles(cases, tmp_path, status):
 
 def test_transportfehler_setzt_modell_aus(cases, tmp_path):
     def respond(body):
-        if body["model"] == "qwen-3.5-35b":
+        if body["model"] == "qwen-4.0-35b":
             raise httpx.ConnectError("boom")
         return ok_stream(body)
 
     _, records, _, _ = run(cases, Gateway(respond), tmp_path)
-    failed = [r for r in records if r["model"] == "qwen-3.5-35b"]
+    failed = [r for r in records if r["model"] == "qwen-4.0-35b"]
     assert len(failed) == 1 and failed[0]["http_status"] is None
     assert "ConnectError" in failed[0]["error"]
 
