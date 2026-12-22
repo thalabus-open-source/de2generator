@@ -89,8 +89,8 @@ def test_hand_case_dependency_graph_v22(specs):
     (following,) = expect["next_requests"]
     assert following["messages"][-1]["content"] == (
         '<think>\nI must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then '
-        '<ADD x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><MUL id="mul-1" dep="1">120</MUL> '
-        '<MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>\n')
+        '<ADD x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><MUL id="1">120</MUL> '
+        '<MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>\n')
     assert expect["blocks"][0]["dependencies"] == [{"dep": 3, "status": "resolved"}]
     old = specs["F15.1-fix1-continue-w200-restart-p1-r4"]["expect"]
     assert [call for block in old["blocks"] for call in block["calls"]] == ['<MUL x1="10" x2="12"/>',

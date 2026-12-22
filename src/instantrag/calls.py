@@ -36,6 +36,8 @@ MAX_CALLS_PER_BLOCK = 4            # new calls per block (section 11.3)
 MAX_CALLS_PER_BLOCK_V22 = 8        # in mode v2.2 (section 12.4, D8)
 # A dependency reference of mode v2.2 (section 12.2): the complete value <DEP-n>, n from 1
 DEP_REFERENCE_RE = re.compile(r"<DEP-([1-9][0-9]*)>")
+# The id an ADD or MUL call carries in mode v2.2: its own call number
+CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 MAX_RAG_SECTIONS = 2               # section 6
 
 # A tool tag: name, then anything but angle brackets (or a literal <DEP>), then "/>". Loose on
@@ -81,6 +83,7 @@ class FoundCall:
     end: int
     arguments: Optional[tuple[tuple[str, str], ...]]  # None: broken attribute syntax
     problem: str = ""   # "", "malformed", "id_with_arguments" or "bare" (no arguments, a placeholder)
+    call_id: str = ""   # mode v2.2: the id the model wrote on an ADD or MUL call; echoed in its result
 
     @property
     def args(self) -> dict[str, str]:
@@ -107,7 +110,12 @@ def find_calls(text: str, base: int = 0, mode: str = "v2.1") -> list[FoundCall]:
             elif set(arguments) == {"id"}:
                 continue  # a reference: never executed
             elif "id" in arguments:
-                calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs), "id_with_arguments"))
+                if v22 and name in ARITHMETIC_TOOLS and CALL_NUMBER_RE.fullmatch(arguments["id"]):
+                    # The id the model writes is not an argument; the result echoes it
+                    own = tuple(pair for pair in pairs if pair[0] != "id")
+                    calls.append(FoundCall(name, match.group(0), start, end, own, "", arguments["id"]))
+                else:
+                    calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs), "id_with_arguments"))
             else:
                 calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs)))
         elif _PLACEHOLDER_VALUE.fullmatch(body):  # "<RAG …/>", "<ADD .../>": a placeholder (11.13 Q1)
@@ -218,9 +226,10 @@ def results_line(elements: list[str]) -> str:
     return "<RESULTS>" + " ".join(elements) + "</RESULTS>"
 
 
-def with_dep(element: str, number: int) -> str:
-    """The element with its dependency number right after the id (section 12.5)."""
-    return re.sub(r'^(<[A-Z]+ id="[^"]*")', lambda m: f'{m.group(1)} dep="{number}"', element, count=1)
+def with_call_id(element: str, call_id: str) -> str:
+    """The element as shown in mode v2.2 (section 12.5): an ADD or MUL element carries the id of
+    its call; a RAG element keeps its own id."""
+    return re.sub(r'^<(ADD|MUL) id="[^"]*"', lambda m: f'<{m.group(1)} id="{call_id}"', element, count=1)
 
 
 # --- arithmetic as tools/service.py (for the mock backend) ---------------------------------------
@@ -356,10 +365,11 @@ class DepEntry:
     ok: bool
     roots: list = field(default_factory=list)
     round: int = 0
+    call_id: str = ""            # the id written on the call; the call number when it wrote none
 
     @property
     def shown(self) -> str:
-        return with_dep(self.element, self.number)
+        return with_call_id(self.element, self.call_id or str(self.number))
 
 
 @dataclass
@@ -668,7 +678,7 @@ class CallRegistry:
         shown = []
         for item, outcome in zip(plan.items, outcomes):
             entry = DepEntry(item.number, item.counter, outcome.tool_id, outcome.element, outcome.value,
-                             outcome.ok, list(outcome.roots), self.round)
+                             outcome.ok, list(outcome.roots), self.round, item.call.call_id)
             self.dep_entries.append(entry)
             self._dep_by_number[(item.counter, item.number)] = entry
             if outcome.executed and outcome.ok:          # only results are reused (11.13 Q3)

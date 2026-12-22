@@ -107,14 +107,13 @@ def results_line(elements: list) -> str:
 
 
 def mask_errors(text: str) -> str:
-    """Fehlertexte vor dem Vergleich ausblenden (Q2: nur der Code ist verbindlich); auch mit dep."""
-    return re.sub(r'(<([A-Z]+) id="[^"]*"(?: dep="[^"]*")? error="[^"]*">)[^<]*(</\2>)', rf"\g<1>{MASK}\g<3>",
-                  text)
+    """Fehlertexte vor dem Vergleich ausblenden (Q2: nur der Code ist verbindlich)."""
+    return re.sub(r'(<([A-Z]+) id="[^"]*" error="[^"]*">)[^<]*(</\2>)', rf"\g<1>{MASK}\g<3>", text)
 
 
-def with_dep(element: str, number: int) -> str:
-    """§12.5: das Attribut dep direkt nach id."""
-    return re.sub(r'^(<[A-Z]+ id="[^"]*")', lambda m: f'{m.group(1)} dep="{number}"', element, count=1)
+def with_call_id(element: str, number: int) -> str:
+    """§12.5: ADD/MUL tragen die Nummer ihres Aufrufs als id (kein dep); RAG behält die eigene id."""
+    return re.sub(r'^<(ADD|MUL) id="[^"]*"', lambda m: f'<{m.group(1)} id="{number}"', element, count=1)
 
 
 def value_kind(value: str) -> str:
@@ -508,7 +507,7 @@ class Request:
         for item, outcome in zip(items, outcomes):
             self.dep_by_number[(item["counter"], item["number"])] = {
                 "ok": outcome["ok"], "value": outcome["value"], "roots": outcome["roots"]}
-            shown = with_dep(outcome["element"], item["number"])
+            shown = with_call_id(outcome["element"], item["number"])
             self.dep_list.append(shown)
             line.append(shown)
             if item["refs"]:
@@ -525,12 +524,20 @@ class Request:
             result[name] = values[int(match.group(1))] if match else value
         return result
 
+    def _repeat(self, source: dict, name: str, shown_id: str) -> dict:
+        """Ein Aufruf, der einem früheren im Block gleicht: gleiches Ergebnis. Ein Fehler erscheint unter
+        der id des Wiederholers noch einmal als Fehlerelement (§12.5)."""
+        if not source["ok"]:
+            self.expect["errors"].append({"id": shown_id, "name": name, "code": source["status"]})
+        return dict(source)
+
     def _settle_v22(self, items: list, index: int, owners: dict, runtime: dict, new_cache: dict,
                     outcome_of) -> dict:
         item = items[index]
         name = item["found"].name
+        shown_id = str(item["number"]) if name in ("ADD", "MUL") else item["id"]   # id im Fehlerelement (§12.5)
         if item["kind"] == "error":
-            self.expect["errors"].append({"id": item["id"], "name": name, "code": item["code"]})
+            self.expect["errors"].append({"id": shown_id, "name": name, "code": item["code"]})
             return {"id": item["id"], "element": error_element(name, item["id"], item["code"]), "value": None,
                     "ok": False, "roots": item["roots"], "status": item["code"]}
         if item["kind"] == "cached":
@@ -540,13 +547,13 @@ class Request:
         if item["kind"] == "dup":
             source = outcome_of(item["source"])
             self.expect["cached"].append(source["id"])
-            return dict(source)
+            return self._repeat(source, name, shown_id)
         key, arguments = item["key"], item["args"]
         if item["kind"] == "pending":
             inputs = {n: outcome_of(j) for n, j in item["waits"].items()}
             failed = sorted({root for outcome in inputs.values() if not outcome["ok"] for root in outcome["roots"]})
             if failed:
-                self.expect["errors"].append({"id": item["id"], "name": name, "code": "dep_value_error"})
+                self.expect["errors"].append({"id": shown_id, "name": name, "code": "dep_value_error"})
                 return {"id": item["id"], "element": error_element(name, item["id"], "dep_value_error"),
                         "value": None, "ok": False, "roots": failed, "status": "dep_value_error"}
             values = dict(item["values"])
@@ -557,14 +564,17 @@ class Request:
             if owner is not None and owner != index:
                 source = outcome_of(owner)
                 self.expect["cached"].append(source["id"])
-                return dict(source)
+                return self._repeat(source, name, shown_id)
             if key in self.cache:
                 entry = self.cache[key]
                 self.expect["cached"].append(entry.tool_id)
                 return {"id": entry.tool_id, "element": entry.element, "value": entry.number, "ok": True,
                         "roots": [], "status": "resolved"}
             runtime[key] = index
+        before = len(self.expect["errors"])
         entry = self._execute(name, item["id"], arguments)
+        for error in self.expect["errors"][before:]:
+            error["id"] = shown_id
         if entry.success:
             new_cache[key] = entry
         code = error_code(entry.element)

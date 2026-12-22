@@ -73,7 +73,7 @@ def test_an_open_call_may_hold_a_reference_in_v22(text, v21, v22):
 # ── numbering and planning (sections 12.3, 12.4, 12.6) ───────────────────────
 
 from instantrag.calls import (  # noqa: E402
-    CallRegistry, DepOutcome, compute, error_element, value_element, with_dep,
+    CallRegistry, DepOutcome, compute, error_element, value_element, with_call_id,
 )
 
 
@@ -122,15 +122,23 @@ def test_references_wait_for_calls_of_the_block_and_take_earlier_values():
     assert (later.number, later.kind, later.arguments) == (3, "execute", {"x1": "120", "x2": "63"})
 
 
-def test_elements_carry_the_number_and_a_repeat_has_its_own():
-    """12.5: dep right after id; one element per number, a repeat with id and value of the first."""
+def test_elements_echo_the_written_id_and_a_repeat_has_its_own():
+    """12.5: no dep; the element carries the id the call wrote (its number when it wrote none)."""
     registry = CallRegistry("v2.2")
-    assert finish_locally(registry, plan_v22(registry, '<ADD x1="1" x2="2"/>')) == ['<ADD id="add-1" dep="1">3</ADD>']
-    line = finish_locally(registry, plan_v22(registry, '<ADD x1="1" x2="2"/> <MUL x1="<DEP-2>" x2="3"/>'))
-    assert line == ['<ADD id="add-1" dep="2">3</ADD>', '<MUL id="mul-1" dep="3">9</MUL>']
-    assert registry.all_results_line() == ('<RESULTS><ADD id="add-1" dep="1">3</ADD> '
-                                           '<ADD id="add-1" dep="2">3</ADD> <MUL id="mul-1" dep="3">9</MUL></RESULTS>')
-    assert with_dep('<RAG id="rag-1" source="s">t</RAG>', 4) == '<RAG id="rag-1" dep="4" source="s">t</RAG>'
+    assert finish_locally(registry, plan_v22(registry, '<ADD id="1" x1="1" x2="2"/>')) == ['<ADD id="1">3</ADD>']
+    line = finish_locally(registry, plan_v22(registry, '<ADD id="2" x1="1" x2="2"/> <MUL x1="<DEP-2>" x2="3"/>'))
+    assert line == ['<ADD id="2">3</ADD>', '<MUL id="3">9</MUL>']
+    assert registry.all_results_line() == '<RESULTS><ADD id="1">3</ADD> <ADD id="2">3</ADD> <MUL id="3">9</MUL></RESULTS>'
+    assert with_call_id('<RAG id="rag-1" source="s">t</RAG>', "4") == '<RAG id="rag-1" source="s">t</RAG>'
+
+
+def test_a_numeric_id_on_arithmetic_calls_is_accepted_only_in_v22():
+    call = '<MUL id="7" x1="2" x2="3"/>'
+    (found,) = find_calls(call, mode="v2.2")
+    assert (found.problem, found.call_id, found.args) == ("", "7", {"x1": "2", "x2": "3"})
+    assert find_calls(call)[0].problem == "id_with_arguments"
+    for bad in ('<MUL id="mul-1" x1="2" x2="3"/>', '<RAG id="1" domain="d" query="q"/>'):
+        assert find_calls(bad, mode="v2.2")[0].problem == "id_with_arguments"
 
 
 def test_identity_after_substitution_by_value():
@@ -254,8 +262,8 @@ def run_v22(registry: CallRegistry, text: str, **options) -> execution.BlockOutc
 def test_the_sum_of_two_products_runs_as_a_graph(service, recorder):
     """12.4: both MUL at once, the ADD after both, with 120 and 63 set in by the proxy."""
     outcome = run_v22(CallRegistry("v2.2"), f"{TWO_PRODUCTS} {SUM}")
-    assert outcome.line == ('<RESULTS><MUL id="mul-1" dep="1">120</MUL> <MUL id="mul-2" dep="2">63</MUL> '
-                            '<ADD id="add-1" dep="3">183</ADD></RESULTS>')
+    assert outcome.line == ('<RESULTS><MUL id="1">120</MUL> <MUL id="2">63</MUL> '
+                            '<ADD id="3">183</ADD></RESULTS>')
     starts = {entry[1] + str(entry[2]["x1"]): entry[3] for entry in service["log"] if entry[0] == "start"}
     ends = {entry[1] + str(entry[2]["x1"]): entry[3] for entry in service["log"] if entry[0] == "end"}
     assert max(starts["MUL10"], starts["MUL7"]) < min(ends["MUL10"], ends["MUL7"]), "the products run at once"
@@ -269,7 +277,7 @@ def test_the_sum_of_two_products_runs_as_a_graph(service, recorder):
 
 def test_a_chain_of_three_levels_and_serial_order(service, recorder):
     outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>', parallel=False)
-    assert outcome.elements[-1] == '<MUL id="mul-3" dep="4">549</MUL>'
+    assert outcome.elements[-1] == '<MUL id="4">549</MUL>'
     order = [(entry[1], entry[2]["x1"]) for entry in service["log"] if entry[0] == "start"]
     assert order == [("MUL", "10"), ("MUL", "7"), ("ADD", "120"), ("MUL", "183")], "PARALLEL=0: text order"
 
@@ -279,8 +287,8 @@ def test_a_failed_input_stops_the_chain_and_names_its_cause(service, recorder):
     service["fail"].add(("MUL", "10", "12"))
     outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>')
     assert outcome.elements[2:] == [
-        '<ADD id="add-1" dep="3" error="dep_value_error">DEP-1 failed (tool_unavailable)</ADD>',
-        '<MUL id="mul-3" dep="4" error="dep_value_error">DEP-1 failed (tool_unavailable)</MUL>']
+        '<ADD id="3" error="dep_value_error">DEP-1 failed (tool_unavailable)</ADD>',
+        '<MUL id="4" error="dep_value_error">DEP-1 failed (tool_unavailable)</MUL>']
     assert [entry[1] for entry in service["log"] if entry[0] == "start"] == ["MUL", "MUL"]
     statuses = [call["status"] for call in recorder.of("instantrag_dependencies")[0]["calls"]]
     assert statuses == ["dep_value_error", "dep_value_error"]
@@ -292,8 +300,7 @@ def test_identical_after_substitution_takes_the_existing_id(service, recorder):
     registry = CallRegistry("v2.2")
     run_v22(registry, '<ADD x1="8" x2="1"/> <ADD x1="4" x2="4"/>')
     outcome = run_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="<DEP-3>" x2="1"/> <ADD x1="6" x2="6"/>')
-    assert outcome.elements == ['<MUL id="mul-1" dep="3">8</MUL>', '<ADD id="add-1" dep="4">9</ADD>',
-                                '<ADD id="add-4" dep="5">12</ADD>']
+    assert outcome.elements == ['<MUL id="3">8</MUL>', '<ADD id="4">9</ADD>', '<ADD id="5">12</ADD>']
     assert ("ADD", {"x1": "8", "x2": "1"}) not in [(e[1], e[2]) for e in service["log"][4:] if e[0] == "start"]
     cached = [r["id"] for r in recorder.of("tool_response") if r.get("cached")]
     assert cached == ["add-1"]
@@ -304,7 +311,7 @@ def test_two_pending_calls_that_become_identical_run_once_in_text_order(service,
     service["delay"][("MUL", "2", "4")] = 0.2           # the first ADD's input is the slow one
     outcome = run_v22(CallRegistry("v2.2"), '<MUL x1="2" x2="4"/> <MUL x1="4" x2="2"/> '
                                             '<ADD x1="<DEP-1>" x2="1"/> <ADD x1="<DEP-2>" x2="1"/>')
-    assert outcome.elements[2:] == ['<ADD id="add-1" dep="3">9</ADD>', '<ADD id="add-1" dep="4">9</ADD>']
+    assert outcome.elements[2:] == ['<ADD id="3">9</ADD>', '<ADD id="4">9</ADD>']
     assert [e[2] for e in service["log"] if e[0] == "start" and e[1] == "ADD"] == [{"x1": "8", "x2": "1"}]
 
 
@@ -312,6 +319,6 @@ def test_v22_blocks_with_the_mock_backend_and_round_two_values():
     registry = CallRegistry("v2.2")
     run_v22(registry, TWO_PRODUCTS, backend="mock")
     outcome = run_v22(registry, SUM, backend="mock")
-    assert outcome.line == '<RESULTS><ADD id="add-1" dep="3">183</ADD></RESULTS>'
-    assert registry.all_results_line() == ('<RESULTS><MUL id="mul-1" dep="1">120</MUL> '
-                                           '<MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>')
+    assert outcome.line == '<RESULTS><ADD id="3">183</ADD></RESULTS>'
+    assert registry.all_results_line() == ('<RESULTS><MUL id="1">120</MUL> '
+                                           '<MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>')

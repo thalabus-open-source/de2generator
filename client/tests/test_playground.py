@@ -53,7 +53,7 @@ def setup(monkeypatch, tmp_path):
 def ask(client: TestClient, **overrides) -> httpx.Response:
     """Frage mit P0 so, wie der Browser sie schickt (Prompt-Text aus /api/prompt)."""
     p0 = client.get("/api/prompt", params={"name": "P0"}).json()
-    body = {"model": "qwen-3.5-35b", "prompt_name": "P0", "prompt_text": p0["text"], "question": QUESTION}
+    body = {"model": "qwen-4.0-35b", "prompt_name": "P0", "prompt_text": p0["text"], "question": QUESTION}
     return client.post("/api/ask", json={**body, **overrides})
 
 
@@ -66,7 +66,7 @@ def test_request_wie_test_cli_bis_auf_agent_name(setup):
     assert ask(client).status_code == 200
     config = cli.load_config(cm.CLI_CONFIG)
     exit_code, _ = cli.request_completion(config["de2generator_endpoint"], config["llm_endpoint"], config["token"],
-                                          "qwen-3.5-35b", cli.load_system_prompt(), QUESTION)
+                                          "qwen-4.0-35b", cli.load_system_prompt(), QUESTION)
     assert exit_code == 0
     ours_post, cli_post = fake.posts
     ours, theirs = json.loads(ours_post.content), json.loads(cli_post.content)
@@ -120,7 +120,7 @@ def test_kein_token_und_kein_gateway_im_browser_und_in_dateien(setup):
 def test_fremder_origin_und_host_werden_abgewiesen(setup):
     fake, client, _ = setup
     p0 = client.get("/api/prompt", params={"name": "P0"}).json()
-    body = {"model": "qwen-3.5-35b", "prompt_name": "P0", "prompt_text": p0["text"], "question": QUESTION}
+    body = {"model": "qwen-4.0-35b", "prompt_name": "P0", "prompt_text": p0["text"], "question": QUESTION}
     assert client.post("/api/ask", json=body, headers={"Origin": "http://evil.example"}).status_code == 403
     assert client.get("/api/config", headers={"Host": "evil.example:8360"}).status_code == 403
     assert fake.posts == []
@@ -146,6 +146,7 @@ def test_config_prompts_status_und_seite(setup):
     assert names[:2] == ["P0", "P1"] and "prompts/system_v1.xml" in names
     assert "prompts/system_v1_neutral.xml" not in names, "P1 nicht doppelt"
     assert config["ui_url"] == f"{DE2_URL}/ui" and config["agent_name"] == "d2g-playground"
+    assert config["default_model"] in config["models"], "das Standardmodell steht in der Auswahl"
     assert client.get("/api/prompt", params={"name": "../test/config.json"}).status_code == 404
     assert client.get("/api/status").json()["de2generator"] is True
     fake.refuse = True

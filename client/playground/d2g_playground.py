@@ -118,7 +118,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
     def settings():
         """Was der Browser braucht; Token und Gateway-Adresse gehören nicht dazu."""
         return {
-            "models": list(cm.MODELS),
+            "models": list(dc.MODELS),
             "default_model": dc.DEFAULT_MODEL,
             "prompts": [{"name": name, "file": dc.shown_path(path)} for name, path in prompt_choices().items()],
             "default_prompt": dc.DEFAULT_PROMPT,

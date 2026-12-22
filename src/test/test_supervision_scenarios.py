@@ -944,8 +944,9 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._content_of(response), "27")
 
     PRODUCTS = 'I must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then <ADD x1="<DEP-1>" x2="<DEP-2>"/>'
-    GRAPH_RESULTS = ('<RESULTS><MUL id="mul-1" dep="1">120</MUL> <MUL id="mul-2" dep="2">63</MUL> '
-                     '<ADD id="add-1" dep="3">183</ADD></RESULTS>')
+    GRAPH_RESULTS = '<RESULTS><MUL id="1">120</MUL> <MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>'
+    PRODUCTS_V22 = ('I must obtain <MUL id="1" x1="10" x2="12"/> and <MUL id="2" x1="7" x2="9"/>, '
+                    'then <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>')
 
     async def test_v22_runs_a_block_with_references_in_two_model_requests(self) -> None:
         """PROTOCOL.md 12.4 (the goal of V2.2): (10*12)+(7*9) in one block; the proxy runs both
@@ -953,10 +954,10 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self._rounds_mode(INSTANTRAG_DEP="v2.2")
         events = self._trace_events()
         response, session, requests, _ = await self._run(
-            [[reasoning(self.PRODUCTS + ".", tokens=40, reasoning_tokens=40), content(self.HOLD)],
+            [[reasoning(self.PRODUCTS_V22 + ".", tokens=40, reasoning_tokens=40), content(self.HOLD)],
              [reasoning(" The sum is 183.", tokens=10, reasoning_tokens=10), content("183"), finish(20, 10)]])
         self.assertEqual(len(requests), 2)
-        self.assertEqual(self._assistant(requests[1]), "<think>\n" + self.PRODUCTS + "\n" + self.GRAPH_RESULTS + "\n")
+        self.assertEqual(self._assistant(requests[1]), "<think>\n" + self.PRODUCTS_V22 + "\n" + self.GRAPH_RESULTS + "\n")
         self.assertEqual((self._content_of(response), session.instantrag_rounds), ("183", 1))
         (settings,) = [f for kind, f in events if kind == "instantrag_settings"]
         self.assertEqual(settings["dep"], "v2.2")
@@ -980,7 +981,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
     async def test_v22_restart_form_lists_every_number(self) -> None:
         self._rounds_mode(INSTANTRAG_DEP="v2.2", INSTANTRAG_RESUME="restart")
         response, session, requests, _ = await self._run(
-            [[reasoning(self.PRODUCTS + ".", tokens=40, reasoning_tokens=40), content(self.HOLD)],
+            [[reasoning(self.PRODUCTS_V22 + ".", tokens=40, reasoning_tokens=40), content(self.HOLD)],
              [content("183"), finish(10)]])
         self.assertEqual(requests[1]["messages"][-1], {"role": "user", "content": self.GRAPH_RESULTS})
         self.assertNotIn("continue_final_message", requests[1])
@@ -990,14 +991,14 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         earlier ones in RESULTS, and the numbers keep counting across the rounds."""
         self._rounds_mode(INSTANTRAG_DEP="v2.2", INSTANTRAG_BLOCK_WINDOW="0")
         response, session, requests, _ = await self._run(
-            [[reasoning(self.PRODUCTS + ".", tokens=40, reasoning_tokens=40)],
-             [reasoning(' Next <MUL x1="7" x2="9"/>, then <ADD x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20,
+            [[reasoning(self.PRODUCTS_V22 + ".", tokens=40, reasoning_tokens=40)],
+             [reasoning(' Next <MUL id="2" x1="7" x2="9"/>, then <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20,
                         reasoning_tokens=20)],
-             [reasoning(' Now <ADD x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20, reasoning_tokens=20)],
+             [reasoning(' Now <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20, reasoning_tokens=20)],
              [content("183"), finish(10)]])
         self.assertEqual((len(requests), session.instantrag_rounds), (4, 3))
         self.assertTrue(self._assistant(requests[3]).endswith(
-            '<ADD x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><ADD id="add-1" dep="3">183</ADD></RESULTS>\n'))
+            '<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><ADD id="3">183</ADD></RESULTS>\n'))
 
     async def test_placeholders_start_no_round_a_repeated_call_does(self) -> None:
         """A placeholder never starts a block. A repeated call does since V2.1 (PROTOCOL.md 11.13

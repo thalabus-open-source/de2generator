@@ -3,7 +3,7 @@ r"""Konsole für de²generator: Fragen stellen, Modell und Prompt wechseln, Abla
 Kette wie test/de2generator_cli.py (Modus „chat“): Konsole -> de²generator -> Gateway -> Modell.
 Der Request ist der der CLI: Konfiguration und Token-Auflösung über deren load_config aus
 test/config.json, llm_endpoint als de2generator.model_endpoint, max_tokens 2048, Bearer-Token.
-Abweichend sind nur agent_name („d2g-console“), das Modell (Standard qwen-3.5-35b) und der
+Abweichend sind nur agent_name („d2g-console“), das Modell (Standard qwen-4.0-35b) und der
 wählbare System-Prompt. Jede Frage ist eine eigene Anfrage ohne Verlauf.
 
 Aufruf (im Repo-Root; de²generator läuft, für InstantRAG mit --instantrag):
@@ -46,7 +46,8 @@ from minimal_client import (  # noqa: E402
 )
 
 AGENT_NAME = "d2g-console"
-DEFAULT_MODEL = "qwen-3.5-35b"
+DEFAULT_MODEL = "qwen-4.0-35b"
+MODELS = (DEFAULT_MODEL, "inkling-2-mini")  # Auswahl im Playground; enthält immer das Standardmodell
 DEFAULT_PROMPT = "P0"
 MAX_TOKENS = 2048  # wie test/de2generator_cli.py
 TIMEOUT_SECONDS = 600.0  # InstantRAG-Neustart und Recovery brauchen länger als die 120 s der CLI

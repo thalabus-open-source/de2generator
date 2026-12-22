@@ -47,7 +47,7 @@ METRICS = (
     ("forged_sens", "forged Sens."), ("forged_spez", "forged Spez."), ("fehler", "Fehlerelemente"),
     ("absturzfrei", "Absturzfrei"), ("antwort", "Antwort/Runden"), ("trace", "Trace"),
 )
-ERROR_ELEMENT = re.compile(r'<([A-Z]+) id="([^"]+)"(?: dep="\d+")? error="([^"]+)">([^<]*)</\1>')
+ERROR_ELEMENT = re.compile(r'<([A-Z]+) id="([^"]+)" error="([^"]+)">([^<]*)</\1>')
 
 
 # --- Sperre für echte Transporte ------------------------------------------------------------------

@@ -47,7 +47,7 @@ class FakeServer:
             if self.status != 200:
                 return httpx.Response(self.status, json={"error": {"message": self.error}})
             return httpx.Response(200, json={
-                "model": "qwen-3.5-35b", "choices": [{"message": self.message}],
+                "model": "qwen-4.0-35b", "choices": [{"message": self.message}],
                 "de2generator": {"request_id": f"r{len(self.posts)}", "recovery_attempts": 0}})
         self.ui_requests.append(request)
         interactions = [{"id": f"r{i}", "checkpoints": [
