@@ -72,3 +72,40 @@ def test_katalog_abweichung(tmp_path):
     assert run(tmp_path, PROMPT_TEXT, catalog) == 0
     catalog["domains"][0]["book_series"][0]["books"][1]["title"] = "Another Title"
     assert run(tmp_path, PROMPT_TEXT, catalog) == 1
+
+
+V22_PROMPT = cp.REPO_ROOT / "prompts" / "system_v2_2_neutral.xml"
+V22_TEXT = V22_PROMPT.read_text(encoding="utf-8")
+
+
+def run_v22(tmp_path: Path, text: str) -> int:
+    prompt = tmp_path / "system_v2_2_test.xml"
+    prompt.write_text(text, encoding="utf-8")
+    return cp.main([str(prompt)])
+
+
+def test_v22_prompt_besteht():
+    assert cp.main([str(V22_PROMPT)]) == 0
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # Ergebnis mit dep-Attribut
+        ('<MUL id="1">32</MUL>', '<MUL id="1" dep="1">32</MUL>'),
+        # Ergebnis-id nicht numerisch
+        ('<MUL id="2">45</MUL>', '<MUL id="mul-2">45</MUL>'),
+        # Aufruf mit nicht numerischer id
+        ('<MUL id="1" x1="4" x2="8"/>', '<MUL id="mul-1" x1="4" x2="8"/>'),
+        # Verweis auf den eigenen oder einen späteren Aufruf
+        ('<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>', '<ADD id="3" x1="<DEP-3>" x2="<DEP-2>"/>'),
+        # altes <DEP> ohne Nummer
+        ('<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>', '<ADD id="3" x1="<DEP>" x2="<DEP-2>"/>'),
+        # id an einem RAG-Aufruf
+        ('<RAG domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"',
+         '<RAG id="1" domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"'),
+    ],
+)
+def test_v22_fehler_werden_erkannt(tmp_path, old, new):
+    assert old in V22_TEXT
+    assert run_v22(tmp_path, V22_TEXT.replace(old, new, 1)) == 1

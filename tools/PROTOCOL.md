@@ -662,6 +662,12 @@ Fortsetzung in zwei Modellanfragen.
 - Verweise ersetzen `<DEP>` vollständig: Ein Attributwert `<DEP>` ergibt das Fehlerelement
   `dep_syntax` mit einem Hinweis auf die Schreibweise `<DEP-n>` (D10).
 - Ein Verweis in einem `RAG`-Attribut ergibt `invalid_arguments` (D5).
+- Aufruf-id (D15): Ein `ADD`- oder `MUL`-Aufruf trägt als erstes Attribut seine eigene Nummer (12.3)
+  als `id`: `<MUL id="1" x1="10" x2="12"/>`, `<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>`. Die id ist
+  keine Eingabe: Sie zählt nicht als Argument und ist für die Identität (12.4) und den Tool-Dienst
+  bedeutungslos. Gültig ist eine ganze Zahl ab 1 ohne führende Null; jede andere `id` zusammen mit
+  Argumenten (`mul-1`, `0`) und jede `id` an einem `RAG`-Aufruf bleibt `invalid_tag` (§5). Ein Aufruf
+  ohne `id` ist weiter gültig. Der Proxy prüft nicht, ob die geschriebene `id` zur Nummer passt (12.3).
 - Erkennung (präzisiert §2 und §11.13 Q1): In V2.2 dürfen Attributwerte spitze Klammern enthalten,
   ohne dass der Tag aufhört, ein Call-Versuch zu sein:
 
@@ -696,7 +702,9 @@ Fortsetzung in zwei Modellanfragen.
   kleineren Nummern.
 - Ein Verweis bezieht sich auf den Zähler seiner Art, in Rechenaufrufen also auf Rechenaufrufe.
   Abhängigkeiten zwischen Rechnung und `RAG` sind vorerst ausgeschlossen.
-- `id` (§4, je Werkzeug: `mul-1`, `mul-2`, `add-1`) und Nummer (je Art) sind getrennte Zählungen.
+- Die interne `id` (§4, je Werkzeug: `mul-1`, `mul-2`, `add-1`) und die Nummer (je Art) sind getrennte
+  Zählungen. Gezeigt wird in einem Ergebniselement von `ADD` und `MUL` die geschriebene `id` des
+  Aufrufs (12.5), nicht die interne.
 - Beispiele:
   - `(10*12)+(7*9)`: `<MUL x1="10" x2="12"/>` ist DEP-1, `<MUL x1="7" x2="9"/>` DEP-2,
     `<ADD x1="<DEP-1>" x2="<DEP-2>"/>` DEP-3.
@@ -746,17 +754,19 @@ Fortsetzung in zwei Modellanfragen.
 
 ### 12.5 Ergebniselemente
 
-- Jedes Element trägt die Nummer seines Aufrufs im Attribut `dep`, direkt nach `id`:
-  `<MUL id="mul-1" dep="1">120</MUL>`, `<RAG id="rag-1" dep="1" source="…">…</RAG>`, Fehler
-  `<ADD id="add-1" dep="3" error="dep_value_error">…</ADD>`.
-- Je Nummer genau ein Element (D1): Eine Wiederholung steht mit ihrer eigenen Nummer und mit ID und
-  Wert des ersten Aufrufs in der Zeile. Dieselbe ID kann deshalb mehrmals in einer Zeile stehen; „jede
-  ID höchstens einmal“ (§11.5) gilt in V2.2 als „jede Nummer genau einmal“ (Folgerung, 12.9).
+- Es gibt kein Attribut `dep`. Ein Element von `ADD` und `MUL` trägt als `id` die `id`, die sein Aufruf
+  geschrieben hat (D15); hat der Aufruf keine, seine Nummer (12.3): `<MUL id="1">120</MUL>`, Fehler
+  `<ADD id="3" error="dep_value_error">…</ADD>`. Ein `RAG`-Element behält seine interne `id`:
+  `<RAG id="rag-1" source="…">…</RAG>`. Ein Verweis `<DEP-n>` nennt weiter die Nummer (12.3), nicht
+  die `id`; schreibt das Modell eine abweichende `id`, erscheint sie unverändert im Element.
+- Je Nummer genau ein Element (D1): Eine Wiederholung steht mit der `id` ihres eigenen Aufrufs und mit
+  dem Wert des ersten Aufrufs in der Zeile. „jede ID höchstens einmal“ (§11.5) gilt in V2.2 als
+  „jede Nummer genau einmal“ (Folgerung, 12.9).
 - Fortsetzung: Die RESULTS-Zeile der Runde enthält die Elemente der Aufrufe des Blocks in
   Textreihenfolge. Neustart: Die Ergebnis-Nachricht enthält alle Elemente der Anfrage in der
   Reihenfolge, in der ihre Nummern vergeben wurden (Textreihenfolge über alle Runden).
 - Beispiel `(10*12)+(7*9)`:
-  `<RESULTS><MUL id="mul-1" dep="1">120</MUL> <MUL id="mul-2" dep="2">63</MUL> <ADD id="add-1" dep="3">183</ADD></RESULTS>`.
+  `<RESULTS><MUL id="1">120</MUL> <MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>`.
 
 ### 12.6 Fehlerweitergabe
 
@@ -803,7 +813,7 @@ Fortsetzung in zwei Modellanfragen.
   Pro Anfrage überschreibbar mit dem Schlüssel `dep` im Objekt `instantrag` des Felds `de2generator`
   (§11.10), Werte `v2.1` und `v2.2`; andere Werte werden ignoriert.
 - Mit `v2.1` gilt V2.1 exakt wie bisher: `<DEP-n>` ist kein Attributwert nach §2, der Tag ist damit
-  kein Aufruf; die Elemente haben kein `dep`; die Grenze je Block ist 4. So bleiben frühere Läufe
+  kein Aufruf; die Elemente haben die internen ids `mul-1` usw.; die Grenze je Block ist 4. So bleiben frühere Läufe
   (etwa der S6-Pilot vom 2026-12-14) reproduzierbar.
 - Mit `v2.2` ersetzt §12 im Proxy-Modus §11.7 (`<DEP>` in V2), §11.13 Q4 (Identität nach dem
   Einsetzen von `<DEP>`) und Beispiel H (§11.12); das mehrdeutige `<DEP>` aus §11.13 Q16 wird zu
@@ -812,8 +822,8 @@ Fortsetzung in zwei Modellanfragen.
 - V1 (Abschnitte 1–10, Client-Modus) bleibt bei `<DEP>` (D12).
 - Diese Prompts erwähnen `<DEP>` und sind nicht geändert; mit `v2.2` führt ihr `<DEP>` zu
   `dep_syntax`: `prompts/system_v1.xml`, `prompts/system_v1_neutral.xml` (P1),
-  `prompts/system_v2_multi.xml` (V2). Dazu kennt die statische Prüfung `prompts/check_prompt.py` mit
-  ihren Tests `<DEP>`.
+  `prompts/system_v2_multi.xml` (V2). Die statische Prüfung `prompts/check_prompt.py` kennt `<DEP>`
+  (V1) und mit `--v22` oder einem Dateinamen mit `v2_2` die Schreibweise von V2.2 (D15, `<DEP-n>`).
 
 ### 12.9 Entscheidungen (2026-12-21)
 
@@ -833,13 +843,14 @@ Fortsetzung in zwei Modellanfragen.
 | D12 | Client-Modus V1 | A: bleibt bei `<DEP>` | 12.8 |
 | D13 | Ungültige Verweisformen | A: Call-Versuch mit `invalid_arguments` | 12.2 |
 | D14 | Zeitgrenze bei Ketten | A: 5 s je Aufruf, keine Gesamtgrenze | 12.4 |
+| D15 | Aufruf-id | `ADD`/`MUL` tragen ihre Nummer als `id`; das Ergebnis übernimmt sie; kein Attribut `dep` | 12.2, 12.5 |
 
 Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzung festgelegt:
 
 1. Fehlercode bei D3: `dep_value_error` mit `DEP-n is not an earlier call`, weil der Verweis keinen
    Wert liefern kann.
-2. Je Nummer ein Element (aus D1): Eine Wiederholung erscheint mit eigener Nummer, aber mit ID und
-   Wert des ersten Aufrufs; dieselbe ID kann mehrmals in einer Zeile stehen.
+2. Je Nummer ein Element (aus D1): Eine Wiederholung erscheint mit der `id` ihres eigenen Aufrufs,
+   aber mit dem Wert des ersten Aufrufs.
 3. ID bei Identität nach dem Einsetzen (aus D2): Ein Aufruf, dessen Identität erst während der
    Ausführung feststeht, bekommt beim Planen eine neue ID. Ist er danach ein Cache-Treffer, trägt
    sein Element die bestehende ID, und die vorgesehene bleibt frei. So bleiben die IDs unabhängig von

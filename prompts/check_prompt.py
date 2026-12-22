@@ -5,6 +5,9 @@ Prüft ohne LLM-Anfrage:
   Aufruf, Verweis (Erkennungsmuster aus PROTOCOL.md) oder Ergebniselement in <RESULTS>.
 - Aufrufe haben gültige Argumente (MUL/ADD: genau x1 und x2 als Zahl oder <DEP>;
   RAG: domain und query, optional book_series_id und book_id, kein <DEP>).
+  Im Modus v2.2 (--v22 oder Dateiname mit v2_2): x1/x2 Zahl oder <DEP-n> mit n kleiner als die
+  Nummer des Aufrufs, ADD/MUL tragen ihre Nummer als id, Ergebnisse von ADD/MUL haben die
+  Nummer als id, RAG-Ergebnisse rag-N, kein dep.
 - query hat höchstens 200 Zeichen und keine Anführungszeichen oder Apostrophe.
 - Verweise tragen nur eine gültige id, zu der vorher ein Ergebnis in <RESULTS> steht
   (innerhalb eines <EXAMPLE> im selben Beispiel).
@@ -33,8 +36,15 @@ DEFAULT_CATALOG = REPO_ROOT / "data" / "catalog.json"
 TOOL_NAMES = ("MUL", "ADD", "RAG", "SUB", "DIV")
 RESERVED = {"SUB", "DIV"}
 DEP = "<DEP>"
+DEP_REF_RE = re.compile(r"<DEP-([1-9][0-9]*)>")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 ATTR_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]*|<DEP>))"')
+# Modus v2.2 (PROTOCOL.md §12): Werte dürfen <DEP-n> enthalten, ADD/MUL tragen die Nummer ihres Aufrufs als id.
+ATTR_V22_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
+CALL_V22_RE = re.compile(
+    r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*)\s*/>'
+)
+CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 OPEN_RE = re.compile(r"<(" + "|".join(TOOL_NAMES) + r")\b")
 # Ergebniselement: öffnender Tag mit id (und optional source/error), Inhalt, schließender Tag.
 RESULT_RE = re.compile(
@@ -78,9 +88,9 @@ def line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
-def parse_attrs(raw: str) -> dict[str, str]:
+def parse_attrs(raw: str, v22: bool = False) -> dict[str, str]:
     attrs: dict[str, str] = {}
-    for key, value in ATTR_RE.findall(raw):
+    for key, value in (ATTR_V22_RE if v22 else ATTR_RE).findall(raw):
         attrs[key] = value
     return attrs
 
@@ -177,21 +187,31 @@ def compare_catalogs(prompt_cat: Catalog, json_cat: Catalog) -> list[str]:
     return errors
 
 
-def validate_call(tag: Tag, cat: Catalog) -> None:
+def validate_call(tag: Tag, cat: Catalog, v22: bool = False) -> None:
     a = tag.attrs
     if tag.name in RESERVED:
         tag.errors.append(f"{tag.name} ist reserviert und in V1 nicht umgesetzt")
         return
+    own = None
     if "id" in a:
-        tag.errors.append("id zusammen mit weiteren Attributen (invalid_tag)")
-        return
+        if not (v22 and tag.name in ("MUL", "ADD") and CALL_NUMBER_RE.fullmatch(a["id"])):
+            tag.errors.append("id zusammen mit weiteren Attributen (invalid_tag)")
+            return
+        own = int(a["id"])
+        a = {key: value for key, value in a.items() if key != "id"}
     if tag.name in ("MUL", "ADD"):
         if set(a) != {"x1", "x2"}:
             tag.errors.append(f"Argumente {sorted(a)} statt genau x1 und x2")
         for key in ("x1", "x2"):
             value = a.get(key)
-            if value is not None and value != DEP and not NUMBER_RE.fullmatch(value):
-                tag.errors.append(f"{key}={value!r} ist keine Zahl und nicht <DEP>")
+            if value is None or NUMBER_RE.fullmatch(value):
+                continue
+            ref = DEP_REF_RE.fullmatch(value) if v22 else None
+            if ref is None and (v22 or value != DEP):
+                tag.errors.append(f"{key}={value!r} ist keine Zahl und kein Verweis <DEP-n>" if v22
+                                  else f"{key}={value!r} ist keine Zahl und nicht <DEP>")
+            elif ref is not None and own is not None and int(ref.group(1)) >= own:
+                tag.errors.append(f"{key}={value!r} verweist nicht auf einen früheren Aufruf")
         return
     # RAG
     allowed = {"domain", "query", "book_series_id", "book_id"}
@@ -200,7 +220,7 @@ def validate_call(tag: Tag, cat: Catalog) -> None:
     for key in ("domain", "query"):
         if key not in a:
             tag.errors.append(f"{key} fehlt")
-    if any(v == DEP for v in a.values()):
+    if any(v == DEP or DEP_REF_RE.search(v) for v in a.values()):
         tag.errors.append("<DEP> in RAG")
     if "domain" in a and a["domain"] != cat.domain:
         tag.errors.append(f"Domäne {a['domain']!r} nicht im Katalog")
@@ -224,12 +244,16 @@ def validate_call(tag: Tag, cat: Catalog) -> None:
         tag.errors.append(f"query enthält Entities {entities}")
 
 
-def id_ok(name: str, value: str) -> bool:
-    return re.fullmatch(rf"{name.lower()}-[1-9]\d*", value) is not None
+def id_ok(name: str, value: str, v22: bool = False) -> bool:
+    if v22 and name in ("MUL", "ADD"):
+        return CALL_NUMBER_RE.fullmatch(value) is not None
+    return re.fullmatch(rf"{'rag' if v22 else name.lower()}-[1-9]\d*", value) is not None
 
 
-def scan(text: str, pattern: re.Pattern, cat: Catalog) -> list[Tag]:
+def scan(text: str, pattern: re.Pattern, cat: Catalog, v22: bool = False) -> list[Tag]:
     tags: list[Tag] = []
+    if v22:
+        pattern = CALL_V22_RE
     results_spans = [m.span() for m in RESULTS_BLOCK_RE.finditer(text)]
     example_spans = [m.span() for m in EXAMPLE_RE.finditer(text)]
     # Ergebnis-IDs mit Position: (Name, id) -> Liste der Positionen
@@ -240,14 +264,14 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog) -> list[Tag]:
         line = line_of(text, pos)
         call = pattern.match(text, pos)
         if call:
-            attrs = parse_attrs(call.group(2))
+            attrs = parse_attrs(call.group(2), v22)
             is_ref = list(attrs) == ["id"]
             tag = Tag(line, pos, call.group(0), name, "reference" if is_ref else "call", attrs)
             if is_ref:
-                if not id_ok(name, attrs["id"]):
+                if not id_ok(name, attrs["id"], v22):
                     tag.errors.append(f"id {attrs['id']!r} passt nicht zu {name}")
             else:
-                validate_call(tag, cat)
+                validate_call(tag, cat, v22)
             tags.append(tag)
             continue
         res = RESULT_RE.match(text, pos)
@@ -256,7 +280,7 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog) -> list[Tag]:
             tag = Tag(line, pos, res.group(0)[:60], name, "result", attrs)
             if not any(s <= pos < e for s, e in results_spans):
                 tag.errors.append("Ergebniselement außerhalb von <RESULTS>")
-            if "id" not in attrs or not id_ok(name, attrs["id"]):
+            if "id" not in attrs or not id_ok(name, attrs["id"], v22):
                 tag.errors.append(f"Ergebnis ohne gültige id: {attrs.get('id')!r}")
             if extra := set(attrs) - {"id", "source", "error"}:
                 tag.errors.append(f"unbekannte Attribute {sorted(extra)}")
@@ -293,7 +317,8 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog) -> list[Tag]:
     return tags
 
 
-def check(prompt_path: Path, protocol_path: Path, catalog_path: Path | None) -> tuple[list[Tag], list[str], list[str]]:
+def check(prompt_path: Path, protocol_path: Path, catalog_path: Path | None,
+          v22: bool = False) -> tuple[list[Tag], list[str], list[str]]:
     """Gibt Tags, allgemeine Fehler und Hinweise zurück."""
     text = prompt_path.read_text(encoding="utf-8")
     pattern = load_pattern(protocol_path)
@@ -321,7 +346,7 @@ def check(prompt_path: Path, protocol_path: Path, catalog_path: Path | None) -> 
     else:
         notes.append("data/catalog.json fehlt: nur gegen den Katalog im Prompt geprüft")
 
-    tags = scan(text, pattern, cat)
+    tags = scan(text, pattern, cat, v22)
     return tags, errors, notes
 
 
@@ -330,6 +355,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("prompt", nargs="?", type=Path, default=DEFAULT_PROMPT)
     parser.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
+    parser.add_argument("--v22", action="store_true",
+                        help="Modus v2.2 (PROTOCOL.md §12); automatisch bei Dateinamen mit v2_2")
     args = parser.parse_args(argv)
 
     for path in (args.prompt, args.protocol):
@@ -337,7 +364,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Datei fehlt: {path}", file=sys.stderr)
             return 2
 
-    tags, errors, notes = check(args.prompt, args.protocol, args.catalog)
+    v22 = args.v22 or "v2_2" in args.prompt.name
+    tags, errors, notes = check(args.prompt, args.protocol, args.catalog, v22)
     counts: dict[str, int] = {}
     for tag in tags:
         counts[tag.kind] = counts.get(tag.kind, 0) + 1
