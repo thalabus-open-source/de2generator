@@ -37,7 +37,7 @@ DE2_BASE_URL = "http://127.0.0.1:8356"
 TIMEOUT      = 300.0   # seconds — long generations can be slow
 
 # Model served by vLLM (passed through de²generator unchanged)
-MODEL = "Qwen/Qwen3.5-35B-A3B-FP8"
+MODEL = "qwen-4.0-35b"
 
 
 # ---------------------------------------------------------------------------

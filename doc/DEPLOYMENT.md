@@ -231,7 +231,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - MODEL_NAME=Qwen/Qwen3.5-35B
+      - MODEL_NAME=Qwen/Qwen4.0-35B
       - CUDA_VISIBLE_DEVICES=0
     volumes:
       - /mnt/models:/root/.cache/huggingface/hub

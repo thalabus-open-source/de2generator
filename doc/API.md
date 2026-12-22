@@ -20,7 +20,7 @@ Main generation endpoint (OpenAI-compatible).
 **Request:**
 ```json
 {
-  "model": "Qwen/Qwen3.5-35B-A3B-FP8",
+  "model": "Qwen/Qwen4.0-35B-A3B-FP8",
   "messages": [
     {"role": "system", "content": "You are a helpful assistant."},
     {"role": "user", "content": "What is 2+2?"}
@@ -53,7 +53,7 @@ Main generation endpoint (OpenAI-compatible).
   "id": "chatcmpl-8f7a9c2e",
   "object": "chat.completion",
   "created": 1721654321,
-  "model": "Qwen/Qwen3.5-35B-A3B-FP8",
+  "model": "Qwen/Qwen4.0-35B-A3B-FP8",
   "choices": [
     {
       "index": 0,
@@ -72,7 +72,7 @@ Main generation endpoint (OpenAI-compatible).
   },
   "de2generator": {
     "request_id": "068dfb46-67c2-462f-a703-1e63618fedc6",
-    "model": "Qwen/Qwen3.5-35B-A3B-FP8",
+    "model": "Qwen/Qwen4.0-35B-A3B-FP8",
     "generation_attempts": 1,
     "recovery_count": 0,
     "checkpoints_created": 2,
@@ -377,7 +377,7 @@ data: {"type": "interaction_complete", "data": {"request_id": "...", "status": "
 ```json
 {
   "request_id": "068dfb46-67c2-462f-a703-1e63618fedc6",
-  "model": "Qwen/Qwen3.5-35B-A3B-FP8",
+  "model": "Qwen/Qwen4.0-35B-A3B-FP8",
   "status": "complete",
   "message": "2 + 2 = 4",
   "thinking": "Let me think about this simple arithmetic...",
@@ -491,7 +491,7 @@ async def query_de2generator(prompt: str) -> dict:
             response = await client.post(
                 "http://localhost:8356/v1/chat/completions",
                 json={
-                    "model": "Qwen/Qwen3.5-35B",
+                    "model": "Qwen/Qwen4.0-35B",
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.7
                 }
@@ -547,7 +547,7 @@ function connectToEvents() {
 curl -X POST http://localhost:8356/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "Qwen/Qwen3.5-35B",
+    "model": "Qwen/Qwen4.0-35B",
     "messages": [{"role": "user", "content": "Hello"}],
     "temperature": 0.7
   }'
@@ -558,7 +558,7 @@ curl -X POST http://localhost:8356/v1/chat/completions \
 curl -X POST http://localhost:8356/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "Qwen/Qwen3.5-35B",
+    "model": "Qwen/Qwen4.0-35B",
     "messages": [{"role": "user", "content": "Hello"}],
     "de2generator": {
       "model_endpoint": "http://my-vllm:8000/v1/chat/completions"
