@@ -41,6 +41,8 @@ DEP_REFERENCE_RE = re.compile(r"<DEP:([1-9][0-9]*)>")
 DEP_OLD_REFERENCE_RE = re.compile(r"<DEP-[1-9][0-9]*>")
 # The id an ADD or MUL call carries in mode v2.2: its own call number
 CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
+# The id a RAG call carries in mode v2.2 (e.g. rag-1); it also names the Thalabus dataset
+RAG_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAX_RAG_SECTIONS = 2               # section 6
 
 # A tool tag: name, then anything but angle brackets (or a literal <DEP>), then "/>". Loose on
@@ -87,6 +89,7 @@ class FoundCall:
     arguments: Optional[tuple[tuple[str, str], ...]]  # None: broken attribute syntax
     problem: str = ""   # "", "malformed", "id_with_arguments" or "bare" (no arguments, a placeholder)
     call_id: str = ""   # mode v2.2: the id the model wrote on an ADD or MUL call; echoed in its result
+    rag_id: str = ""    # mode v2.2: the id the model wrote on a RAG call; echoed, and the Thalabus dataset name
 
     @property
     def args(self) -> dict[str, str]:
@@ -117,6 +120,9 @@ def find_calls(text: str, base: int = 0, mode: str = "v2.1") -> list[FoundCall]:
                     # The id the model writes is not an argument; the result echoes it
                     own = tuple(pair for pair in pairs if pair[0] != "id")
                     calls.append(FoundCall(name, match.group(0), start, end, own, "", arguments["id"]))
+                elif v22 and name == "RAG" and RAG_ID_RE.fullmatch(arguments["id"]):
+                    own = tuple(pair for pair in pairs if pair[0] != "id")
+                    calls.append(FoundCall(name, match.group(0), start, end, own, rag_id=arguments["id"]))
                 else:
                     calls.append(FoundCall(name, match.group(0), start, end, tuple(pairs), "id_with_arguments"))
             else:
@@ -143,6 +149,13 @@ def dep_value_kind(value: str) -> str:
     if DEP_REFERENCE_RE.fullmatch(value):
         return "reference"
     return "invalid" if "<" in value or ">" in value else "plain"
+
+
+def is_thalabus_call(call: FoundCall) -> bool:
+    """A RAG call with only an id and a query (mode v2.2) goes to Thalabus; a call with domain or
+    book attributes stays with the tool service or the mock."""
+    return call.name == "RAG" and bool(call.rag_id) and call.arguments is not None \
+        and set(call.args) == {"query"}
 
 
 def is_placeholder(call: FoundCall) -> bool:
@@ -233,6 +246,11 @@ def with_call_id(element: str, call_id: str) -> str:
     """The element as shown in mode v2.2 (section 12.5): an ADD or MUL element carries the id of
     its call; a RAG element keeps its own id."""
     return re.sub(r'^<(ADD|MUL) id="[^"]*"', lambda m: f'<{m.group(1)} id="{call_id}"', element, count=1)
+
+
+def with_rag_id(element: str, rag_id: str) -> str:
+    """A RAG element as shown in mode v2.2: it carries the id its call wrote."""
+    return re.sub(r'^<RAG id="[^"]*"', f'<RAG id="{rag_id}"', element, count=1)
 
 
 # --- arithmetic as tools/service.py (for the mock backend) ---------------------------------------
@@ -374,6 +392,7 @@ class DepEntry:
     roots: list = field(default_factory=list)
     round: int = 0
     call_id: str = ""            # the id written on the call; the call number when it wrote none
+    rag_id: str = ""             # the id written on a RAG call; shown instead of the internal one
 
     @property
     def ident(self) -> int:
@@ -381,6 +400,8 @@ class DepEntry:
 
     @property
     def shown(self) -> str:
+        if self.rag_id:
+            return with_rag_id(self.element, self.rag_id)
         return with_call_id(self.element, self.call_id or str(self.number))
 
 
@@ -693,7 +714,8 @@ class CallRegistry:
         shown = []
         for item, outcome in zip(plan.items, outcomes):
             entry = DepEntry(item.number, item.counter, outcome.tool_id, outcome.element, outcome.value,
-                             outcome.ok, list(outcome.roots), self.round, item.call.call_id)
+                             outcome.ok, list(outcome.roots), self.round, item.call.call_id,
+                             item.call.rag_id)
             self.dep_entries.append(entry)
             if item.counter == "arith":
                 self._dep_by_ident[entry.ident] = entry

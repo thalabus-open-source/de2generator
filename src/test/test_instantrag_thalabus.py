@@ -1,0 +1,122 @@
+"""RAG calls with only an id and a query go to the Thalabus query API (mode v2.2); calls with
+domain or book attributes keep their path. Thalabus is an httpx.MockTransport: no network, no LLM."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from instantrag import execution, instantrag as instantrag_module  # noqa: E402
+from instantrag.calls import CallRegistry, find_calls, is_thalabus_call  # noqa: E402
+
+TOKEN = "test-token"
+CALL = '<RAG id="rag-7" query="what did Bob do in the kitchen"/>'
+
+
+def test_only_id_and_query_make_a_thalabus_call():
+    (call,) = find_calls(CALL, mode="v2.2")
+    assert (call.problem, call.rag_id, call.args) == ("", "rag-7", {"query": "what did Bob do in the kitchen"})
+    assert is_thalabus_call(call)
+    (local,) = find_calls('<RAG id="rag-1" domain="fiction" query="x"/>', mode="v2.2")
+    assert local.rag_id == "rag-1" and not is_thalabus_call(local), "domain keeps the tool service path"
+    (v21,) = find_calls(CALL)
+    assert v21.problem == "id_with_arguments" and not is_thalabus_call(v21), "mode v2.1 is unchanged"
+    assert find_calls('<RAG id="rag-1"/>', mode="v2.2") == [], "an id alone is still a reference"
+    assert find_calls('<RAG id="a b" query="x"/>', mode="v2.2")[0].problem == "id_with_arguments"
+
+
+def test_the_mock_backend_does_not_ignore_a_thalabus_call(monkeypatch):
+    monkeypatch.setenv(instantrag_module.BACKEND_ENV, "mock")
+    (call,) = find_calls('<RAG id="rag-1" query="who is Joy"/>', mode="v2.2")
+    assert instantrag_module.backend_answers(call)
+
+
+@pytest.fixture
+def thalabus(monkeypatch):
+    """A fake Thalabus: the job is running once, then ends as ``state["status"]``."""
+    state = {"requests": [], "status": "succeeded", "polls": 0, "contents": [
+        {"content_url": "doc://docid-1-c2-p3", "text": " Bob slept by the stove. ", "rank": 0.9},
+        {"content_url": "doc://docid-1-c2-p3", "text": "duplicate", "rank": 0.8},
+        {"content_url": "doc://docid-2", "path": "docid-2", "text": "Joy baked bread.", "resolved": True},
+        {"content_url": "doc://docid-3", "text": "third passage, cut by the element"},
+        {"content_url": "doc://unresolved", "resolved": False},
+    ]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["requests"].append((request.method, request.url.path, request.headers.get("authorization"),
+                                  json.loads(request.content) if request.content else None))
+        if request.method == "POST":
+            return httpx.Response(202, json={"handle": "job-1"})
+        if request.url.path == "/v1/query/jobs/job-1":
+            state["polls"] += 1
+            return httpx.Response(200, json={"status": "running" if state["polls"] == 1 else state["status"]})
+        return httpx.Response(200, json={"contents": state["contents"]})
+
+    monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid/")
+    monkeypatch.setenv("THALABUS_TOKEN", TOKEN)
+    monkeypatch.setenv("THALABUS_POLL", "0")
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **options: real_client(transport=httpx.MockTransport(handler), **options))
+    return state
+
+
+def run(text: str, registry: CallRegistry = None) -> execution.BlockOutcome:
+    registry = registry or CallRegistry("v2.2")
+    plan = registry.plan(find_calls(text, mode="v2.2"))
+    return asyncio.run(execution.run_block(plan, registry, backend="mock"))
+
+
+def test_a_query_runs_the_three_step_flow_and_returns_fragment_ids_and_text(thalabus):
+    outcome = run(CALL)
+    assert outcome.line == ('<RESULTS><RAG id="rag-7" source="doc://docid-1-c2-p3 doc://docid-2">'
+                            "Bob slept by the stove.\n\nJoy baked bread.</RAG></RESULTS>")
+    first, last = thalabus["requests"][0], thalabus["requests"][-1]
+    assert first[:3] == ("POST", "/v1/query/execute", f"Bearer {TOKEN}")
+    assert first[3] == {"query": "what did Bob do in the kitchen", "dataset": "rag-7",
+                        "rerank": False, "async": True, "overwrite": True}
+    assert last[1] == "/v1/dataset/job-1/contents"
+    assert thalabus["polls"] == 2, "polled until the job left running"
+
+
+def test_the_result_carries_the_id_of_its_call_and_a_repeat_is_not_asked_again(thalabus):
+    registry = CallRegistry("v2.2")
+    outcome = run(f'{CALL} <RAG id="rag-8" query="what did Bob do in the kitchen"/>', registry)
+    assert [element[:15] for element in outcome.elements] == ['<RAG id="rag-7"', '<RAG id="rag-8"']
+    assert sum(1 for request in thalabus["requests"] if request[0] == "POST") == 1
+    assert registry.all_results_line().count("Bob slept by the stove.") == 2
+
+
+@pytest.mark.parametrize("status,code", [("empty", "no_results"), ("failed", "tool_unavailable")])
+def test_job_outcomes_without_a_result(thalabus, status, code):
+    thalabus["status"] = status
+    (element,) = run(CALL).elements
+    assert element.startswith(f'<RAG id="rag-7" error="{code}">')
+
+
+def test_missing_configuration_is_an_error_element_and_no_request(thalabus, monkeypatch):
+    monkeypatch.delenv("THALABUS_TOKEN")
+    (element,) = run(CALL).elements
+    assert element.startswith('<RAG id="rag-7" error="tool_unavailable">')
+    assert TOKEN not in element and not thalabus["requests"]
+
+
+def test_an_unreachable_thalabus_is_tool_unavailable(monkeypatch):
+    monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid")
+    monkeypatch.setenv("THALABUS_TOKEN", TOKEN)
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **options: real_client(transport=httpx.MockTransport(refuse), **options))
+    (element,) = run(CALL).elements
+    assert element == '<RAG id="rag-7" error="tool_unavailable">thalabus not reachable</RAG>'

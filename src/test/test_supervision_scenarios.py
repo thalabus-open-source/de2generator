@@ -191,7 +191,8 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
                          self._detector_factory),
             patch.object(supervisor_module, "MAX_RECOVERY_ATTEMPTS", 1, create=True),
             patch.object(supervisor_module, "MAX_FULL_RESTARTS", 0, create=True),
-            patch.dict("os.environ", {"INSTANTRAG_BACKEND": "mock"}),  # scenarios check the mock
+            patch.dict("os.environ", {"INSTANTRAG_BACKEND": "mock",  # scenarios check the mock
+                                      "INSTANTRAG_DEP": "v2.1"}),    # most scenarios are written for v2.1
         )
 
     def tearDown(self) -> None:
@@ -971,7 +972,7 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card["text"], "id 3 (add-1) <- DEP:1 = 120, DEP:2 = 63: resolved")
 
     async def test_v21_leaves_numbered_references_as_prose(self) -> None:
-        """PROTOCOL.md 12.8: with INSTANTRAG_DEP=v2.1 (default) <DEP:n> is no value of section 2,
+        """PROTOCOL.md 12.8: with INSTANTRAG_DEP=v2.1 <DEP:n> is no value of section 2,
         so the ADD is no call; the round line has no dep attributes, exactly as before."""
         self._rounds_mode()
         response, session, requests, _ = await self._run(

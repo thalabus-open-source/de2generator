@@ -38,7 +38,12 @@ import sys
 import uvicorn
 from fastapi import FastAPI
 
-from api import ROUTERS
+from utils.envfile import load_env_file
+
+# Before the imports below: core.constants reads the environment when it is imported
+_ENV_VARIABLES_LOADED = load_env_file()
+
+from api import ROUTERS  # noqa: E402
 from core import set_vllm_base_url
 from instantrag.instantrag import instantrag_backend, instantrag_url, set_instantrag_enabled
 from utils.tls import shared_ssl_context
@@ -54,6 +59,8 @@ from utils import get_logger, setup_logging
 
 setup_logging()
 log = get_logger()
+if _ENV_VARIABLES_LOADED:
+    log.info(f"Loaded {_ENV_VARIABLES_LOADED} environment variable(s) from .env")
 
 APP_TITLE = "de²generator"
 APP_VERSION = "1.0.0"

@@ -5,7 +5,7 @@ ist inhaltlich unverändert seit 2026-12-03, damit die bisherigen Läufe reprodu
 2026-12-14: §11.13 (Präzisierungen V2.1) und die feste Trace-Schnittstelle in §11.11 ergänzt; die
 offenen Punkte zu V2 stehen jetzt in §11.14.
 2026-12-21: Abschnitt 12 (V2.2 Dependency-Verweise) ergänzt und entschieden; gilt mit
-`INSTANTRAG_DEP=v2.2`, Standard bleibt V2.1.
+`INSTANTRAG_DEP=v2.2`; seit 2026-12-22 ist das der Standard, V2.1 gilt mit `INSTANTRAG_DEP=v2.1`.
 Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -646,7 +646,7 @@ Präzisierung widerspricht, gilt die Präzisierung (ausdrücklich bei Q3, Q10, Q
 ## 12. V2.2: Dependency-Verweise (entschieden 2026-12-21)
 
 Status: Die Regeln sind am 2026-12-21 entschieden (§12.9). Sie gelten im Proxy-Modus mit dem
-Schalter `INSTANTRAG_DEP=v2.2` (12.8). Mit `v2.1`, dem Standard, verhält sich der Proxy exakt wie
+Schalter `INSTANTRAG_DEP` (12.8, Standard `v2.2` seit 2026-12-22). Mit `v2.1` verhält sich der Proxy exakt wie
 V2.1 (§11 mit §11.13).
 
 ### 12.1 Zweck
@@ -762,7 +762,7 @@ Fortsetzung in zwei Modellanfragen.
 
 - Es gibt kein Attribut `dep`. Ein Element von `ADD` und `MUL` trägt als `id` die `id`, die sein Aufruf
   geschrieben hat (D15); hat der Aufruf keine, seine Nummer (12.3): `<MUL id="1">120</MUL>`, Fehler
-  `<ADD id="3" error="dep_value_error">…</ADD>`. Ein `RAG`-Element behält seine interne `id`:
+  `<ADD id="3" error="dep_value_error">…</ADD>`. Ein `RAG`-Element trägt die `id`, die sein Aufruf geschrieben hat (12.10); ohne `id` behält es seine interne `id`:
   `<RAG id="rag-1" source="…">…</RAG>`. Ein Verweis `<DEP:id>` nennt die `id` des Aufrufs (12.3), nicht
   die `id`; schreibt das Modell eine abweichende `id`, erscheint sie unverändert im Element.
 - Je Nummer genau ein Element (D1): Eine Wiederholung steht mit der `id` ihres eigenen Aufrufs und mit
@@ -814,11 +814,11 @@ Fortsetzung in zwei Modellanfragen.
 
   | Variable | Werte (Standard zuerst) | Wirkung |
   |---|---|---|
-  | `INSTANTRAG_DEP` | `v2.1`, `v2.2` | DEP-Regel: `<DEP>` nach §11.7 oder Verweise `<DEP:id>` nach §12 |
+  | `INSTANTRAG_DEP` | `v2.2`, `v2.1` | DEP-Regel: Verweise `<DEP:id>` nach §12 oder `<DEP>` nach §11.7 |
 
   Pro Anfrage überschreibbar mit dem Schlüssel `dep` im Objekt `instantrag` des Felds `de2generator`
   (§11.10), Werte `v2.1` und `v2.2`; andere Werte werden ignoriert.
-- Mit `v2.1` gilt V2.1 exakt wie bisher: `<DEP:id>` ist kein Attributwert nach §2, der Tag ist damit
+- Mit `v2.1` gilt V2.1 exakt wie bisher (seit 2026-12-22 nicht mehr der Standard): `<DEP:id>` ist kein Attributwert nach §2, der Tag ist damit
   kein Aufruf; die Elemente haben die internen ids `mul-1` usw.; die Grenze je Block ist 4. So bleiben frühere Läufe
   (etwa der S6-Pilot vom 2026-12-14) reproduzierbar.
 - Mit `v2.2` ersetzt §12 im Proxy-Modus §11.7 (`<DEP>` in V2), §11.13 Q4 (Identität nach dem
@@ -867,3 +867,28 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
    `invalid_tag`, `unknown_tool`, `dep_syntax`, `invalid_arguments` (Verweis in `RAG`, ungültige
    Verweisform), `dep_value_error` (Verweis ohne früheren Aufruf, Eingabe ohne Wert); danach die
    Prüfung durch den Tool-Dienst (§8).
+
+### 12.10 RAG über die Thalabus-Query-API (2026-12-22)
+
+- Schreibweise: Im Modus `v2.2` trägt jeder `RAG`-Aufruf eine `id` als erstes Attribut, etwa
+  `<RAG id="rag-1" query="…"/>`. Erlaubt sind Buchstaben, Ziffern, `_` und `-` (höchstens 64 Zeichen).
+  Die `id` ist kein Argument; sie erscheint unverändert im Ergebnis (`<RAG id="rag-1" source="…">…</RAG>`,
+  auch bei einer Wiederholung mit gleicher Frage, die nicht noch einmal ausgeführt wird) und ist der
+  Name des Datasets bei Thalabus. Im Modus `v2.1` bleibt `id` zusammen mit Argumenten `invalid_tag`;
+  `v2.2` ist seit 2026-12-22 der Standard (`INSTANTRAG_DEP=v2.1` oder pro Anfrage `dep` schaltet zurück).
+- Weg: Ein Aufruf mit nur `id` und `query` geht an Thalabus (`src/instantrag/thalabus_query_client.py`),
+  unabhängig von `INSTANTRAG_BACKEND`. Ein Aufruf mit `domain` oder Buchattributen nimmt wie bisher den
+  Tool-Dienst oder den Mock.
+- Ablauf wie `client/ThalabusQueryApiExample.py`: `POST /v1/query/execute` (`async`, `overwrite`),
+  `GET /v1/query/jobs/{handle}` bis der Job fertig ist, `GET /v1/dataset/{handle}/contents`.
+- Ergebnis: je Fragment seine vollständige Id (`content_url`) als `source` und sein ungekürzter Text,
+  höchstens zwei Fragmente (§6), doppelte Ids entfallen. Status `empty` ergibt `no_results`; fehlende
+  Konfiguration, Verbindungsfehler, HTTP-Fehler, ein fehlgeschlagener Job und die Zeitüberschreitung
+  ergeben `tool_unavailable`.
+- Konfiguration nur über die Umgebung oder die `.env` im Repo-Root (nie in versionierten Dateien, Trace oder Log;
+  der Lader `src/utils/envfile.py` setzt nur Variablen, die die Umgebung nicht hat; `DE2_DOTENV=0` schaltet ihn ab): `THALABUS_ENDPOINT` und
+  `THALABUS_TOKEN` (Pflicht), `THALABUS_USER`, `THALABUS_RERANK` (0), `THALABUS_TIMEOUT` (120 s),
+  `THALABUS_POLL` (1 s), `THALABUS_SSL_CERT_IGNORE` (0).
+- Trace: `tool_request` und `tool_response` mit `backend="thalabus"`; `arguments` nennt Frage und Dataset.
+- Offen: Der Dataset-Name ist die `id` des Aufrufs. Zwei gleichzeitige Anfragen mit derselben `id`
+  überschreiben sich (`overwrite`).

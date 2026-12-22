@@ -137,7 +137,7 @@ def test_a_numeric_id_on_arithmetic_calls_is_accepted_only_in_v22():
     (found,) = find_calls(call, mode="v2.2")
     assert (found.problem, found.call_id, found.args) == ("", "7", {"x1": "2", "x2": "3"})
     assert find_calls(call)[0].problem == "id_with_arguments"
-    for bad in ('<MUL id="mul-1" x1="2" x2="3"/>', '<RAG id="1" domain="d" query="q"/>'):
+    for bad in ('<MUL id="mul-1" x1="2" x2="3"/>', '<RAG id="a b" domain="d" query="q"/>'):
         assert find_calls(bad, mode="v2.2")[0].problem == "id_with_arguments"
 
 

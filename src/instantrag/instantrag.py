@@ -8,6 +8,9 @@ INSTANTRAG_BACKEND:
   (tools/PROTOCOL.md section 8; address INSTANTRAG_URL, default http://127.0.0.1:8357).
 - ``mock``: MUL/ADD are computed locally; a RAG call for the Bob the Cat series is answered
   from its existing story file instead of a real retrieval. Every other RAG call is ignored.
+
+A RAG call with only an id and a query (mode v2.2) goes to Thalabus in both backends, see
+``instantrag.thalabus_query_client`` and tools/PROTOCOL.md section 12.10.
 """
 
 import os
@@ -18,7 +21,7 @@ from typing import Iterator, Optional
 
 import httpx
 
-from instantrag.calls import ARITHMETIC_TOOLS, FoundCall, clean as _clean
+from instantrag.calls import ARITHMETIC_TOOLS, FoundCall, clean as _clean, is_thalabus_call
 from utils import get_logger
 
 log = get_logger()
@@ -171,9 +174,9 @@ def content_call_mode() -> str:
 
 
 def dep_mode() -> str:
-    """'v2.1' (default): <DEP> as in PROTOCOL.md 11.7, exactly as before; 'v2.2': dependency
-    references <DEP:id> run as a graph (PROTOCOL.md section 12)."""
-    return _choice(DEP_ENV, DEP_MODES, "v2.1")
+    """'v2.2' (default): dependency references <DEP:id> run as a graph (PROTOCOL.md section 12);
+    'v2.1': <DEP> as in PROTOCOL.md 11.7, exactly as before."""
+    return _choice(DEP_ENV, DEP_MODES, "v2.2")
 
 
 def _int_setting(env: str, default: int, minimum: int = 0) -> int:
@@ -230,7 +233,10 @@ def mock_passage(call: str) -> Optional[str]:
 
 def backend_answers(call: FoundCall) -> bool:
     """Whether the active backend answers a call of any tool: http every call; the mock
-    computes MUL/ADD and answers RAG only for the Bob the Cat series."""
+    computes MUL/ADD and answers RAG only for the Bob the Cat series. A Thalabus call (only id
+    and query) is always answered, by Thalabus."""
+    if is_thalabus_call(call):
+        return True
     if instantrag_backend() == "mock" and call.name not in ARITHMETIC_TOOLS:
         return call.name == "RAG" and mock_passage(call.raw) is not None
     return True

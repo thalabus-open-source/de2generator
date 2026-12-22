@@ -44,15 +44,15 @@ def test_anything_else_is_ignored(block, entry):
     assert instantrag.request_overrides(block) == ({}, [entry])
 
 
-def test_the_dep_switch_defaults_to_v21_and_is_overridable():
-    """PROTOCOL.md 12.8 (D11): INSTANTRAG_DEP=v2.1 (default) or v2.2, per request as "dep"."""
-    assert instantrag.dep_mode() == "v2.1"
-    accepted, ignored = instantrag.request_overrides({"dep": " V2.2 "})
-    assert (accepted, ignored) == ({"dep": "v2.2"}, [])
+def test_the_dep_switch_defaults_to_v22_and_is_overridable():
+    """PROTOCOL.md 12.8 (D11): INSTANTRAG_DEP=v2.2 (default) or v2.1, per request as "dep"."""
+    assert instantrag.dep_mode() == "v2.2"
+    accepted, ignored = instantrag.request_overrides({"dep": " V2.1 "})
+    assert (accepted, ignored) == ({"dep": "v2.1"}, [])
     with instantrag.overrides_applied(accepted):
-        assert instantrag.dep_mode() == "v2.2"
-        assert instantrag.effective_settings()["dep"] == "v2.2"
-    assert instantrag.dep_mode() == "v2.1", "the environment again after the request"
+        assert instantrag.dep_mode() == "v2.1"
+        assert instantrag.effective_settings()["dep"] == "v2.1"
+    assert instantrag.dep_mode() == "v2.2", "the environment again after the request"
     assert instantrag.request_overrides({"dep": "v3"})[1] == ["dep='v3'"]
 
 
