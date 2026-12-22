@@ -5,7 +5,7 @@ Prüft ohne LLM-Anfrage:
   Aufruf, Verweis (Erkennungsmuster aus PROTOCOL.md) oder Ergebniselement in <RESULTS>.
 - Aufrufe haben gültige Argumente (MUL/ADD: genau x1 und x2 als Zahl oder <DEP>;
   RAG: domain und query, optional book_series_id und book_id, kein <DEP>).
-  Im Modus v2.2 (--v22 oder Dateiname mit v2_2): x1/x2 Zahl oder <DEP-n> mit n kleiner als die
+  Im Modus v2.2 (--v22 oder Dateiname mit v2_2): x1/x2 Zahl oder <DEP:id> mit einer id kleiner als die
   Nummer des Aufrufs, ADD/MUL tragen ihre Nummer als id, Ergebnisse von ADD/MUL haben die
   Nummer als id, RAG-Ergebnisse rag-N, kein dep.
 - query hat höchstens 200 Zeichen und keine Anführungszeichen oder Apostrophe.
@@ -36,10 +36,10 @@ DEFAULT_CATALOG = REPO_ROOT / "data" / "catalog.json"
 TOOL_NAMES = ("MUL", "ADD", "RAG", "SUB", "DIV")
 RESERVED = {"SUB", "DIV"}
 DEP = "<DEP>"
-DEP_REF_RE = re.compile(r"<DEP-([1-9][0-9]*)>")
+DEP_REF_RE = re.compile(r"<DEP:([1-9][0-9]*)>")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 ATTR_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]*|<DEP>))"')
-# Modus v2.2 (PROTOCOL.md §12): Werte dürfen <DEP-n> enthalten, ADD/MUL tragen die Nummer ihres Aufrufs als id.
+# Modus v2.2 (PROTOCOL.md §12): Werte dürfen <DEP:id> enthalten, ADD/MUL tragen die Nummer ihres Aufrufs als id.
 ATTR_V22_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
 CALL_V22_RE = re.compile(
     r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*)\s*/>'
@@ -208,7 +208,7 @@ def validate_call(tag: Tag, cat: Catalog, v22: bool = False) -> None:
                 continue
             ref = DEP_REF_RE.fullmatch(value) if v22 else None
             if ref is None and (v22 or value != DEP):
-                tag.errors.append(f"{key}={value!r} ist keine Zahl und kein Verweis <DEP-n>" if v22
+                tag.errors.append(f"{key}={value!r} ist keine Zahl und kein Verweis <DEP:id>" if v22
                                   else f"{key}={value!r} ist keine Zahl und nicht <DEP>")
             elif ref is not None and own is not None and int(ref.group(1)) >= own:
                 tag.errors.append(f"{key}={value!r} verweist nicht auf einen früheren Aufruf")

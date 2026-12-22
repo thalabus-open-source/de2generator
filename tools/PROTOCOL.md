@@ -660,19 +660,19 @@ Fortsetzung in zwei Modellanfragen.
 
 ### 12.2 Schreibweise
 
-- Ein Verweis ist der vollständige Attributwert `<DEP-n>`. `n` ist die Nummer eines Aufrufs (12.3),
-  eine ganze Zahl ab 1 ohne führende Null. Beispiel: `<ADD x1="<DEP-1>" x2="<DEP-2>"/>`.
+- Ein Verweis ist der vollständige Attributwert `<DEP:id>`. `id` ist die `id` eines früheren Aufrufs (12.3),
+  eine ganze Zahl ab 1 ohne führende Null. Beispiel: `<ADD x1="<DEP:1>" x2="<DEP:2>"/>`.
 - Verweise stehen in `x1` und `x2` der Rechenaufrufe. Ein Aufruf darf mehrere Verweise enthalten,
-  auch zweimal denselben (`<MUL x1="<DEP-1>" x2="<DEP-1>"/>`).
+  auch zweimal denselben (`<MUL x1="<DEP:1>" x2="<DEP:1>"/>`).
 - Verweise ersetzen `<DEP>` vollständig: Ein Attributwert `<DEP>` ergibt das Fehlerelement
-  `dep_syntax` mit einem Hinweis auf die Schreibweise `<DEP-n>` (D10).
+  `dep_syntax` mit einem Hinweis auf die Schreibweise `<DEP:id>` (D10). Auch die frühere Schreibweise `<DEP-n>` mit Bindestrich ergibt `dep_syntax` (D16).
 - Ein Verweis in einem `RAG`-Attribut ergibt `invalid_arguments` (D5).
 - Aufruf-id (D15): Ein `ADD`- oder `MUL`-Aufruf trägt als erstes Attribut seine eigene Nummer (12.3)
-  als `id`: `<MUL id="1" x1="10" x2="12"/>`, `<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>`. Die id ist
+  als `id`: `<MUL id="1" x1="10" x2="12"/>`, `<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>`. Die id ist
   keine Eingabe: Sie zählt nicht als Argument und ist für die Identität (12.4) und den Tool-Dienst
   bedeutungslos. Gültig ist eine ganze Zahl ab 1 ohne führende Null; jede andere `id` zusammen mit
   Argumenten (`mul-1`, `0`) und jede `id` an einem `RAG`-Aufruf bleibt `invalid_tag` (§5). Ein Aufruf
-  ohne `id` ist weiter gültig. Der Proxy prüft nicht, ob die geschriebene `id` zur Nummer passt (12.3).
+  ohne `id` ist weiter gültig. Der Proxy prüft nicht, ob die geschriebene `id` zur Nummer passt (12.3); Verweise `<DEP:id>` folgen der geschriebenen `id`.
 - Erkennung (präzisiert §2 und §11.13 Q1): In V2.2 dürfen Attributwerte spitze Klammern enthalten,
   ohne dass der Tag aufhört, ein Call-Versuch zu sein:
 
@@ -682,11 +682,11 @@ Fortsetzung in zwei Modellanfragen.
   ```
 
   Gültig ist ein Wert ohne `<` und `>` oder genau ein Verweis. Jede andere Form mit spitzen Klammern
-  ergibt `invalid_arguments`, etwa `<DEP-0>`, `<DEP-01>`, `<DEP-x>`, `<dep-1>` oder ein Verweis als
-  Teil eines Werts wie `x1="2*<DEP-1>"` (D13).
+  ergibt `invalid_arguments`, etwa `<DEP:0>`, `<DEP:01>`, `<DEP:x>`, `<dep:1>` oder ein Verweis als
+  Teil eines Werts wie `x1="2*<DEP:1>"` (D13).
 - Ein Verweis ist kein Platzhalter (§11.3). Ein unvollständiger Tag am Fensterende (Q6) darf Werte
-  mit spitzen Klammern enthalten, auch einen angefangenen Verweis wie `<ADD x1="<DEP-1`.
-- Begriffe: „Verweis“ meint in diesem Abschnitt den Wert `<DEP-n>`, nicht den Tag mit nur `id` aus
+  mit spitzen Klammern enthalten, auch einen angefangenen Verweis wie `<ADD x1="<DEP:1`.
+- Begriffe: „Verweis“ meint in diesem Abschnitt den Wert `<DEP:id>`, nicht den Tag mit nur `id` aus
   §2. Im Konzept heißen die Verweise auch „Platzhalter“; im Protokoll bleibt „Platzhalter“ der
   ignorierte Aufruf aus §11.3.
 
@@ -702,28 +702,29 @@ Fortsetzung in zwei Modellanfragen.
 - Die Nummern folgen der Reihenfolge der Aufrufe: im Block in Textreihenfolge, über die Runden der
   Anfrage fortlaufend (nicht je Block). Sie werden nie zurückgesetzt oder neu vergeben, auch nicht
   nach einem Fehler, einem Neustart (§11.1 Nr. 3) oder einer Recovery.
-- Innere Operationen zuerst: Ein Verweis darf nur auf eine Nummer zeigen, die ein früherer Aufruf
-  schon trägt, früher im Block oder in einer früheren Runde (D3). So erhalten innere Operationen die
-  kleineren Nummern.
+- Innere Operationen zuerst: Ein Verweis `<DEP:id>` zeigt auf die geschriebene `id` eines früheren
+  `ADD`- oder `MUL`-Aufrufs (hat ein Aufruf keine `id`, gilt seine Nummer), früher im Block oder in
+  einer früheren Runde (D3, D16). Tragen mehrere frühere Aufrufe dieselbe `id`, gilt der letzte. Eine
+  `id`, die kein früherer Aufruf trägt, ergibt `dep_value_error`; der Aufruf wird nicht berechnet.
 - Ein Verweis bezieht sich auf den Zähler seiner Art, in Rechenaufrufen also auf Rechenaufrufe.
   Abhängigkeiten zwischen Rechnung und `RAG` sind vorerst ausgeschlossen.
 - Die interne `id` (§4, je Werkzeug: `mul-1`, `mul-2`, `add-1`) und die Nummer (je Art) sind getrennte
   Zählungen. Gezeigt wird in einem Ergebniselement von `ADD` und `MUL` die geschriebene `id` des
   Aufrufs (12.5), nicht die interne.
 - Beispiele:
-  - `(10*12)+(7*9)`: `<MUL x1="10" x2="12"/>` ist DEP-1, `<MUL x1="7" x2="9"/>` DEP-2,
-    `<ADD x1="<DEP-1>" x2="<DEP-2>"/>` DEP-3.
-  - `((10*12)+(7*9))*3`: wie oben, das ADD ist DEP-3, außen `<MUL x1="<DEP-3>" x2="3"/>` (DEP-4).
-  - Über Runden: Rechnet Runde 1 nur `10*12` (DEP-1), ist ein `<MUL x1="7" x2="9"/>` in Runde 2
-    DEP-2.
-  - Wiederholung: Steht `<ADD x1="1" x2="2"/>` in Runde 1 (DEP-1) und schreibt das Modell es in
-    Runde 2 erneut, ist die Wiederholung DEP-2 (Cache-Treffer mit `add-1`, der Tool-Dienst wird
+  - `(10*12)+(7*9)`: `<MUL x1="10" x2="12"/>` hat die Nummer 1, `<MUL x1="7" x2="9"/>` die 2,
+    `<ADD x1="<DEP:1>" x2="<DEP:2>"/>` die 3 (mit den ids 1, 2, 3 verweist es auf `DEP:1` und `DEP:2`).
+  - `((10*12)+(7*9))*3`: wie oben, das ADD hat die id 3, außen `<MUL x1="<DEP:3>" x2="3"/>` (Nummer 4).
+  - Über Runden: Rechnet Runde 1 nur `10*12` (Nummer 1), ist ein `<MUL x1="7" x2="9"/>` in Runde 2
+    die Nummer 2.
+  - Wiederholung: Steht `<ADD x1="1" x2="2"/>` in Runde 1 (Nummer 1) und schreibt das Modell es in
+    Runde 2 erneut, ist die Wiederholung die Nummer 2 (Cache-Treffer mit `add-1`, der Tool-Dienst wird
     nicht erneut gefragt).
 
 ### 12.4 Ausführung als Abhängigkeitsgraph
 
 - Die Aufrufe eines Blocks bilden einen gerichteten Graphen: Aufruf j hängt von Aufruf i ab, wenn j
-  auf die Nummer von i verweist und i in diesem Block erst ausgeführt wird. Verweise auf Aufrufe
+  auf die `id` von i verweist und i in diesem Block erst ausgeführt wird. Verweise auf Aufrufe
   früherer Runden und auf Cache-Treffer sind bekannte Werte, keine Kanten.
 - Der Proxy führt den Graphen in topologischer Reihenfolge aus. Aufrufe ohne offene Eingabe starten
   sofort und gleichzeitig (`INSTANTRAG_PARALLEL=1`). Ein abhängiger Aufruf startet, sobald alle
@@ -731,8 +732,8 @@ Fortsetzung in zwei Modellanfragen.
   Zahlenformat §3) und schickt den Aufruf selbst an den Tool-Dienst; der Dienst bekommt nur Zahlen
   (§8). Mit `INSTANTRAG_PARALLEL=0` laufen die Aufrufe nacheinander in Textreihenfolge; wegen
   „innere Operationen zuerst“ liegen die Eingaben dann immer schon vor.
-- Ein Verweis auf eine Nummer, die noch kein früherer Aufruf trägt, auch auf die eigene, ergibt
-  `dep_value_error` mit dem Text `DEP-n is not an earlier call` (D3). Zyklen sind damit unmöglich
+- Ein Verweis auf eine `id`, die noch kein früherer Aufruf trägt, auch auf die eigene, ergibt
+  `dep_value_error` mit dem Text `DEP:id is not the id of an earlier call` (D3). Zyklen sind damit unmöglich
   (D4 entfällt).
 - Identität (D2, präzisiert §11.3 und §11.13 Q4): Ein Aufruf ist identisch mit einem früheren, wenn
   Name und Argumente nach dem Einsetzen gleich sind, bei Zahlen über den Zahlwert (Q18). Ein
@@ -762,7 +763,7 @@ Fortsetzung in zwei Modellanfragen.
 - Es gibt kein Attribut `dep`. Ein Element von `ADD` und `MUL` trägt als `id` die `id`, die sein Aufruf
   geschrieben hat (D15); hat der Aufruf keine, seine Nummer (12.3): `<MUL id="1">120</MUL>`, Fehler
   `<ADD id="3" error="dep_value_error">…</ADD>`. Ein `RAG`-Element behält seine interne `id`:
-  `<RAG id="rag-1" source="…">…</RAG>`. Ein Verweis `<DEP-n>` nennt weiter die Nummer (12.3), nicht
+  `<RAG id="rag-1" source="…">…</RAG>`. Ein Verweis `<DEP:id>` nennt die `id` des Aufrufs (12.3), nicht
   die `id`; schreibt das Modell eine abweichende `id`, erscheint sie unverändert im Element.
 - Je Nummer genau ein Element (D1): Eine Wiederholung steht mit der `id` ihres eigenen Aufrufs und mit
   dem Wert des ersten Aufrufs in der Zeile. „jede ID höchstens einmal“ (§11.5) gilt in V2.2 als
@@ -780,7 +781,7 @@ Fortsetzung in zwei Modellanfragen.
   geschickt. Sein Element bekommt `error="dep_value_error"`. Das gilt über Ketten hinweg und für
   Eingaben aus früheren Runden.
 - Der Text nennt die Ursache (D9): den Verweis, dessen Aufruf als erster in der Kette scheiterte, mit
-  seinem Code, etwa `DEP-1 failed (invalid_arguments)`. Mehrere Ursachen stehen durch `; ` getrennt
+  seinem Code, etwa `DEP:1 failed (invalid_arguments)`. Mehrere Ursachen stehen durch `; ` getrennt
   in der Reihenfolge ihrer Nummern.
 - Neue Fehlercodes, zusätzlich zu §5 und §11.9:
 
@@ -798,7 +799,7 @@ Fortsetzung in zwei Modellanfragen.
 - Trace: Je Block mit Verweisen schreibt der Proxy nach der Ausführung ein Ereignis
   `instantrag_dependencies` mit `round` und `calls`. Jeder Eintrag in `calls` gehört zu einem Aufruf
   mit Verweisen und hat `id`, `dep`, `references` (die geschriebenen Verweise, etwa
-  `["DEP-1", "DEP-2"]`), `values` (die eingesetzten Werte, etwa `{"DEP-1": "120", "DEP-2": "63"}`;
+  `["DEP:1", "DEP:2"]`), `values` (die eingesetzten Werte, etwa `{"DEP:1": "120", "DEP:2": "63"}`;
   leer, wenn keiner vorlag) und `status` (`resolved` oder der Fehlercode). `tool_request.arguments`
   zeigt wie bisher die Argumente nach dem Einsetzen. Das Ereignis gehört zur festen Schnittstelle
   (§11.11).
@@ -813,11 +814,11 @@ Fortsetzung in zwei Modellanfragen.
 
   | Variable | Werte (Standard zuerst) | Wirkung |
   |---|---|---|
-  | `INSTANTRAG_DEP` | `v2.1`, `v2.2` | DEP-Regel: `<DEP>` nach §11.7 oder Verweise `<DEP-n>` nach §12 |
+  | `INSTANTRAG_DEP` | `v2.1`, `v2.2` | DEP-Regel: `<DEP>` nach §11.7 oder Verweise `<DEP:id>` nach §12 |
 
   Pro Anfrage überschreibbar mit dem Schlüssel `dep` im Objekt `instantrag` des Felds `de2generator`
   (§11.10), Werte `v2.1` und `v2.2`; andere Werte werden ignoriert.
-- Mit `v2.1` gilt V2.1 exakt wie bisher: `<DEP-n>` ist kein Attributwert nach §2, der Tag ist damit
+- Mit `v2.1` gilt V2.1 exakt wie bisher: `<DEP:id>` ist kein Attributwert nach §2, der Tag ist damit
   kein Aufruf; die Elemente haben die internen ids `mul-1` usw.; die Grenze je Block ist 4. So bleiben frühere Läufe
   (etwa der S6-Pilot vom 2026-12-14) reproduzierbar.
 - Mit `v2.2` ersetzt §12 im Proxy-Modus §11.7 (`<DEP>` in V2), §11.13 Q4 (Identität nach dem
@@ -828,7 +829,7 @@ Fortsetzung in zwei Modellanfragen.
 - Diese Prompts erwähnen `<DEP>` und sind nicht geändert; mit `v2.2` führt ihr `<DEP>` zu
   `dep_syntax`: `prompts/system_v1.xml`, `prompts/system_v1_neutral.xml` (P1),
   `prompts/system_v2_multi.xml` (V2). Die statische Prüfung `prompts/check_prompt.py` kennt `<DEP>`
-  (V1) und mit `--v22` oder einem Dateinamen mit `v2_2` die Schreibweise von V2.2 (D15, `<DEP-n>`).
+  (V1) und mit `--v22` oder einem Dateinamen mit `v2_2` die Schreibweise von V2.2 (D15, D16, `<DEP:id>`).
 
 ### 12.9 Entscheidungen (2026-12-21)
 
@@ -849,10 +850,11 @@ Fortsetzung in zwei Modellanfragen.
 | D13 | Ungültige Verweisformen | A: Call-Versuch mit `invalid_arguments` | 12.2 |
 | D14 | Zeitgrenze bei Ketten | A: 5 s je Aufruf, keine Gesamtgrenze | 12.4 |
 | D15 | Aufruf-id | `ADD`/`MUL` tragen ihre Nummer als `id`; das Ergebnis übernimmt sie; kein Attribut `dep` | 12.2, 12.5 |
+| D16 | Verweis über die id | `<DEP:id>` statt `<DEP-n>`: der Verweis nennt die geschriebene `id` eines früheren Aufrufs, nicht dessen Position; `<DEP-n>` ergibt `dep_syntax`; ein nicht auflösbarer Verweis bleibt `dep_value_error` | 12.2, 12.3 |
 
 Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzung festgelegt:
 
-1. Fehlercode bei D3: `dep_value_error` mit `DEP-n is not an earlier call`, weil der Verweis keinen
+1. Fehlercode bei D3: `dep_value_error` mit `DEP:id is not the id of an earlier call`, weil der Verweis keinen
    Wert liefern kann.
 2. Je Nummer ein Element (aus D1): Eine Wiederholung erscheint mit der `id` ihres eigenen Aufrufs,
    aber mit dem Wert des ersten Aufrufs.

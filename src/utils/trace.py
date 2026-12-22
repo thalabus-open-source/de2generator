@@ -248,7 +248,7 @@ def summary(event: dict) -> str:
             values = call.get("values") or {}
             references = ", ".join(f"{ref}={values[ref]}" if ref in values else ref
                                    for ref in call.get("references") or [])
-            parts.append(f"DEP-{call.get('dep')} {call.get('id')} <- {references} {call.get('status')}")
+            parts.append(f"id {call.get('dep')} {call.get('id')} <- {references} {call.get('status')}")
         return f"round={event.get('round')} dependencies: " + "; ".join(parts)
     if kind == "instantrag_block":
         calls = event.get("calls") or []

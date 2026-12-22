@@ -946,10 +946,10 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(placeholders, ["<RAG/>", "<RAG …/>", "<ADD .../>"])
         self.assertEqual(self._content_of(response), "27")
 
-    PRODUCTS = 'I must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then <ADD x1="<DEP-1>" x2="<DEP-2>"/>'
+    PRODUCTS = 'I must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then <ADD x1="<DEP:1>" x2="<DEP:2>"/>'
     GRAPH_RESULTS = '<RESULTS><MUL id="1">120</MUL> <MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>'
     PRODUCTS_V22 = ('I must obtain <MUL id="1" x1="10" x2="12"/> and <MUL id="2" x1="7" x2="9"/>, '
-                    'then <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>')
+                    'then <ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>')
 
     async def test_v22_runs_a_block_with_references_in_two_model_requests(self) -> None:
         """PROTOCOL.md 12.4 (the goal of V2.2): (10*12)+(7*9) in one block; the proxy runs both
@@ -965,13 +965,13 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         (settings,) = [f for kind, f in events if kind == "instantrag_settings"]
         self.assertEqual(settings["dep"], "v2.2")
         (deps,) = [f for kind, f in events if kind == "instantrag_dependencies"]
-        self.assertEqual(deps["calls"], [{"id": "add-1", "dep": 3, "references": ["DEP-1", "DEP-2"],
-                                          "values": {"DEP-1": "120", "DEP-2": "63"}, "status": "resolved"}])
+        self.assertEqual(deps["calls"], [{"id": "add-1", "dep": 3, "references": ["DEP:1", "DEP:2"],
+                                          "values": {"DEP:1": "120", "DEP:2": "63"}, "status": "resolved"}])
         (card,) = [cp for cp in _ui_find(session.request_id)["checkpoints"] if cp["kind"] == "instantrag_dependencies"]
-        self.assertEqual(card["text"], "DEP-3 (add-1) <- DEP-1 = 120, DEP-2 = 63: resolved")
+        self.assertEqual(card["text"], "id 3 (add-1) <- DEP:1 = 120, DEP:2 = 63: resolved")
 
     async def test_v21_leaves_numbered_references_as_prose(self) -> None:
-        """PROTOCOL.md 12.8: with INSTANTRAG_DEP=v2.1 (default) <DEP-n> is no value of section 2,
+        """PROTOCOL.md 12.8: with INSTANTRAG_DEP=v2.1 (default) <DEP:n> is no value of section 2,
         so the ADD is no call; the round line has no dep attributes, exactly as before."""
         self._rounds_mode()
         response, session, requests, _ = await self._run(
@@ -995,13 +995,13 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self._rounds_mode(INSTANTRAG_DEP="v2.2", INSTANTRAG_BLOCK_WINDOW="0")
         response, session, requests, _ = await self._run(
             [[reasoning(self.PRODUCTS_V22 + ".", tokens=40, reasoning_tokens=40)],
-             [reasoning(' Next <MUL id="2" x1="7" x2="9"/>, then <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20,
+             [reasoning(' Next <MUL id="2" x1="7" x2="9"/>, then <ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>.', tokens=20,
                         reasoning_tokens=20)],
-             [reasoning(' Now <ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>.', tokens=20, reasoning_tokens=20)],
+             [reasoning(' Now <ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>.', tokens=20, reasoning_tokens=20)],
              [content("183"), finish(10)]])
         self.assertEqual((len(requests), session.instantrag_rounds), (4, 3))
         self.assertTrue(self._assistant(requests[3]).endswith(
-            '<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><ADD id="3">183</ADD></RESULTS>\n'))
+            '<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>\n<RESULTS><ADD id="3">183</ADD></RESULTS>\n'))
 
     async def test_placeholders_start_no_round_a_repeated_call_does(self) -> None:
         """A placeholder never starts a block. A repeated call does since V2.1 (PROTOCOL.md 11.13

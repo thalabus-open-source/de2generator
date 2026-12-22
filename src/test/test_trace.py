@@ -342,8 +342,8 @@ def test_continuation_written_as_content_is_read_as_thinking(chain, tmp_path, mo
 
 def test_timeline_summary_of_dependencies() -> None:
     """PROTOCOL.md 12.7: references of a v2.2 block with the values set in, or the failure."""
-    assert trace_module.summary({'event': 'instantrag_dependencies', 'round': 1, 'calls': [{'id': 'add-1', 'dep': 3, 'references': ['DEP-1', 'DEP-2'], 'values': {'DEP-1': '120', 'DEP-2': '63'}, 'status': 'resolved'}, {'id': 'mul-3', 'dep': 4, 'references': ['DEP-3'], 'values': {}, 'status': 'dep_value_error'}]}) == (
-        "round=1 dependencies: DEP-3 add-1 <- DEP-1=120, DEP-2=63 resolved; DEP-4 mul-3 <- DEP-3 dep_value_error")
+    assert trace_module.summary({'event': 'instantrag_dependencies', 'round': 1, 'calls': [{'id': 'add-1', 'dep': 3, 'references': ['DEP:1', 'DEP:2'], 'values': {'DEP:1': '120', 'DEP:2': '63'}, 'status': 'resolved'}, {'id': 'mul-3', 'dep': 4, 'references': ['DEP:3'], 'values': {}, 'status': 'dep_value_error'}]}) == (
+        "round=1 dependencies: id 3 add-1 <- DEP:1=120, DEP:2=63 resolved; id 4 mul-3 <- DEP:3 dep_value_error")
 
 
 def test_timeline_summary_of_tool_rounds() -> None:

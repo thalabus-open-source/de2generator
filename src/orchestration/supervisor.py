@@ -280,7 +280,7 @@ class GenerationSupervisor:
         if instantrag_enabled():  # the condition of this request, for measurements
             trace.event(self.session.request_id, "instantrag_settings", **effective_settings(),
                         overrides=overrides, ignored=ignored)
-            # The dependency rule of this request: v2.1 (<DEP>) or v2.2 (<DEP-n>, section 12)
+            # The dependency rule of this request: v2.1 (<DEP>) or v2.2 (<DEP:id>, section 12)
             self._registry = CallRegistry(dep_mode())
 
         for full_restart in range(max_restarts + 1):
@@ -1212,7 +1212,7 @@ class GenerationSupervisor:
         print_block(detail, False, results, note=self._attempt_label)
         ui_add_checkpoint(session.request_id, "instantrag_result", detail, results)
         if outcome.dependencies:          # mode v2.2: references of the block and their values (12.7)
-            lines = [f"DEP-{entry['dep']} ({entry['id']}) <- "
+            lines = [f"id {entry['dep']} ({entry['id']}) <- "
                      + ", ".join(f"{ref} = {entry['values'][ref]}" if ref in entry["values"] else ref
                                  for ref in entry["references"])
                      + f": {entry['status']}" for entry in outcome.dependencies]

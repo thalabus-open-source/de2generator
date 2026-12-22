@@ -38,7 +38,7 @@ CONTENT_CALL_ENV = "INSTANTRAG_CONTENT_CALL"  # restart | into_think | as_conten
 MAX_ROUNDS_ENV = "INSTANTRAG_MAX_ROUNDS"    # tool rounds per request (default 4)
 BLOCK_WINDOW_ENV = "INSTANTRAG_BLOCK_WINDOW"  # chars without a new call that end a block (200; 0 = first call)
 PARALLEL_ENV = "INSTANTRAG_PARALLEL"        # 1 = calls of a block at once, 0 = one after the other
-# Dependency references (tools/PROTOCOL.md section 12): v2.1 = <DEP> as before, v2.2 = <DEP-n>
+# Dependency references (tools/PROTOCOL.md section 12): v2.1 = <DEP> as before, v2.2 = <DEP:id>
 DEP_ENV = "INSTANTRAG_DEP"
 DEP_MODES = ("v2.1", "v2.2")
 RESUME_MODES = ("continue", "restart")
@@ -172,7 +172,7 @@ def content_call_mode() -> str:
 
 def dep_mode() -> str:
     """'v2.1' (default): <DEP> as in PROTOCOL.md 11.7, exactly as before; 'v2.2': dependency
-    references <DEP-n> run as a graph (PROTOCOL.md section 12)."""
+    references <DEP:id> run as a graph (PROTOCOL.md section 12)."""
     return _choice(DEP_ENV, DEP_MODES, "v2.1")
 
 

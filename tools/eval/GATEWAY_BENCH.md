@@ -648,16 +648,16 @@ mit Fenster 0.
 | Fall | Aufbau | Erwartung im Modus v2.2 | § |
 |---|---|---|---|
 | F15.1 | `(10*12)+(7*9)` in einem Block | Graph; ADD mit 120 und 63; zwei Modellanfragen | 12.4 |
-| F15.2 | `((10*12)+(7*9))*3` in einem Block | Kette, DEP-4 = 549 | 12.3, 12.4 |
-| F15.3 | Runde 1 `10*12`, Runde 2 `7*9` und das ADD | DEP-1 aus Runde 1, DEP-2 aus demselben Block | 12.4 |
+| F15.2 | `((10*12)+(7*9))*3` in einem Block | Kette, id 4 = 549 | 12.3, 12.4 |
+| F15.3 | Runde 1 `10*12`, Runde 2 `7*9` und das ADD | `DEP:1` aus Runde 1, `DEP:2` aus demselben Block | 12.4 |
 | F15.4 | Verweis auf eine spätere Nummer | `dep_value_error`, der übrige Block läuft | 12.4 (D3) |
 | F15.5 | Verweis auf die eigene Nummer | `dep_value_error` | 12.4 (D3) |
 | F15.6 | Eingabe mit ungültiger Verweisform, Kette dahinter | `invalid_arguments`, danach zweimal `dep_value_error` | 12.2 (D13), 12.6 |
 | F15.7 | Tool-Dienst antwortet für `10*12` mit HTTP 500 | `tool_unavailable`, Kette mit `dep_value_error`; die abhängigen Aufrufe erreichen den Dienst nicht | 12.6 |
 | F15.8 | `<DEP>` | `dep_syntax` | 12.2 (D10) |
 | F15.9 | Verweis in `RAG` | `invalid_arguments` | 12.2 (D5) |
-| F15.10 | `<DEP-0>`, `2*<DEP-1>`, `<dep-1>` | je `invalid_arguments` | 12.2 (D13) |
-| F15.11 | Wiederholung in Runde 2, Verweis auf ihre Nummer | Wiederholung ist DEP-2 (Cache-Treffer); MUL mit 3 und 3 | 12.3 (D1) |
+| F15.10 | `<DEP:0>`, `2*<DEP:1>`, `<dep-1>` | je `invalid_arguments` | 12.2 (D13) |
+| F15.11 | Wiederholung in Runde 2, Verweis auf ihre Nummer | Wiederholung ist Nummer 2 (Cache-Treffer); MUL mit 3 und 3 | 12.3 (D1) |
 | F15.12 | Verweis auf Runde 1, nach dem Einsetzen gleich einem früheren Aufruf | Cache-Treffer mit bestehender ID, beim Planen entschieden | 12.4 (D2) |
 | F15.13 | wie F15.12, der Wert entsteht erst im Block | bestehende ID; die vorgesehene bleibt frei, der nächste neue Aufruf erhält die folgende | 12.9 Folgerung 3 |
 | F15.14 | derselbe Aufruf zweimal im Block, danach ein Verweis auf beide | eine Ausführung, zwei Elemente mit derselben ID | 12.5 |
@@ -672,7 +672,7 @@ mit Fenster 0.
 
 - Fehlertexte, auch die Ursache in Ketten (D9), bewertet die Bench nach Q2 nicht. Sie prüfen die
   Unit-Tests in `src/test/test_instantrag_dep.py`.
-- Im Modus v2.1 sind `<DEP-n>`-Werte nach §2 keine Werte, Tags mit ihnen also keine Aufrufe. Dort
+- Im Modus v2.1 sind `<DEP:id>`-Werte nach §2 keine Werte, Tags mit ihnen also keine Aufrufe. Dort
   prüfen die Streams von F15, dass sich v2.1 nicht geändert hat.
 
 ### 9.4 Umfang, Metriken, Erwartung

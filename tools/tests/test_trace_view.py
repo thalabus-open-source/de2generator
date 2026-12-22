@@ -165,9 +165,9 @@ def test_runden_ereignisse_lesbar(tmp_path):
 
 def test_abhaengigkeiten_lesbar(tmp_path):
     """V2.2 (PROTOCOL.md 12.7): Verweise je Aufruf mit eingesetzten Werten oder dem Fehler."""
-    event = {"ms": 240.0, "restart": 0, "attempt": 0, **{'event': 'instantrag_dependencies', 'round': 1, 'calls': [{'id': 'add-1', 'dep': 3, 'references': ['DEP-1', 'DEP-2'], 'values': {'DEP-1': '120', 'DEP-2': '63'}, 'status': 'resolved'}, {'id': 'mul-3', 'dep': 4, 'references': ['DEP-3'], 'values': {}, 'status': 'dep_value_error'}]}}
+    event = {"ms": 240.0, "restart": 0, "attempt": 0, **{'event': 'instantrag_dependencies', 'round': 1, 'calls': [{'id': 'add-1', 'dep': 3, 'references': ['DEP:1', 'DEP:2'], 'values': {'DEP:1': '120', 'DEP:2': '63'}, 'status': 'resolved'}, {'id': 'mul-3', 'dep': 4, 'references': ['DEP:3'], 'values': {}, 'status': 'dep_value_error'}]}}
     path = write_trace(tmp_path / "trace" / "2026-12-21" / "120000_deps.jsonl", [event])
     code, text = view(str(path))
     assert code == trace_view.EXIT_OK
-    assert ("Runde 1, Abhängigkeiten: DEP-3 (add-1) ← DEP-1 = 120, DEP-2 = 63: resolved; "
-            "DEP-4 (mul-3) ← DEP-3: dep_value_error") in text
+    assert ("Runde 1, Abhängigkeiten: id 3 (add-1) ← DEP:1 = 120, DEP:2 = 63: resolved; "
+            "id 4 (mul-3) ← DEP:3: dep_value_error") in text

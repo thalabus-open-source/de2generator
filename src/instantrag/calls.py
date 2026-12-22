@@ -2,7 +2,8 @@
 ids per request, planning of a block and the result elements.
 
 Two rules for data dependencies, chosen per request by INSTANTRAG_DEP: ``v2.1`` (default) keeps
-<DEP> as in section 11.7, exactly as before; ``v2.2`` uses numbered references <DEP-n> and runs a
+<DEP> as in section 11.7, exactly as before; ``v2.2`` uses references <DEP:id> to the id of an
+earlier ADD or MUL call and runs a
 block as a dependency graph (section 12). Every v2.2 path below is behind ``mode == "v2.2"``.
 
 Everything here is pure: no I/O, no clock. ``instantrag.execution`` runs a planned block
@@ -34,8 +35,10 @@ DEP = "<DEP>"
 DEP_MODES = ("v2.1", "v2.2")
 MAX_CALLS_PER_BLOCK = 4            # new calls per block (section 11.3)
 MAX_CALLS_PER_BLOCK_V22 = 8        # in mode v2.2 (section 12.4, D8)
-# A dependency reference of mode v2.2 (section 12.2): the complete value <DEP-n>, n from 1
-DEP_REFERENCE_RE = re.compile(r"<DEP-([1-9][0-9]*)>")
+# A dependency reference of mode v2.2 (section 12.2): the complete value <DEP:id>, id from 1
+DEP_REFERENCE_RE = re.compile(r"<DEP:([1-9][0-9]*)>")
+# The earlier reference form <DEP-n>, now answered with dep_syntax
+DEP_OLD_REFERENCE_RE = re.compile(r"<DEP-[1-9][0-9]*>")
 # The id an ADD or MUL call carries in mode v2.2: its own call number
 CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 MAX_RAG_SECTIONS = 2               # section 6
@@ -55,7 +58,7 @@ HOLD_MESSAGE_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the require
 # A call still being written at the end of the text (PROTOCOL.md 11.13 Q6): "<" followed by the
 # start of a tool name, or "<" as the last character; the collection window waits for it
 _OPEN_CALL_AT_END = re.compile(r"<(?:(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|MU?|AD?|RA?|SU?|DI?)?\Z")
-# Mode v2.2 (section 12.2): values may hold angle brackets (<DEP-n>, and broken forms that are
+# Mode v2.2 (section 12.2): values may hold angle brackets (<DEP:id>, and broken forms that are
 # answered with invalid_arguments); the tag stays an attempted call. Nothing nests.
 _TAG_V22 = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>")
 _WELL_FORMED_V22 = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*\s*')
@@ -92,7 +95,7 @@ class FoundCall:
 
 def find_calls(text: str, base: int = 0, mode: str = "v2.1") -> list[FoundCall]:
     """All calls in ``text`` in order; ``base`` is added to the positions. ``mode`` "v2.2" also
-    reads values with angle brackets such as <DEP-n> (section 12.2)."""
+    reads values with angle brackets such as <DEP:id> (section 12.2)."""
     v22 = mode == "v2.2"
     tag, well_formed, attribute = ((_TAG_V22, _WELL_FORMED_V22, _ATTRIBUTE_V22) if v22
                                    else (_TAG, _WELL_FORMED, _ATTRIBUTE))
@@ -133,9 +136,9 @@ def ends_in_open_call(text: str, mode: str = "v2.1") -> bool:
 
 
 def dep_value_kind(value: str) -> str:
-    """Mode v2.2 (section 12.2): "plain" (no angle brackets), "reference" (<DEP-n>), "old" (<DEP>,
-    answered with dep_syntax) or "invalid" (any other form with angle brackets, D13)."""
-    if value == DEP:
+    """Mode v2.2 (section 12.2): "plain" (no angle brackets), "reference" (<DEP:id>), "old" (<DEP>
+    or <DEP-n>, answered with dep_syntax) or "invalid" (any other form with angle brackets, D13)."""
+    if value == DEP or DEP_OLD_REFERENCE_RE.fullmatch(value):
         return "old"
     if DEP_REFERENCE_RE.fullmatch(value):
         return "reference"
@@ -317,7 +320,7 @@ class BlockPlan:
 
 @dataclass
 class DepItem:
-    """One call of a block in mode v2.2 (section 12): its number and how it is answered.
+    """One call of a block in mode v2.2 (section 12): its number, its id and how it is answered.
 
     ``kind``: ``execute`` (all values known, runs now), ``pending`` (waits for calls of this
     block), ``cached`` (identical to an earlier result), ``dup`` (identical to call ``source`` of
@@ -330,18 +333,23 @@ class DepItem:
     kind: str
     tool_id: str
     arguments: dict[str, str] = field(default_factory=dict)  # after substitution, where known
-    references: list[int] = field(default_factory=list)     # referenced numbers, each once
+    references: list[int] = field(default_factory=list)     # referenced ids, each once
     values: dict[int, str] = field(default_factory=dict)    # values known when planning
-    waits_on: dict[int, int] = field(default_factory=dict)  # number -> index of a call of this block
+    waits_on: dict[int, int] = field(default_factory=dict)  # id -> index of a call of this block
     element: str = ""                    # base element (no dep) of cached and error calls
     value: Optional[str] = None          # the number of a cached result
     key: tuple = ()
     source: Optional[int] = None         # dup: index of the identical earlier call
-    roots: list = field(default_factory=list)  # (number, code) that made this call fail
+    roots: list = field(default_factory=list)  # (id, code) that made this call fail
 
     @property
     def counter(self) -> str:
         return "rag" if self.call.name == "RAG" else "arith"
+
+    @property
+    def ident(self) -> int:
+        """The id a <DEP:id> reference names: the one written on the call, else its number."""
+        return int(self.call.call_id) if self.call.call_id else self.number
 
 
 @dataclass
@@ -368,6 +376,10 @@ class DepEntry:
     call_id: str = ""            # the id written on the call; the call number when it wrote none
 
     @property
+    def ident(self) -> int:
+        return int(self.call_id) if self.call_id else self.number
+
+    @property
     def shown(self) -> str:
         return with_call_id(self.element, self.call_id or str(self.number))
 
@@ -390,7 +402,7 @@ class DepOutcome:
 
 def dep_failure(roots: list) -> str:
     """The text of dep_value_error: the call that failed first in the chain (section 12.6, D9)."""
-    return "; ".join(f"DEP-{number} failed ({code})" for number, code in sorted(set(roots)))
+    return "; ".join(f"DEP:{ident} failed ({code})" for ident, code in sorted(set(roots)))
 
 
 class CallRegistry:
@@ -406,7 +418,7 @@ class CallRegistry:
         self.mode = mode
         self._dep_counters = {"arith": 0, "rag": 0}
         self.dep_entries: list[DepEntry] = []
-        self._dep_by_number: dict[tuple[str, int], DepEntry] = {}
+        self._dep_by_ident: dict[int, DepEntry] = {}   # ADD and MUL calls by id, the latest wins
 
     def _next_id(self, name: str) -> str:
         self._counters[name] = self._counters.get(name, 0) + 1
@@ -552,7 +564,7 @@ class CallRegistry:
         soon as the calls it refers to in this block have values.
         """
         items: list[DepItem] = []
-        here: dict[tuple[str, int], int] = {}    # (counter, number) -> index in this block
+        here: dict[int, int] = {}                # id of an ADD or MUL call -> index in this block
         owners: dict[tuple, int] = {}
         fresh = 0
         for call in calls:
@@ -586,13 +598,14 @@ class CallRegistry:
                     item.kind = "error"
                     item.element = error_element(call.name, item.tool_id, *problem)
                     if not (problem[0] == "dep_value_error" and forward is None):
-                        item.roots = [(number, problem[0])]    # its own failure, not an input's
+                        item.roots = [(item.ident, problem[0])]    # its own failure, not an input's
                 elif item.waits_on:
                     item.kind = "pending"
                 else:
                     item.kind = "execute"
                     owners[item.key] = len(items)
-            here[(counter, number)] = len(items)
+            if counter == "arith":
+                here[item.ident] = len(items)       # a later call with the same id wins
             items.append(item)
         return DepPlan(items, owners)
 
@@ -607,38 +620,40 @@ class CallRegistry:
             return ("unknown_tool", f"{call.name} is reserved and not available")
         kinds = {name: dep_value_kind(value) for name, value in args.items()}
         if "old" in kinds.values():
-            return ("dep_syntax", "DEP is replaced by numbered references: write DEP-n with the "
-                                  "number of a result, for example DEP-1")
+            return ("dep_syntax", "references are written DEP:id, with the id of an earlier "
+                                  "call, for example DEP:1")
         if call.name == "RAG" and any(kind != "plain" for kind in kinds.values()):
             return ("invalid_arguments", "DEP references are not allowed in RAG")
         for name, kind in kinds.items():
             if kind == "invalid":
-                return ("invalid_arguments", f"{name} is neither a number nor a reference DEP-n")
+                return ("invalid_arguments", f"{name} is neither a number nor a reference DEP:id")
         return None
 
     def _dep_inputs(self, item: DepItem, here: dict, items: list[DepItem]) -> Optional[str]:
         """Values, waits and failed inputs of the item's references (sections 12.3, 12.4, 12.6).
-        Returns the message for a reference to no earlier call (D3), else None."""
+        A reference names the id of an earlier ADD or MUL call: of this block (the latest with that
+        id) or of an earlier round. Returns the message for a reference to no such call (D3),
+        else None."""
         failed: list = []
-        for number in item.references:
-            if number >= item.number:          # numbers below the own one belong to earlier calls
-                item.values, item.waits_on = {}, {}
-                return f"DEP-{number} is not an earlier call"
-            if (item.counter, number) in here:
-                index = here[(item.counter, number)]
+        for ident in item.references:
+            if ident in here:
+                index = here[ident]
                 target = items[index]
                 if target.kind == "error":
                     failed.extend(target.roots)
                 elif target.kind == "cached":
-                    item.values[number] = target.value
+                    item.values[ident] = target.value
                 else:                                          # execute, pending or dup
-                    item.waits_on[number] = index
-            else:
-                entry = self._dep_by_number[(item.counter, number)]
+                    item.waits_on[ident] = index
+            elif ident in self._dep_by_ident:
+                entry = self._dep_by_ident[ident]
                 if entry.ok and entry.value is not None:
-                    item.values[number] = entry.value
+                    item.values[ident] = entry.value
                 else:
                     failed.extend(entry.roots)
+            else:
+                item.values, item.waits_on = {}, {}
+                return f"DEP:{ident} is not the id of an earlier call"
         if failed:
             item.roots, item.waits_on = sorted(set(failed)), {}
         return None
@@ -680,7 +695,8 @@ class CallRegistry:
             entry = DepEntry(item.number, item.counter, outcome.tool_id, outcome.element, outcome.value,
                              outcome.ok, list(outcome.roots), self.round, item.call.call_id)
             self.dep_entries.append(entry)
-            self._dep_by_number[(item.counter, item.number)] = entry
+            if item.counter == "arith":
+                self._dep_by_ident[entry.ident] = entry
             if outcome.executed and outcome.ok:          # only results are reused (11.13 Q3)
                 self._by_key[outcome.key] = Entry(outcome.tool_id, item.call.name, outcome.element,
                                                   outcome.value, self.round)

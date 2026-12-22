@@ -98,9 +98,11 @@ def test_v22_prompt_besteht():
         # Aufruf mit nicht numerischer id
         ('<MUL id="1" x1="4" x2="8"/>', '<MUL id="mul-1" x1="4" x2="8"/>'),
         # Verweis auf den eigenen oder einen späteren Aufruf
-        ('<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>', '<ADD id="3" x1="<DEP-3>" x2="<DEP-2>"/>'),
+        ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP:3>" x2="<DEP:2>"/>'),
         # altes <DEP> ohne Nummer
-        ('<ADD id="3" x1="<DEP-1>" x2="<DEP-2>"/>', '<ADD id="3" x1="<DEP>" x2="<DEP-2>"/>'),
+        ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP>" x2="<DEP:2>"/>'),
+        # frühere Schreibweise mit Bindestrich
+        ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP-1>" x2="<DEP:2>"/>'),
         # id an einem RAG-Aufruf
         ('<RAG domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"',
          '<RAG id="1" domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"'),

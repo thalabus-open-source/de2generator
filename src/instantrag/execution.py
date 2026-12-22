@@ -234,7 +234,7 @@ async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str,
         element, number, timing = await call_backend(item, arguments)
         timings.append(timing)
         code = _code(element)
-        failed = [] if code == "resolved" else [(item.number, code)]
+        failed = [] if code == "resolved" else [(item.ident, code)]
         return DepOutcome(item.tool_id, element, number, code == "resolved", failed, True, key, values, code)
 
     async def ensure(index: int) -> DepOutcome:
@@ -268,8 +268,8 @@ async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str,
         done[index].set_result(outcome)
 
     async def settle_pending(index: int, item, values: dict) -> DepOutcome:
-        inputs = {number: await ensure(position) for number, position in item.waits_on.items()}
-        values.update({number: outcome.value for number, outcome in inputs.items() if outcome.ok})
+        inputs = {ident: await ensure(position) for ident, position in item.waits_on.items()}
+        values.update({ident: outcome.value for ident, outcome in inputs.items() if outcome.ok})
         failed = sorted({root for outcome in inputs.values() if not outcome.ok for root in outcome.roots})
         if failed:
             element = error_element(item.call.name, item.tool_id, "dep_value_error", dep_failure(failed))
@@ -309,9 +309,9 @@ async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str,
 
     outcomes = [future.result() for future in done]
     elements = registry.commit_v22(plan, outcomes)
-    dependencies = [{"id": outcome.tool_id, "dep": item.number,
-                     "references": [f"DEP-{number}" for number in item.references],
-                     "values": {f"DEP-{number}": value for number, value in sorted(outcome.values.items())
+    dependencies = [{"id": outcome.tool_id, "dep": item.ident,
+                     "references": [f"DEP:{ident}" for ident in item.references],
+                     "values": {f"DEP:{ident}": value for ident, value in sorted(outcome.values.items())
                                 if value is not None},
                      "status": outcome.status}
                     for item, outcome in zip(items, outcomes) if item.references]

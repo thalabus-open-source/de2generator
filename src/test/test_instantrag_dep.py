@@ -15,7 +15,7 @@ from instantrag.calls import (  # noqa: E402
     dep_value_kind, ends_in_open_call, find_calls, is_placeholder,
 )
 
-SUM = '<ADD x1="<DEP-1>" x2="<DEP-2>"/>'
+SUM = '<ADD x1="<DEP:1>" x2="<DEP:2>"/>'
 
 
 # ── parser (section 12.2) ────────────────────────────────────────────────────
@@ -23,24 +23,24 @@ SUM = '<ADD x1="<DEP-1>" x2="<DEP-2>"/>'
 
 def test_references_are_values_of_a_call_in_v22_only():
     (call,) = find_calls(f"Then I must obtain {SUM}.", mode="v2.2")
-    assert (call.name, call.args, call.problem) == ("ADD", {"x1": "<DEP-1>", "x2": "<DEP-2>"}, "")
+    assert (call.name, call.args, call.problem) == ("ADD", {"x1": "<DEP:1>", "x2": "<DEP:2>"}, "")
     assert find_calls(f"Then I must obtain {SUM}.") == [], "v2.1: no value of section 2, no call"
-    (square,) = find_calls('<MUL x1="<DEP-1>" x2="<DEP-1>"/>', mode="v2.2")
-    assert square.args == {"x1": "<DEP-1>", "x2": "<DEP-1>"}
+    (square,) = find_calls('<MUL x1="<DEP:1>" x2="<DEP:1>"/>', mode="v2.2")
+    assert square.args == {"x1": "<DEP:1>", "x2": "<DEP:1>"}
 
 
 @pytest.mark.parametrize("value, kind", [
-    ("12", "plain"), ("<DEP-1>", "reference"), ("<DEP-12>", "reference"), ("<DEP>", "old"),
-    ("<DEP-0>", "invalid"), ("<DEP-01>", "invalid"), ("<DEP-x>", "invalid"), ("<dep-1>", "invalid"),
-    ("2*<DEP-1>", "invalid"), ("<DEP-1> ", "invalid"), ("a>b", "invalid"),
+    ("12", "plain"), ("<DEP:1>", "reference"), ("<DEP:12>", "reference"), ("<DEP>", "old"), ("<DEP-1>", "old"),
+    ("<DEP:0>", "invalid"), ("<DEP:01>", "invalid"), ("<DEP:x>", "invalid"), ("<dep-1>", "invalid"),
+    ("2*<DEP:1>", "invalid"), ("<DEP:1> ", "invalid"), ("a>b", "invalid"),
 ])
 def test_value_kinds(value, kind):
     assert dep_value_kind(value) == kind
 
 
 @pytest.mark.parametrize("raw", [
-    '<ADD x1="<DEP-0>" x2="1"/>', '<ADD x1="<DEP-01>" x2="1"/>', '<ADD x1="<dep-1>" x2="1"/>',
-    '<ADD x1="2*<DEP-1>" x2="1"/>', '<ADD x1="<DEP>" x2="1"/>', '<RAG domain="fiction" query="<DEP-1>"/>',
+    '<ADD x1="<DEP:0>" x2="1"/>', '<ADD x1="<DEP:01>" x2="1"/>', '<ADD x1="<dep-1>" x2="1"/>',
+    '<ADD x1="2*<DEP:1>" x2="1"/>', '<ADD x1="<DEP>" x2="1"/>', '<RAG domain="fiction" query="<DEP:1>"/>',
 ])
 def test_broken_references_stay_attempted_calls_in_v22(raw):
     """D13: a call with another form in angle brackets is an attempted call (invalid_arguments)."""
@@ -49,19 +49,19 @@ def test_broken_references_stay_attempted_calls_in_v22(raw):
 
 
 def test_tags_that_were_no_calls_stay_no_calls_in_v22():
-    for text in ('<ADD x1="1" x2="2">', '<ADD x1="1" x2="2"></ADD>', '<add x1="<DEP-1>" x2="1"/>',
-                 '<SQRT x1="<DEP-1>"/>', '<ADD id="add-1"/>'):
+    for text in ('<ADD x1="1" x2="2">', '<ADD x1="1" x2="2"></ADD>', '<add x1="<DEP:1>" x2="1"/>',
+                 '<SQRT x1="<DEP:1>"/>', '<ADD id="add-1"/>'):
         assert find_calls(text, mode="v2.2") == [], text
     (bare,) = find_calls("<RAG …/>", mode="v2.2")
     assert is_placeholder(bare)
-    (placeholder,) = find_calls('<ADD x1="..." x2="<DEP-1>"/>', mode="v2.2")
+    (placeholder,) = find_calls('<ADD x1="..." x2="<DEP:1>"/>', mode="v2.2")
     assert is_placeholder(placeholder), "x1 is a placeholder; a reference is not"
 
 
 @pytest.mark.parametrize("text, v21, v22", [
-    ('I must obtain <ADD x1="<DEP-1', False, True),
-    ('I must obtain <ADD x1="<DEP-1>" x2="', False, True),
-    ('I must obtain <ADD x1="<DEP-1>" x2="2"/>', False, False),
+    ('I must obtain <ADD x1="<DEP:1', False, True),
+    ('I must obtain <ADD x1="<DEP:1>" x2="', False, True),
+    ('I must obtain <ADD x1="<DEP:1>" x2="2"/>', False, False),
     ('I must obtain <ADD x1="1" x2="', True, True),
     ("plain text <", True, True),
 ])
@@ -126,7 +126,7 @@ def test_elements_echo_the_written_id_and_a_repeat_has_its_own():
     """12.5: no dep; the element carries the id the call wrote (its number when it wrote none)."""
     registry = CallRegistry("v2.2")
     assert finish_locally(registry, plan_v22(registry, '<ADD id="1" x1="1" x2="2"/>')) == ['<ADD id="1">3</ADD>']
-    line = finish_locally(registry, plan_v22(registry, '<ADD id="2" x1="1" x2="2"/> <MUL x1="<DEP-2>" x2="3"/>'))
+    line = finish_locally(registry, plan_v22(registry, '<ADD id="2" x1="1" x2="2"/> <MUL x1="<DEP:2>" x2="3"/>'))
     assert line == ['<ADD id="2">3</ADD>', '<MUL id="3">9</MUL>']
     assert registry.all_results_line() == '<RESULTS><ADD id="1">3</ADD> <ADD id="2">3</ADD> <MUL id="3">9</MUL></RESULTS>'
     assert with_call_id('<RAG id="rag-1" source="s">t</RAG>', "4") == '<RAG id="rag-1" source="s">t</RAG>'
@@ -141,21 +141,47 @@ def test_a_numeric_id_on_arithmetic_calls_is_accepted_only_in_v22():
         assert find_calls(bad, mode="v2.2")[0].problem == "id_with_arguments"
 
 
+def test_a_reference_names_the_written_id_not_the_position():
+    """<DEP:id> follows the id attribute of an earlier ADD or MUL call, in this block and in
+    earlier rounds; the latest call with an id wins; an unknown id is a dep_value_error."""
+    registry = CallRegistry("v2.2")
+    plan = plan_v22(registry, '<MUL id="5" x1="2" x2="3"/> <MUL id="6" x1="4" x2="5"/> '
+                              '<ADD id="7" x1="<DEP:5>" x2="<DEP:6>"/> <ADD id="8" x1="<DEP:1>" x2="1"/>')
+    assert plan.items[2].waits_on == {5: 0, 6: 1}
+    assert plan.items[3].kind == "error" and "DEP:1 is not the id of an earlier call" in plan.items[3].element
+    finish = CallRegistry("v2.2")
+    finish_locally(finish, plan_v22(finish, '<MUL id="5" x1="2" x2="3"/> <MUL id="5" x1="4" x2="5"/>'))
+    (later,) = plan_v22(finish, '<ADD id="3" x1="<DEP:5>" x2="1"/>').items
+    assert (later.kind, later.arguments) == ("execute", {"x1": "20", "x2": "1"}), "the latest id 5 wins"
+
+
+def test_a_failed_call_is_named_by_its_id_in_the_chain():
+    registry = CallRegistry("v2.2")
+    plan = plan_v22(registry, '<MUL id="3" x1="2" x2="2"/> <SUB x1="1" x2="1"/> <ADD id="5" x1="<DEP:2>" x2="1"/>')
+    assert 'error="dep_value_error">DEP:2 failed (unknown_tool)' in plan.items[2].element
+
+
+def test_the_old_reference_form_is_a_syntax_error_in_v22():
+    registry = CallRegistry("v2.2")
+    (item,) = plan_v22(registry, '<ADD id="1" x1="<DEP-1>" x2="1"/>').items
+    assert item.kind == "error" and 'error="dep_syntax"' in item.element and "DEP:1" in item.element
+
+
 def test_identity_after_substitution_by_value():
-    """12.4 (D2 B): <ADD x1="<DEP-1>" x2="1"/> with DEP-1 = 8 is the earlier ADD(8, 1)."""
+    """12.4 (D2 B): <ADD x1="<DEP:1>" x2="1"/> with DEP:1 = 8 is the earlier ADD(8, 1)."""
     registry = CallRegistry("v2.2")
     finish_locally(registry, plan_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="8.0" x2="1"/>'))
-    (item,) = plan_v22(registry, '<ADD x1="<DEP-1>" x2="1"/>').items
+    (item,) = plan_v22(registry, '<ADD x1="<DEP:1>" x2="1"/>').items
     assert (item.number, item.kind, item.tool_id, item.value) == (3, "cached", "add-1", "9")
 
 
 @pytest.mark.parametrize("text, code, message", [
-    ('<ADD x1="<DEP>" x2="1"/>', "dep_syntax", "write DEP-n"),
-    ('<RAG domain="fiction" query="<DEP-1>"/>', "invalid_arguments", "not allowed in RAG"),
-    ('<ADD x1="<DEP-01>" x2="1"/>', "invalid_arguments", "x1 is neither a number nor a reference"),
-    ('<ADD x1="2*<DEP-1>" x2="1"/>', "invalid_arguments", "x1 is neither"),
-    ('<ADD x1="<DEP-2>" x2="1"/>', "dep_value_error", "DEP-2 is not an earlier call"),   # its own number
-    ('<ADD x1="<DEP-5>" x2="1"/>', "dep_value_error", "DEP-5 is not an earlier call"),
+    ('<ADD x1="<DEP>" x2="1"/>', "dep_syntax", "written DEP:id"),
+    ('<RAG domain="fiction" query="<DEP:1>"/>', "invalid_arguments", "not allowed in RAG"),
+    ('<ADD x1="<DEP:01>" x2="1"/>', "invalid_arguments", "x1 is neither a number nor a reference"),
+    ('<ADD x1="2*<DEP:1>" x2="1"/>', "invalid_arguments", "x1 is neither"),
+    ('<ADD x1="<DEP:2>" x2="1"/>', "dep_value_error", "DEP:2 is not the id of an earlier call"),   # its own number
+    ('<ADD x1="<DEP:5>" x2="1"/>', "dep_value_error", "DEP:5 is not the id of an earlier call"),
     ('<ADD x1="1" x2="2" x3="3"/>', None, None),                                         # the service checks
 ])
 def test_local_errors_of_v22(text, code, message):
@@ -171,13 +197,13 @@ def test_local_errors_of_v22(text, code, message):
 
 
 def test_a_failed_input_names_the_first_failure_of_the_chain():
-    """12.6 (D9 B): DEP-1 fails; DEP-3 depends on it, DEP-4 on DEP-3: both name DEP-1."""
+    """12.6 (D9 B): DEP:1 fails; DEP:3 depends on it, DEP:4 on DEP:3: both name DEP:1."""
     registry = CallRegistry("v2.2")
     finish_locally(registry, plan_v22(registry, '<SUB x1="10" x2="12"/> <MUL x1="7" x2="9"/>'))
-    total, outer = plan_v22(registry, f'{SUM} <MUL x1="<DEP-3>" x2="3"/>').items
+    total, outer = plan_v22(registry, f'{SUM} <MUL x1="<DEP:3>" x2="3"/>').items
     assert (total.number, total.kind, outer.number, outer.kind) == (3, "error", 4, "error")
-    assert total.element == '<ADD id="add-1" error="dep_value_error">DEP-1 failed (unknown_tool)</ADD>'
-    assert outer.element == '<MUL id="mul-2" error="dep_value_error">DEP-1 failed (unknown_tool)</MUL>'
+    assert total.element == '<ADD id="add-1" error="dep_value_error">DEP:1 failed (unknown_tool)</ADD>'
+    assert outer.element == '<MUL id="mul-2" error="dep_value_error">DEP:1 failed (unknown_tool)</MUL>'
 
 
 def test_eight_new_calls_per_block_in_v22_and_the_round_limit():
@@ -271,35 +297,43 @@ def test_the_sum_of_two_products_runs_as_a_graph(service, recorder):
     (arguments,) = [r["arguments"] for r in recorder.of("tool_request") if r["name"] == "ADD"]
     assert arguments == {"x1": "120", "x2": "63"}
     assert recorder.of("instantrag_dependencies") == [{"round": 1, "calls": [
-        {"id": "add-1", "dep": 3, "references": ["DEP-1", "DEP-2"], "values": {"DEP-1": "120", "DEP-2": "63"},
+        {"id": "add-1", "dep": 3, "references": ["DEP:1", "DEP:2"], "values": {"DEP:1": "120", "DEP:2": "63"},
          "status": "resolved"}]}]
 
 
 def test_a_chain_of_three_levels_and_serial_order(service, recorder):
-    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>', parallel=False)
+    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP:3>" x2="3"/>', parallel=False)
     assert outcome.elements[-1] == '<MUL id="4">549</MUL>'
     order = [(entry[1], entry[2]["x1"]) for entry in service["log"] if entry[0] == "start"]
     assert order == [("MUL", "10"), ("MUL", "7"), ("ADD", "120"), ("MUL", "183")], "PARALLEL=0: text order"
 
 
+def test_a_graph_follows_written_ids(service, recorder):
+    outcome = run_v22(CallRegistry("v2.2"), '<MUL id="5" x1="10" x2="12"/> <MUL id="6" x1="7" x2="9"/> '
+                                            '<ADD id="7" x1="<DEP:5>" x2="<DEP:6>"/>')
+    assert outcome.line == ('<RESULTS><MUL id="5">120</MUL> <MUL id="6">63</MUL> '
+                            '<ADD id="7">183</ADD></RESULTS>')
+    assert recorder.of("instantrag_dependencies")[0]["calls"][0]["dep"] == 7
+
+
 def test_a_failed_input_stops_the_chain_and_names_its_cause(service, recorder):
-    """12.6: MUL 10*12 fails (HTTP 500); ADD and the outer MUL are not sent, both name DEP-1."""
+    """12.6: MUL 10*12 fails (HTTP 500); ADD and the outer MUL are not sent, both name DEP:1."""
     service["fail"].add(("MUL", "10", "12"))
-    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP-3>" x2="3"/>')
+    outcome = run_v22(CallRegistry("v2.2"), f'{TWO_PRODUCTS} {SUM} <MUL x1="<DEP:3>" x2="3"/>')
     assert outcome.elements[2:] == [
-        '<ADD id="3" error="dep_value_error">DEP-1 failed (tool_unavailable)</ADD>',
-        '<MUL id="4" error="dep_value_error">DEP-1 failed (tool_unavailable)</MUL>']
+        '<ADD id="3" error="dep_value_error">DEP:1 failed (tool_unavailable)</ADD>',
+        '<MUL id="4" error="dep_value_error">DEP:1 failed (tool_unavailable)</MUL>']
     assert [entry[1] for entry in service["log"] if entry[0] == "start"] == ["MUL", "MUL"]
     statuses = [call["status"] for call in recorder.of("instantrag_dependencies")[0]["calls"]]
     assert statuses == ["dep_value_error", "dep_value_error"]
 
 
 def test_identical_after_substitution_takes_the_existing_id(service, recorder):
-    """12.4 (D2 B, 12.9 item 3): ADD(<DEP-3>, 1) with DEP-3 = 8 is the earlier ADD(8, 1): not run
+    """12.4 (D2 B, 12.9 item 3): ADD(<DEP:3>, 1) with DEP:3 = 8 is the earlier ADD(8, 1): not run
     again, id add-1; its provisional id add-3 stays free, the next new ADD is add-4."""
     registry = CallRegistry("v2.2")
     run_v22(registry, '<ADD x1="8" x2="1"/> <ADD x1="4" x2="4"/>')
-    outcome = run_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="<DEP-3>" x2="1"/> <ADD x1="6" x2="6"/>')
+    outcome = run_v22(registry, '<MUL x1="2" x2="4"/> <ADD x1="<DEP:3>" x2="1"/> <ADD x1="6" x2="6"/>')
     assert outcome.elements == ['<MUL id="3">8</MUL>', '<ADD id="4">9</ADD>', '<ADD id="5">12</ADD>']
     assert ("ADD", {"x1": "8", "x2": "1"}) not in [(e[1], e[2]) for e in service["log"][4:] if e[0] == "start"]
     cached = [r["id"] for r in recorder.of("tool_response") if r.get("cached")]
@@ -310,7 +344,7 @@ def test_two_pending_calls_that_become_identical_run_once_in_text_order(service,
     """The earlier call in the text owns the identity, even when its inputs arrive later."""
     service["delay"][("MUL", "2", "4")] = 0.2           # the first ADD's input is the slow one
     outcome = run_v22(CallRegistry("v2.2"), '<MUL x1="2" x2="4"/> <MUL x1="4" x2="2"/> '
-                                            '<ADD x1="<DEP-1>" x2="1"/> <ADD x1="<DEP-2>" x2="1"/>')
+                                            '<ADD x1="<DEP:1>" x2="1"/> <ADD x1="<DEP:2>" x2="1"/>')
     assert outcome.elements[2:] == ['<ADD id="3">9</ADD>', '<ADD id="4">9</ADD>']
     assert [e[2] for e in service["log"] if e[0] == "start" and e[1] == "ADD"] == [{"x1": "8", "x2": "1"}]
 

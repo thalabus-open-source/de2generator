@@ -161,7 +161,7 @@ def details(event: dict) -> str:
             values = call.get("values") or {}
             references = ", ".join(f"{ref} = {values[ref]}" if ref in values else ref
                                    for ref in call.get("references") or [])
-            parts.append(f"DEP-{call.get('dep', '–')} ({call.get('id', '–')}) ← {references}: "
+            parts.append(f"id {call.get('dep', '–')} ({call.get('id', '–')}) ← {references}: "
                          f"{call.get('status', '–')}")
         return f"Runde {event.get('round', '–')}, Abhängigkeiten: " + "; ".join(parts)
     if kind == "instantrag_block":

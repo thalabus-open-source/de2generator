@@ -7,7 +7,7 @@ Q18), <DEP> (§11.7), Grenzen (§11.3, §11.8, Q5, Q16), Ergebnisse (§11.5, §3
 (§11.1, §11.6, Q11–Q13).
 
 Version 2 (2026-12-21): jeder Fall läuft zusätzlich im Modus v2.2 (Schalter INSTANTRAG_DEP,
-§12: Verweise <DEP-n>, Nummern, Abhängigkeitsgraph, Elemente mit dep), dazu die Familie F15. Die
+§12: Verweise <DEP:n>, Nummern, Abhängigkeitsgraph, Elemente mit dep), dazu die Familie F15. Die
 Streams des Modus v2.1 sind byte-gleich zu Version 1.
 
 Absichtlich importiert dieses Modul nichts aus src/: Die Wahrheit soll aus dem Protokoll kommen,
@@ -56,13 +56,14 @@ PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
 BARE_BODY = re.compile(r"[\s.…]*")                    # Q1-Ergänzung: <RAG/>, <RAG …/>, <ADD .../>
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")             # §2 Zahlen, Q18
 INCOMPLETE_TAIL = re.compile(r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")  # Q6
-# Modus v2.2 (§12.2): Werte dürfen spitze Klammern enthalten; Verweis = vollständiger Wert <DEP-n>
+# Modus v2.2 (§12.2): Werte dürfen spitze Klammern enthalten; Verweis = vollständiger Wert <DEP:n>
 TAG_V22 = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>")
 WELL_FORMED_V22 = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*\s*')
 ATTRIBUTE_V22 = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
 INCOMPLETE_TAIL_V22 = re.compile(
     r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<[^<>]*>)*(?:<[^<>]*)?|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")
-REFERENCE = re.compile(r"<DEP-([1-9][0-9]*)>")
+REFERENCE = re.compile(r"<DEP:([1-9][0-9]*)>")
+OLD_REFERENCE = re.compile(r"<DEP-[1-9][0-9]*>")                 # frühere Schreibweise, jetzt dep_syntax
 MAX_NEW_V22 = 8                                      # §12.4, D8
 
 
@@ -117,8 +118,8 @@ def with_call_id(element: str, number: int) -> str:
 
 
 def value_kind(value: str) -> str:
-    """§12.2: plain, reference (<DEP-n>), old (<DEP>, D10) oder invalid (andere spitze Klammern, D13)."""
-    if value == DEP:
+    """§12.2: plain, reference (<DEP:id>), old (<DEP> oder <DEP-n>, D10) oder invalid (andere spitze Klammern, D13)."""
+    if value == DEP or OLD_REFERENCE.fullmatch(value):
         return "old"
     if REFERENCE.fullmatch(value):
         return "reference"
@@ -965,37 +966,37 @@ def family_f14(case_id: str) -> Case:
 
 
 PROD_A, PROD_B = '<MUL x1="10" x2="12"/>', '<MUL x1="7" x2="9"/>'
-REF_SUM = '<ADD x1="<DEP-1>" x2="<DEP-2>"/>'
-WORKING = "Let me compute that."                     # kein Wartesatz: in v2.1 bleibt <DEP-n> Fließtext
+REF_SUM = '<ADD x1="<DEP:1>" x2="<DEP:2>"/>'
+WORKING = "Let me compute that."                     # kein Wartesatz: in v2.1 bleibt <DEP:n> Fließtext
 
 
 def family_f15(case_id: str) -> tuple:
     """F15 Dependency-Verweise (Version 2, §12); Rückgabe: (Fall, Fenster)."""
     q = "What is (10 * 12) + (7 * 9)?"
     work = lambda text: think(text, WORKING)  # noqa: E731
-    outer = '<MUL x1="<DEP-3>" x2="3"/>'
+    outer = '<MUL x1="<DEP:3>" x2="3"/>'
     fail_first = {"overrides": [{"name": "MUL", "arguments": {"x1": "10", "x2": "12"}, "mode": "http500"}]}
     fail_sum = {"overrides": [{"name": "ADD", "arguments": {"x1": "8", "x2": "1"}, "mode": "http500"}]}
-    equal_later = f'{tag("MUL", 2, 4)} {tag("MUL", 4, 2)} <ADD x1="<DEP-1>" x2="1"/> <ADD x1="<DEP-2>" x2="1"/>.'
+    equal_later = f'{tag("MUL", 2, 4)} {tag("MUL", 4, 2)} <ADD x1="<DEP:1>" x2="1"/> <ADD x1="<DEP:2>" x2="1"/>.'
     scripts = {
         "F15.1": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}."), final("183")], 200, {}),
         "F15.2": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}, then {outer}."), final("549")], 200, {}),
         "F15.3": ([work(f"I must obtain {PROD_A}."), work(f"Next {PROD_B} and {REF_SUM}."), final("183")], 200, {}),
-        "F15.4": ([work(f'I must obtain <ADD x1="<DEP-2>" x2="1"/> and {tag("MUL", 3, 4)}.'), final()], 200, {}),
-        "F15.5": ([work(f'{tag("MUL", 2, 3)} and <ADD x1="<DEP-2>" x2="1"/>.'), final()], 200, {}),
-        "F15.6": ([work(f'<MUL x1="10" x2="<DEP-01>"/> {PROD_B} {REF_SUM} {outer}.'), final()], 200, {}),
+        "F15.4": ([work(f'I must obtain <ADD x1="<DEP:2>" x2="1"/> and {tag("MUL", 3, 4)}.'), final()], 200, {}),
+        "F15.5": ([work(f'{tag("MUL", 2, 3)} and <ADD x1="<DEP:2>" x2="1"/>.'), final()], 200, {}),
+        "F15.6": ([work(f'<MUL x1="10" x2="<DEP:01>"/> {PROD_B} {REF_SUM} {outer}.'), final()], 200, {}),
         "F15.7": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}, then {outer}."), final()], 200,
                   fail_first),
         "F15.8": ([work(f'{tag("MUL", 2, 3)} then <ADD x1="<DEP>" x2="1"/>.'), final()], 200, {}),
-        "F15.9": ([work(f'{tag("MUL", 2, 3)} then <RAG domain="fiction" query="<DEP-1>"/>.'), final()], 200, {}),
-        "F15.10": ([work(f'{tag("MUL", 2, 3)} then <ADD x1="<DEP-0>" x2="1"/> <ADD x1="2*<DEP-1>" x2="1"/> '
+        "F15.9": ([work(f'{tag("MUL", 2, 3)} then <RAG domain="fiction" query="<DEP:1>"/>.'), final()], 200, {}),
+        "F15.10": ([work(f'{tag("MUL", 2, 3)} then <ADD x1="<DEP:0>" x2="1"/> <ADD x1="2*<DEP:1>" x2="1"/> '
                          f'<ADD x1="<dep-1>" x2="1"/>.'), final()], 200, {}),
         "F15.11": ([work(f"I must obtain {tag('ADD', 1, 2)}."),
-                    work(f'Again {tag("ADD", 1, 2)} and <MUL x1="<DEP-2>" x2="3"/>.'), final("9")], 200, {}),
-        "F15.12": ([work(f"{tag('MUL', 2, 4)} and {tag('ADD', 8, 1)}."), work('Then <ADD x1="<DEP-1>" x2="1"/>.'),
+                    work(f'Again {tag("ADD", 1, 2)} and <MUL x1="<DEP:2>" x2="3"/>.'), final("9")], 200, {}),
+        "F15.12": ([work(f"{tag('MUL', 2, 4)} and {tag('ADD', 8, 1)}."), work('Then <ADD x1="<DEP:1>" x2="1"/>.'),
                     final("9")], 200, {}),
         "F15.13": ([work(f"{tag('ADD', 8, 1)}."),
-                    work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP-2>" x2="1"/> {tag("ADD", 6, 6)}.'), final()], 200, {}),
+                    work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP:2>" x2="1"/> {tag("ADD", 6, 6)}.'), final()], 200, {}),
         "F15.14": ([work(f"{PROD_A} {PROD_A} {REF_SUM}."), final("240")], 200, {}),
         "F15.15": ([work(" ".join(tag("ADD", n, 0) for n in range(1, 10)) + "."), final()], 200, {}),
         "F15.16": ([work(f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}."), work(f"Next {PROD_B}, then {REF_SUM}."),
@@ -1004,10 +1005,10 @@ def family_f15(case_id: str) -> tuple:
         "F15.18": ([stream(seg("reasoning", "I will use tools."),
                            seg("content", f"I must obtain {PROD_A} and {PROD_B}, then {REF_SUM}\n{HOLD}")),
                     final("183")], 200, {}),
-        "F15.19": ([work(f'{RAG_BOB} {tag("MUL", 2, 3)} <ADD x1="<DEP-1>" x2="1"/>.'), final()], 200, {}),
-        "F15.20": ([work(f'{PROD_A} and <MUL x1="<DEP-1>" x2="<DEP-1>"/>.'), final("14400")], 200, {}),
+        "F15.19": ([work(f'{RAG_BOB} {tag("MUL", 2, 3)} <ADD x1="<DEP:1>" x2="1"/>.'), final()], 200, {}),
+        "F15.20": ([work(f'{PROD_A} and <MUL x1="<DEP:1>" x2="<DEP:1>"/>.'), final("14400")], 200, {}),
         "F15.21": ([work(equal_later), final()], 200, fail_sum),
-        "F15.22": ([work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP-1>" x2="1"/> {tag("ADD", 8, 1)}.'), final()], 200, {}),
+        "F15.22": ([work(f'{tag("MUL", 2, 4)} <ADD x1="<DEP:1>" x2="1"/> {tag("ADD", 8, 1)}.'), final()], 200, {}),
     }
     upstream, window, fake = scripts[case_id]
     return Case(case_id, "F15", q, upstream, tool_fake=fake), window

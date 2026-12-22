@@ -83,13 +83,13 @@ def test_hand_case_block_of_only_a_repeat(specs):
 
 def test_hand_case_dependency_graph_v22(specs):
     """F15.1 im Modus v2.2 (§12.4, §12.5): ein Block, drei Aufrufe, ADD mit 120 und 63; zwei
-    Modellanfragen; derselbe Stream in v2.1 kennt <DEP-n> nicht (§12.8)."""
+    Modellanfragen; derselbe Stream in v2.1 kennt <DEP:n> nicht (§12.8)."""
     expect = specs["F15.1-fix1-continue-w200-restart-p1-r4-v22"]["expect"]
     assert expect["executions"][-1] == {"id": "add-1", "name": "ADD", "arguments": {"x1": "120", "x2": "63"}}
     (following,) = expect["next_requests"]
     assert following["messages"][-1]["content"] == (
         '<think>\nI must obtain <MUL x1="10" x2="12"/> and <MUL x1="7" x2="9"/>, then '
-        '<ADD x1="<DEP-1>" x2="<DEP-2>"/>\n<RESULTS><MUL id="1">120</MUL> '
+        '<ADD x1="<DEP:1>" x2="<DEP:2>"/>\n<RESULTS><MUL id="1">120</MUL> '
         '<MUL id="2">63</MUL> <ADD id="3">183</ADD></RESULTS>\n')
     assert expect["blocks"][0]["dependencies"] == [{"dep": 3, "status": "resolved"}]
     old = specs["F15.1-fix1-continue-w200-restart-p1-r4"]["expect"]
