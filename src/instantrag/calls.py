@@ -1,10 +1,10 @@
 """Tool calls of the proxy mode (tools/PROTOCOL.md section 11, V2): detection, placeholders,
 ids per request, planning of a block and the result elements.
 
-Two rules for data dependencies, chosen per request by INSTANTRAG_DEP: ``v2.1`` (default) keeps
-<DEP> as in section 11.7, exactly as before; ``v2.2`` uses references <DEP:id> to the id of an
-earlier ADD or MUL call and runs a
-block as a dependency graph (section 12). Every v2.2 path below is behind ``mode == "v2.2"``.
+Two rules for data dependencies, chosen per request by INSTANTRAG_DEP: ``v2.2`` (default) uses
+references <DEP:id> to the id of an earlier ADD or MUL call and runs a block as a dependency
+graph (section 12); ``v2.1`` keeps <DEP> as in section 11.7, exactly as before. Every v2.2 path
+below is behind ``mode == "v2.2"``.
 
 Everything here is pure: no I/O, no clock. ``instantrag.execution`` runs a planned block
 against the tool service (or the mock) and hands the outcome back to ``CallRegistry.commit``.

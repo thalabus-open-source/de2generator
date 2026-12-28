@@ -421,9 +421,9 @@ nicht mehr geschnitten.
 |---|---|---|
 | `INSTANTRAG_RESUME` | `continue`, `restart` | Fortsetzung oder Neustart je Runde |
 | `INSTANTRAG_PREFILL` | `think_content`, `reasoning_field`, `im_start` | Form der partiellen Assistant-Nachricht |
-| `INSTANTRAG_CONTINUE_FINAL` | `1`, `0` | `continue_final_message` und `add_generation_prompt=false` mitsenden |
+| `INSTANTRAG_CONTINUE_FINAL` | `0`, `1` | `continue_final_message` und `add_generation_prompt=false` mitsenden (bis 2026-12-21 war `1` der Standard) |
 | `INSTANTRAG_CUT` | `keep_call`, `replace_call` | Aufrufe im Präfix stehen lassen oder durch `<RESULTS>` ersetzen |
-| `INSTANTRAG_CONTENT_CALL` | `restart`, `into_think`, `as_content` | Block in der sichtbaren Antwort |
+| `INSTANTRAG_CONTENT_CALL` | `into_think`, `restart`, `as_content` | Block in der sichtbaren Antwort (bis 2026-12-21 war `restart` der Standard) |
 | `INSTANTRAG_MAX_ROUNDS` | `4` | Rundengrenze (11.8) |
 | `INSTANTRAG_BLOCK_WINDOW` | `200`, `0` = Schnitt nach dem ersten Aufruf | Sammelfenster in Zeichen (11.2) |
 | `INSTANTRAG_PARALLEL` | `1`, `0` | gleichzeitige oder serielle Ausführung (11.4) |
@@ -889,7 +889,8 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
    Ausführung feststeht, bekommt beim Planen eine neue ID. Ist er danach ein Cache-Treffer, trägt
    sein Element die bestehende ID, und die vorgesehene bleibt frei. So bleiben die IDs unabhängig von
    der Laufzeit der Werkzeuge in Textreihenfolge.
-4. Standard des Schalters (aus D11): `v2.1`, weil die Prompts weiter `<DEP>` lehren.
+4. Standard des Schalters (aus D11): seit 2026-12-22 `v2.2` (12.8). Bis 2026-12-21 war es `v2.1`,
+   weil die Prompts damals `<DEP>` lehrten.
 5. Reihenfolge der Prüfungen je Aufruf im Modus `v2.2`: `round_limit`, `too_many_calls`,
    `invalid_tag`, `unknown_tool`, `dep_syntax`, `invalid_arguments` (Verweis in `RAG`, ungültige
    Verweisform), `dep_value_error` (Verweis ohne früheren Aufruf, Eingabe ohne Wert); danach die
