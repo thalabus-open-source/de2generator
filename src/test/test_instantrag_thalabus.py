@@ -62,6 +62,8 @@ def thalabus(monkeypatch):
     monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid/")
     monkeypatch.setenv("THALABUS_TOKEN", TOKEN)
     monkeypatch.setenv("THALABUS_POLL", "0")
+    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"):
+        monkeypatch.delenv(name, raising=False)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **options: real_client(transport=httpx.MockTransport(handler), **options))
@@ -84,6 +86,32 @@ def test_a_query_runs_the_three_step_flow_and_returns_fragment_ids_and_text(thal
                         "rerank": False, "async": True, "overwrite": True}
     assert last[1] == "/v1/dataset/job-1/contents"
     assert thalabus["polls"] == 2, "polled until the job left running"
+
+
+# Parts of a document rank before the whole document; the first part is in two documents
+PARTS_FIRST = [
+    {"content_url": "doc://docid-1-c1", "text": "Bob slept by\nthe stove."},
+    {"content_url": "doc://docid-1-c2", "text": "He woke up at noon."},
+    {"content_url": "doc://docid-3", "text": "A third passage."},
+    {"content_url": "doc://docid-2", "text": "Joy baked bread. Bob slept by the stove."},
+    {"content_url": "doc://docid-1", "text": "Bob slept by the stove. He woke up at noon."},
+]
+
+
+@pytest.mark.parametrize("sections, dedup, sources", [
+    ("", "", ["docid-1-c1", "docid-1-c2"]),
+    ("3", "0", ["docid-1-c1", "docid-1-c2", "docid-3"]),
+    ("", "1", ["docid-2", "docid-1"]),
+    ("5", "1", ["docid-2", "docid-1", "docid-3"]),
+])
+def test_the_switches_choose_the_fragments(thalabus, monkeypatch, sections, dedup, sources):
+    thalabus["contents"] = PARTS_FIRST
+    monkeypatch.setenv("INSTANTRAG_RAG_SECTIONS", sections)
+    monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", dedup)
+    (element,) = run(CALL).elements
+    texts = {part["content_url"][6:]: part["text"] for part in PARTS_FIRST}
+    assert element == (f'<RAG id="rag-7" source="{" ".join("doc://" + source for source in sources)}">'
+                       + "\n\n".join(texts[source] for source in sources) + "</RAG>")
 
 
 def test_the_result_carries_the_id_of_its_call_and_a_repeat_is_not_asked_again(thalabus):

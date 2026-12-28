@@ -29,7 +29,9 @@ from instantrag.calls import (
     ARITHMETIC_TOOLS, BlockPlan, CallRegistry, DepOutcome, DepPlan, PlannedCall, arithmetic_element,
     call_key, compute, dep_failure, error_element, is_thalabus_call, rag_element, results_line,
 )
-from instantrag.instantrag import HTTP_TIMEOUT, MOCK_SOURCE, instantrag_url, mock_passage
+from instantrag.instantrag import (
+    HTTP_TIMEOUT, MOCK_SOURCE, instantrag_url, mock_passage, rag_dedup, rag_sections,
+)
 from utils import trace
 from utils.tls import shared_ssl_context
 
@@ -135,7 +137,7 @@ async def _run_thalabus(item: PlannedCall, request_id: Optional[str]) -> tuple[s
     started_at = time.time()
     started = time.monotonic()
     answer = await thalabus_query_client.query(query, dataset)
-    element = rag_element(item.tool_id, answer)
+    element, _ = _element(item, answer)
     duration = _ms(time.monotonic() - started)
     trace.event(request_id, "tool_response", backend="thalabus", id=item.tool_id, name="RAG",
                 answer=answer, results=element, duration_ms=duration, cached=False)
@@ -153,7 +155,7 @@ async def _run_local(item: PlannedCall, request_id: Optional[str]) -> tuple[str,
 def _element(item: PlannedCall, answer: object) -> tuple[str, Optional[str]]:
     if item.call.name in ARITHMETIC_TOOLS:
         return arithmetic_element(item.call.name, item.tool_id, answer)
-    return rag_element(item.tool_id, answer), None
+    return rag_element(item.tool_id, answer, rag_sections(), rag_dedup()), None
 
 
 async def run_block(plan, registry: CallRegistry, *, backend: str = "http",

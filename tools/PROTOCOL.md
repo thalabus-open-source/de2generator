@@ -6,6 +6,8 @@ ist inhaltlich unverändert seit 2026-12-03, damit die bisherigen Läufe reprodu
 offenen Punkte zu V2 stehen jetzt in §11.14.
 2026-12-21: Abschnitt 12 (V2.2 Dependency-Verweise) ergänzt und entschieden; gilt mit
 `INSTANTRAG_DEP=v2.2`; seit 2026-12-22 ist das der Standard, V2.1 gilt mit `INSTANTRAG_DEP=v2.1`.
+2026-12-28: Zahl und Auswahl der RAG-Abschnitte im Proxy-Modus einstellbar (§11.10); mit den
+Standardwerten bleiben die Ergebnisse gleich.
 Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -398,7 +400,8 @@ Unterschiede zu V1 auf einen Blick:
 | Runden je Anfrage | `INSTANTRAG_MAX_ROUNDS`, Standard 4 |
 | Neue Aufrufe je Block | höchstens 4 (11.3) |
 | Sammelfenster | `INSTANTRAG_BLOCK_WINDOW` Zeichen, Standard 200 |
-| RAG-Abschnitte, Länge, `query`, Argumente | wie §6 |
+| RAG-Abschnitte je Suche | `INSTANTRAG_RAG_SECTIONS`, Standard 2 wie in §6 (Auswahl in 11.10) |
+| Länge je Abschnitt, `query`, Argumente | wie §6 |
 
 Nach der letzten erlaubten Runde erhält jeder weitere neue Aufruf ein Fehlerelement `round_limit`;
 das Modell schreibt einmal weiter und soll mit den vorhandenen Ergebnissen antworten. Danach wird
@@ -423,7 +426,22 @@ nicht mehr geschnitten.
 | `INSTANTRAG_MAX_ROUNDS` | `4` | Rundengrenze (11.8) |
 | `INSTANTRAG_BLOCK_WINDOW` | `200`, `0` = Schnitt nach dem ersten Aufruf | Sammelfenster in Zeichen (11.2) |
 | `INSTANTRAG_PARALLEL` | `1`, `0` | gleichzeitige oder serielle Ausführung (11.4) |
+| `INSTANTRAG_RAG_SECTIONS` | `2`, ganze Zahl ≥ 1 | so viele Abschnitte je Suche gehen höchstens an das Modell |
+| `INSTANTRAG_RAG_DEDUP` | `0`, `1` | Abschnitte weglassen, deren Text in einem anderen derselben Suche steckt |
 | `TOOL_DELAY_MS` (Tool-Dienst) | `0` | künstliche Verzögerung je Antwort (11.4) |
+
+Auswahl der RAG-Abschnitte, für jede Suche einzeln und in dieser Reihenfolge:
+
+1. Abschnitte ohne Text entfallen.
+2. Mit `INSTANTRAG_RAG_DEDUP=1` entfällt jeder Abschnitt, dessen Text vollständig in einem anderen
+   Abschnitt derselben Suche steckt. Für den Vergleich wird Leerraum vereinheitlicht, weitergegeben
+   wird der Originaltext. Der längere Abschnitt bleibt und übernimmt den besseren der beiden Plätze.
+   Steckt ein Abschnitt in mehreren verbleibenden, übernimmt nur der am besten platzierte von ihnen
+   den Platz. Bei gleichen Texten bleibt der erste.
+3. Von den übrigen gehen die ersten `INSTANTRAG_RAG_SECTIONS` an das Modell.
+
+Beide Schalter kommen nur aus der Umgebung. Der Tool-Dienst liefert höchstens 2 Abschnitte (§6);
+mehr als 2 wirken deshalb nur bei Thalabus (§12.10). Der Mock gibt seine eine Passage immer weiter.
 
 Pro Anfrage überschreibbar (für Messläufe in einem Serverlauf): Das Objekt `instantrag` im Feld
 `de2generator` der Anfrage darf genau diese Schlüssel setzen, für diese Anfrage allein:
@@ -881,8 +899,9 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
   Tool-Dienst oder den Mock.
 - Ablauf wie `client/ThalabusQueryApiExample.py`: `POST /v1/query/execute` (`async`, `overwrite`),
   `GET /v1/query/jobs/{handle}` bis der Job fertig ist, `GET /v1/dataset/{handle}/contents`.
-- Ergebnis: je Fragment seine vollständige Id (`content_url`) als `source` und sein ungekürzter Text,
-  höchstens zwei Fragmente (§6), doppelte Ids entfallen. Status `empty` ergibt `no_results`; fehlende
+- Ergebnis: je Fragment seine vollständige Id (`content_url`) als `source` und sein ungekürzter Text;
+  doppelte Ids entfallen. Welche Fragmente an das Modell gehen, regeln `INSTANTRAG_RAG_SECTIONS`
+  (Standard 2) und `INSTANTRAG_RAG_DEDUP` (§11.10). Status `empty` ergibt `no_results`; fehlende
   Konfiguration, Verbindungsfehler, HTTP-Fehler, ein fehlgeschlagener Job und die Zeitüberschreitung
   ergeben `tool_unavailable`.
 - Konfiguration nur über die Umgebung oder die `.env` im Repo-Root (nie in versionierten Dateien, Trace oder Log;

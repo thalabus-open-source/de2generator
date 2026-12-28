@@ -294,6 +294,50 @@ def test_elements_are_cleaned_and_errors_named_by_tool():
     assert rag_element("rag-2", {"sections": []}) == '<RAG id="rag-2" error="no_results">no matching section</RAG>'
 
 
+# ── selection of the RAG sections (section 11.10) ────────────────────────────
+
+
+def rag(texts: tuple, **switches) -> str:
+    """The element for sections with these texts; their sources are s1, s2, … in this order."""
+    sections = [{"source": f"s{number}", "text": text} for number, text in enumerate(texts, 1)]
+    return rag_element("rag-1", {"sections": sections}, **switches)
+
+
+def chosen(texts: tuple, **switches) -> str:
+    """The element's sources: the sections passed on, in their order."""
+    return rag(texts, **switches).split('source="')[1].split('"')[0]
+
+
+def test_by_default_the_first_two_sections_with_text_are_passed_on():
+    texts = ("One  <b>.\n", " ", "Part of four.", "This is not Part of four. It is longer.")
+    assert rag(texts) == '<RAG id="rag-1" source="s1 s3">One  (b).\n\nPart of four.</RAG>'
+
+
+@pytest.mark.parametrize("limit, sources", [(1, "s1"), (3, "s1 s2 s3"), (9, "s1 s2 s3 s4")])
+def test_the_number_of_sections_is_adjustable(limit, sources):
+    assert chosen(("one", "two", "three", "four"), limit=limit) == sources
+
+
+@pytest.mark.parametrize("texts, sources", [
+    (("stove", "other", "by the stove"), "s3 s2"),                         # the longer one moves up
+    (("by the stove", "other", "stove"), "s1 s2"),                         # or keeps its better place
+    (("the\n stove", "other", "by the stove\tat noon"), "s3 s2"),          # white space is no difference
+    (("stove", "by the stove", "by the stove at noon", "other"), "s3 s4"),  # a chain leaves the longest
+    (("same", "other", "same"), "s1 s2"),                                  # equal texts: the first one stays
+    (("stove", "other", "by the stove", "on the stove"), "s3 s2 s4"),      # one heir: the better placed one
+    (("one", "two", "three"), "s1 s2 s3"),                                 # nothing contained, nothing changed
+])
+def test_dedup_keeps_the_longer_section_at_the_better_place(texts, sources):
+    assert chosen(texts, limit=9, dedup=True) == sources
+
+
+def test_dedup_comes_before_the_cut_and_passes_on_the_original_text():
+    texts = ("Bob  slept.", "Joy baked.", "At noon\n\nBob slept. Joy baked.", "A <third> one.")
+    assert rag(texts, limit=2, dedup=True) == (
+        '<RAG id="rag-1" source="s3 s4">At noon\n\nBob slept. Joy baked.\n\nA (third) one.</RAG>')
+    assert rag((" ", ""), limit=2, dedup=True) == '<RAG id="rag-1" error="no_results">no matching section</RAG>'
+
+
 # ── switches ─────────────────────────────────────────────────────────────────
 
 
@@ -311,3 +355,25 @@ def test_switch_defaults_and_values(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         assert instantrag_module.block_window() == 200
     assert any("INSTANTRAG_BLOCK_WINDOW" in r.getMessage() for r in caplog.records)
+
+
+def test_rag_switches_defaults_and_values(monkeypatch, caplog):
+    def switches() -> tuple:
+        return instantrag_module.rag_sections(), instantrag_module.rag_dedup()
+
+    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"):
+        monkeypatch.delenv(name, raising=False)
+    assert switches() == (2, False)
+    monkeypatch.setenv("INSTANTRAG_RAG_SECTIONS", "3")
+    monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", "1")
+    assert switches() == (3, True)
+    monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", "0")
+    assert switches() == (3, False)
+    for sections, dedup in (("0", "2"), ("-1", "yes"), ("two", "x")):
+        monkeypatch.setenv("INSTANTRAG_RAG_SECTIONS", sections)
+        monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", dedup)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert switches() == (2, False), "an unusable value means the default"
+        messages = " ".join(r.getMessage() for r in caplog.records)
+        assert "INSTANTRAG_RAG_SECTIONS" in messages and "INSTANTRAG_RAG_DEDUP" in messages

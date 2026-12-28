@@ -43,7 +43,7 @@ DEP_OLD_REFERENCE_RE = re.compile(r"<DEP-[1-9][0-9]*>")
 CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # The id a RAG call carries in mode v2.2 (e.g. rag-1); it also names the Thalabus dataset
 RAG_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-MAX_RAG_SECTIONS = 2               # section 6
+DEFAULT_RAG_SECTIONS = 2           # passed on per search (section 11.8, INSTANTRAG_RAG_SECTIONS)
 
 # A tool tag: name, then anything but angle brackets (or a literal <DEP>), then "/>". Loose on
 # purpose: a call with broken attribute syntax is still a call and gets an invalid_tag error.
@@ -204,8 +204,29 @@ def value_element(name: str, tool_id: str, value: str) -> str:
     return f'<{name} id="{tool_id}">{clean(value)}</{name}>'
 
 
-def rag_element(tool_id: str, answer: object) -> str:
-    """{"sections": [...]} or {"error": ..., "message": ...} from the tool service as an element."""
+def _without_contained(sections: list[dict]) -> list[dict]:
+    """The sections without those whose text is completely part of another one's, compared with
+    white space normalized (section 11.10). The longer one stays and takes the better of the two
+    places. A section that is part of several remaining ones hands its place only to the best
+    placed of them; of equal texts the first one stays."""
+    texts = [" ".join(section["text"].split()) for section in sections]
+
+    def covers(other: int, index: int) -> bool:
+        longer = len(texts[other]) > len(texts[index])
+        return texts[index] in texts[other] and (longer or other < index)
+
+    indexes = range(len(sections))
+    place = {index: index for index in indexes if not any(covers(other, index) for other in indexes)}
+    for index in indexes:
+        if index not in place:
+            heir = min(other for other in place if covers(other, index))
+            place[heir] = min(place[heir], index)
+    return [sections[index] for index in sorted(place, key=place.get)]
+
+
+def rag_element(tool_id: str, answer: object, limit: int = DEFAULT_RAG_SECTIONS, dedup: bool = False) -> str:
+    """{"sections": [...]} or {"error": ..., "message": ...} from the tool service as an element.
+    It holds the first ``limit`` sections; ``dedup`` drops contained ones before that."""
     if not isinstance(answer, dict):
         return error_element("RAG", tool_id, "tool_unavailable", "tool service sent no JSON object")
     if answer.get("error"):
@@ -216,7 +237,10 @@ def rag_element(tool_id: str, answer: object) -> str:
             isinstance(section, dict) and isinstance(section.get("source"), str)
             and isinstance(section.get("text"), str) for section in sections):
         return error_element("RAG", tool_id, "tool_unavailable", "tool service sent an unexpected answer")
-    sections = [section for section in sections if section["text"].strip()][:MAX_RAG_SECTIONS]
+    sections = [section for section in sections if section["text"].strip()]
+    if dedup:
+        sections = _without_contained(sections)
+    sections = sections[:limit]
     if not sections:
         return error_element("RAG", tool_id, "no_results", "no matching section")
     # Several sections: blank line between texts, sources space-separated in their order

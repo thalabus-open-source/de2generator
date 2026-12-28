@@ -21,7 +21,7 @@ from typing import Iterator, Optional
 
 import httpx
 
-from instantrag.calls import ARITHMETIC_TOOLS, FoundCall, clean as _clean, is_thalabus_call
+from instantrag.calls import ARITHMETIC_TOOLS, DEFAULT_RAG_SECTIONS, FoundCall, clean as _clean, is_thalabus_call
 from utils import get_logger
 
 log = get_logger()
@@ -41,6 +41,9 @@ CONTENT_CALL_ENV = "INSTANTRAG_CONTENT_CALL"  # restart | into_think | as_conten
 MAX_ROUNDS_ENV = "INSTANTRAG_MAX_ROUNDS"    # tool rounds per request (default 4)
 BLOCK_WINDOW_ENV = "INSTANTRAG_BLOCK_WINDOW"  # chars without a new call that end a block (200; 0 = first call)
 PARALLEL_ENV = "INSTANTRAG_PARALLEL"        # 1 = calls of a block at once, 0 = one after the other
+# Which sections of a search reach the model (tools/PROTOCOL.md section 11.10)
+RAG_SECTIONS_ENV = "INSTANTRAG_RAG_SECTIONS"  # sections per search (default 2)
+RAG_DEDUP_ENV = "INSTANTRAG_RAG_DEDUP"      # 1 = drop sections contained in another one, 0 = keep all
 # Dependency references (tools/PROTOCOL.md section 12): v2.1 = <DEP> as before, v2.2 = <DEP:id>
 DEP_ENV = "INSTANTRAG_DEP"
 DEP_MODES = ("v2.1", "v2.2")
@@ -208,6 +211,17 @@ def block_window() -> int:
 def parallel_calls() -> bool:
     """Run the new calls of a block at once (default) or one after the other (section 11.4)."""
     return _choice(PARALLEL_ENV, ("1", "0", "true", "false", "on", "off"), "1") in ("1", "true", "on")
+
+
+def rag_sections() -> int:
+    """Sections of one search that reach the model, at least 1 (section 11.10)."""
+    return _int_setting(RAG_SECTIONS_ENV, DEFAULT_RAG_SECTIONS, minimum=1)
+
+
+def rag_dedup() -> bool:
+    """Drop sections whose text is part of another one of the same search (section 11.10);
+    default off."""
+    return _choice(RAG_DEDUP_ENV, ("1", "0", "true", "false", "on", "off"), "0") in ("1", "true", "on")
 
 
 def effective_settings() -> dict:

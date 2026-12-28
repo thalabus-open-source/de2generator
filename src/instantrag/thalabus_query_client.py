@@ -10,7 +10,9 @@ Ported from ``client/ThalabusQueryApiExample.py``: the same REST flow, one query
 ``{"error": ..., "message": ...}``), so ``instantrag.calls.rag_element`` turns it into the
 <RAG> element unchanged. A section is one fragment: its full id (``content_url``, e.g.
 ``doc://docid-123-c4-p7``) as ``source`` and its text, untruncated. Fragments arrive
-heaviest-first; duplicates by id are dropped and the element keeps the first ones.
+heaviest-first; duplicates by id are dropped. How many of them reach the model, and whether
+fragments contained in another one are dropped, is decided by ``rag_element``
+(INSTANTRAG_RAG_SECTIONS, INSTANTRAG_RAG_DEDUP).
 
 Configuration comes from the environment only, read on every call; the token never goes into a
 file, a trace or a log:

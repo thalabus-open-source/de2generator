@@ -2,6 +2,7 @@
 (Abbruch bei echtem Transport, Ablauf). Ohne LLM, ohne Netz: alle Verbindungen über den Fake."""
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -130,6 +131,14 @@ def test_guard_blocks_real_transports():
         with pytest.raises(gb.RealTransportBlocked):
             httpx.Client().get("http://bench.invalid/")
     assert guard.tripped == ["http://bench.invalid/"]
+
+
+def test_the_bench_pins_every_switch():
+    """Werte aus der Shell oder der .env ändern kein Ergebnis; Backend und Adresse entfernt die Bench."""
+    source = (gb.ROOT / "src" / "instantrag" / "instantrag.py").read_text(encoding="utf-8")
+    switches = set(re.findall(r'^[A-Z_]+_ENV = "(INSTANTRAG_[A-Z_]+)"', source, re.M))
+    assert {"INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"} <= switches
+    assert switches - {"INSTANTRAG_BACKEND", "INSTANTRAG_URL"} <= set(gb.ENV)
 
 
 def test_bench_runs_streams_through_the_app(specs):

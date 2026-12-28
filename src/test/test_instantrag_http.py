@@ -67,8 +67,8 @@ class FakeToolService:
 def service(monkeypatch):
     """http backend (the default) against a FakeToolService; answer set per test."""
     fake = FakeToolService({"sections": [{"source": CHARLY_SOURCE, "text": CHARLY_TEXT}]})
-    monkeypatch.delenv("INSTANTRAG_BACKEND", raising=False)
-    monkeypatch.delenv("INSTANTRAG_URL", raising=False)
+    for name in ("INSTANTRAG_BACKEND", "INSTANTRAG_URL", "INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"):
+        monkeypatch.delenv(name, raising=False)
     real_client = httpx.AsyncClient
 
     def client(**options):
@@ -147,6 +147,20 @@ def test_two_sections_from_one_book_name_it_once(service) -> None:
                                    {"source": CHARLY_SOURCE, "text": "Second."}]}
     assert results_for(CHARLY_CALL) == (
         f'<RESULTS><RAG id="rag-1" source="{CHARLY_SOURCE}">First.\n\nSecond.</RAG></RESULTS>')
+
+
+def test_the_switches_choose_the_sections(service, monkeypatch) -> None:
+    service.answer = {"sections": [{"source": "book-1", "text": "He sleeps by the pier."},
+                                   {"source": "book-2", "text": "Charly barks."},
+                                   {"source": "book-3", "text": "In summer: He sleeps\nby the pier."}]}
+    monkeypatch.setenv("INSTANTRAG_RAG_SECTIONS", "1")
+    assert results_for(CHARLY_CALL) == (
+        '<RESULTS><RAG id="rag-1" source="book-1">He sleeps by the pier.</RAG></RESULTS>')
+    monkeypatch.setenv("INSTANTRAG_RAG_SECTIONS", "3")
+    monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", "1")
+    assert results_for(CHARLY_CALL) == (
+        '<RESULTS><RAG id="rag-1" source="book-3 book-2">In summer: He sleeps\nby the pier.\n\n'
+        "Charly barks.</RAG></RESULTS>")
 
 
 # ── errors ──────────────────────────────────────────────────────────────────
