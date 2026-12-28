@@ -3,6 +3,7 @@
 from .events import (
     ui_start_interaction,
     ui_add_checkpoint,
+    ui_relabel_last_checkpoint,
     ui_update_checkpoint_semantic,
     ui_mark_checkpoint_instantrag,
     ui_add_llm_input,
@@ -30,6 +31,7 @@ from .events import (
 __all__ = [
     "ui_start_interaction",
     "ui_add_checkpoint",
+    "ui_relabel_last_checkpoint",
     "ui_update_checkpoint_semantic",
     "ui_mark_checkpoint_instantrag",
     "ui_add_llm_input",

@@ -209,6 +209,7 @@ _PAGE_STYLE = (
     "th{color:#6c7086}td.ms{text-align:right;white-space:nowrap}td.ev{white-space:nowrap}"
     "pre{background:#1e2030;border:1px solid #313244;padding:8px;white-space:pre-wrap;"
     "word-break:break-all;font-size:.75rem}"
+    "pre.answer{word-break:normal;overflow-wrap:anywhere;font-size:.85rem}"
 )
 
 
@@ -282,25 +283,38 @@ def summary(event: dict) -> str:
     return ""
 
 
+def _final_answer(event: dict) -> str:
+    """The answer text of a client_response; empty for errors and replies without text."""
+    try:
+        content = event["body"]["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return content if isinstance(content, str) else ""
+
+
 def render_html(raw: str, name: str) -> str:
-    """A trace as a page: readable timeline on top, the raw JSON lines unchanged below."""
-    rows = []
-    for line in raw.splitlines():
+    """A trace as a page: readable timeline on top, then the final answer in full (if there
+    is one), the raw JSON lines unchanged below."""
+    rows, answer = [], ""
+    for line in raw.split("\n"):  # not splitlines(): an answer may contain U+2028 or U+0085
         try:
             event = json.loads(line)
         except ValueError:
             continue
         if not isinstance(event, dict) or event.get("event") == "upstream_sse":
             continue
+        if event.get("event") == "client_response":
+            answer = _final_answer(event)
         attempt = f"{event.get('restart')}/{event.get('attempt')}" if "attempt" in event else ""
         cells = (event.get("ms", ""), attempt, event.get("event", ""), summary(event))
         rows.append("<tr><td class='ms'>{}</td><td>{}</td><td class='ev'>{}</td><td>{}</td></tr>".format(
             *(html.escape(str(cell)) for cell in cells)))
     title = html.escape(name)
+    final = f"<h2>Final answer</h2><pre class='answer'>{html.escape(answer)}</pre>" if answer.strip() else ""
     return (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Trace {title}</title>"
             f"<style>{_PAGE_STYLE}</style></head><body><h1>Trace {title}</h1>"
             "<table><thead><tr><th>ms</th><th>restart/attempt</th><th>event</th><th>details</th></tr></thead>"
-            f"<tbody>{''.join(rows)}</tbody></table><h2>Raw JSON lines</h2>"
+            f"<tbody>{''.join(rows)}</tbody></table>{final}<h2>Raw JSON lines</h2>"
             f"<pre>{html.escape(raw)}</pre></body></html>")
 
 

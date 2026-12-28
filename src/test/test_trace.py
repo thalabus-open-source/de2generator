@@ -217,6 +217,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     assert _ui_find(request_id)["trace_file"] == relative
     served = client.get(f"/logs/{relative}")
     assert served.status_code == 200 and served.headers["content-type"].startswith("text/html")
+    assert final_answer(served.text) == ANSWER
     timeline, raw_part = served.text.split("<pre>", 1)
     assert "where=thinking outcome=collected" in timeline and "upstream_sse" not in timeline
     assert "reason=instantrag roles=[system,user,user]" in timeline and "tok/s" in timeline
@@ -287,6 +288,42 @@ def test_trace_page_escapes_content_in_timeline_and_raw_lines() -> None:
     assert "thinking (tail) | &lt;script&gt;alert(1)&lt;/script&gt; &amp; more" in timeline
     assert "upstream_sse" not in timeline and "data: &lt;b&gt;x&lt;/b&gt;" in raw_part
     assert "Trace x&lt;y&gt;.jsonl" in page
+
+
+def final_answer(page: str) -> str:
+    """The text of the block between the timeline and the raw lines."""
+    block = page.split("</table><h2>Final answer</h2><pre class='answer'>", 1)[1]
+    return html.unescape(block.split("</pre><h2>Raw JSON lines</h2>", 1)[0])
+
+
+@pytest.mark.parametrize("answer", [
+    "Short.",
+    "First paragraph.\n\n- one\n- two\n\n" + "He climbed the ninety steps. " * 200 + "End.",
+    "<script>alert(1)</script> & </pre><h2>Raw JSON lines</h2>",
+    "line separators \u2028 inside \x85 the text \u2029 end",
+])
+def test_trace_page_shows_the_whole_final_answer(answer) -> None:
+    event = {"ms": 9.5, "event": "client_response", "status": 200,
+             "body": {"choices": [{"message": {"role": "assistant", "content": answer}}]}}
+    raw = json.dumps(event, ensure_ascii=False) + "\n"  # as event() writes it
+    page = trace_module.render_html(raw, "x.jsonl")
+    assert final_answer(page) == answer and "<script>" not in page
+    assert "status=200" in page.split("<h2>Final answer</h2>")[0], "the timeline has the line too"
+    assert page.endswith(f"<h2>Raw JSON lines</h2><pre>{html.escape(raw)}</pre></body></html>")
+
+
+@pytest.mark.parametrize("response", [
+    {"status": None, "note": "no response (request ended early)"},
+    {"status": 502, "body": {"error": {"message": "backend down"}}},
+    {"status": 200, "body": {"choices": [{"message": {"content": None, "tool_calls": [{"id": "1"}]}}]}},
+    {"status": 200, "body": {"choices": []}},
+    {"status": 500, "body": "plain text"},
+])
+def test_trace_page_has_no_answer_block_without_an_answer(response) -> None:
+    raw = json.dumps({"ms": 9.5, "event": "client_response", **response}) + "\n"
+    page = trace_module.render_html(raw, "x.jsonl")
+    assert "Final answer" not in page
+    assert f"status={response['status']}" in page and "<h2>Raw JSON lines</h2><pre>" in page
 
 
 def test_clean_hides_credentials_and_the_gateway_but_keeps_counters_and_loopback() -> None:

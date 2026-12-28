@@ -22,6 +22,7 @@ from ui import (  # noqa: E402
     ui_add_llm_input,
     ui_events_endpoint,
     ui_mark_checkpoint_instantrag,
+    ui_relabel_last_checkpoint,
     ui_start_interaction,
 )
 
@@ -83,6 +84,49 @@ def test_hidden_content_sends_neither_full_text_nor_call() -> None:
     assert "full_text" not in card and "instantrag_call" not in card
     sent = json.dumps(events)
     assert "secret" not in sent and "where does Bob live" not in sent
+
+
+def relabel(request_id: str, full_text: str) -> list:
+    """Rename the last card as the supervisor does; returns the broadcast events."""
+    events = Capture()
+    events_module._ui_subscribers.append(events)
+    try:
+        ui_relabel_last_checkpoint(request_id, "generation complete", full_text=full_text)
+    finally:
+        events_module._ui_subscribers.remove(events)
+    return events
+
+
+def test_relabel_names_the_last_card_and_adds_the_whole_answer() -> None:
+    request_id = new_interaction()
+    ui_add_checkpoint(request_id, "ok", "checkpoint", "First block.\n\n")
+    ui_add_checkpoint(request_id, "ok", "checkpoint", "Last block.")
+    events = relabel(request_id, "First block.\n\nLast block.")
+    first, last = _ui_find(request_id)["checkpoints"]
+    assert first["label"] == "checkpoint" and "full_text" not in first
+    assert (last["label"], last["text"]) == ("generation complete", "Last block."), "the block stays"
+    assert last["full_text"] == "First block.\n\nLast block."
+    assert events == [{"type": "relabel_last_checkpoint", "request_id": request_id,
+                       "label": "generation complete", "full_text": "First block.\n\nLast block."}]
+
+
+def test_relabel_sends_the_label_alone_when_there_is_nothing_to_add() -> None:
+    """Hidden content, a card that already has everything, and a card that is no answer."""
+    answer = "secret beginning. secret end."
+    for kind, text, show in (("ok", "secret end.", False), ("ok", answer, True), ("thinking", "a thought", True)):
+        request_id = new_interaction()
+        with patch.object(events_module, "UI_SHOW_CONTENT", show):
+            ui_add_checkpoint(request_id, kind, "checkpoint", text)
+            events = relabel(request_id, answer)
+        (card,) = _ui_find(request_id)["checkpoints"]
+        assert card["label"] == "generation complete" and "full_text" not in card
+        assert events == [{"type": "relabel_last_checkpoint", "request_id": request_id,
+                           "label": "generation complete"}]
+        assert show or "secret" not in json.dumps(card)
+
+
+def test_relabel_without_a_card_sends_nothing() -> None:
+    assert relabel(new_interaction(), "answer") == [] and relabel("unknown request", "answer") == []
 
 
 def test_history_carries_attempts_full_text_and_call() -> None:

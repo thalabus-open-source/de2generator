@@ -1618,6 +1618,58 @@ class SupervisionScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(interaction["checkpoints"], "the UI saw checkpoints")
         self.assertTrue(any(cp["kind"] == "ok" for cp in interaction["checkpoints"]))
 
+    async def test_completion_card_carries_the_whole_answer(self) -> None:
+        """The card text stays the excerpt it was; the answer the client gets goes along in
+        full, also when the last attempt only continued an earlier one."""
+        self._start(patch.object(supervisor_module, "REJECT_EXCERPT_CHARS", 60))
+        first, second, _ = [block + "\n\n" for block in ANSWER.split("\n\n")]
+        ending = "In spring the log went to the harbour office, where a clerk copied it by hand."
+        scenarios = {
+            "one attempt": (FakeSemantic, [paragraph_events(ANSWER)], ANSWER, ANSWER),
+            "continued after a rollback": (
+                RollbackOnSecondCheckpoint, [[content(first), content(second)], [content(ending)]],
+                ending, first + ending),
+        }
+        for name, (detector, attempts, last_attempt, answer) in scenarios.items():
+            with self.subTest(name):
+                self.detector_class = detector
+                RollbackOnSecondCheckpoint.fired = False
+                response, session, requests, _ = await self._run(attempts)
+                self.assertEqual(len(requests), len(attempts))
+                self.assertEqual(self._content_of(response), answer)
+                *others, card = _ui_find(session.request_id)["checkpoints"]
+                self.assertTrue(card["label"].startswith("generation complete"), card["label"])
+                self.assertEqual((card["kind"], card["text"]), ("ok", last_attempt[:60]))
+                self.assertEqual(card["full_text"], answer)
+                self.assertFalse(any("full_text" in other for other in others))
+                self.assertTrue(all(len(other["text"]) <= 60 for other in others if other["kind"] == "reject"))
+
+    async def test_renamed_checkpoint_carries_the_whole_answer(self) -> None:
+        """The last checkpoint reaches the end of the answer: its card is renamed. It holds
+        only the last block, so the whole answer is added."""
+        blocks = [block + "\n\n" for block in ANSWER.split("\n\n")]
+        response, session, _, _ = await self._run([[content(block) for block in blocks]])
+        cards = _ui_find(session.request_id)["checkpoints"]
+        self.assertEqual([card["text"] for card in cards], blocks, "no second card for the end")
+        self.assertTrue(cards[-1]["label"].startswith("generation complete"))
+        self.assertEqual(cards[-1]["full_text"], self._content_of(response))
+        self.assertFalse(any("full_text" in card for card in cards[:-1]))
+
+    async def test_hidden_content_keeps_the_answer_out_of_the_dashboard(self) -> None:
+        """UI_SHOW_CONTENT off: neither completion card gets the text; the client does."""
+        self._start(patch("ui.events.UI_SHOW_CONTENT", False),
+                    patch.object(supervisor_module, "REJECT_EXCERPT_CHARS", 60))
+        for name, end in (("own card", ""), ("renamed checkpoint", "\n\n")):
+            with self.subTest(name):
+                response, session, _, _ = await self._run(
+                    [[content(block + "\n\n") for block in ANSWER.split("\n\n")[:-1]]
+                     + [content(ANSWER.split("\n\n")[-1] + end)]])
+                self.assertEqual(self._content_of(response), ANSWER + end)
+                cards = _ui_find(session.request_id)["checkpoints"]
+                self.assertTrue(cards[-1]["label"].startswith("generation complete"))
+                self.assertEqual({card["text"] for card in cards}, {"[...] OMITTED [...]"})
+                self.assertFalse(any("full_text" in card for card in cards))
+
 
 if __name__ == "__main__":
     unittest.main()

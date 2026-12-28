@@ -84,6 +84,39 @@ export function toggleCheckpointText(id, cpIndex, e) {
 // InstantRESULT cards show this many characters until they are expanded
 const CARD_PREVIEW_CHARS = 250;
 
+// The completion card shows this many characters of the answer until it is expanded
+const ANSWER_PREVIEW_CHARS = 400;
+// Its label; the server adds a card with it or gives it to the last checkpoint
+const ANSWER_LABEL = 'generation complete';
+
+/**
+ * The first `limit` characters, cut back to the end of a word. A word that fills more
+ * than half of them (text without spaces) is cut itself.
+ */
+function cutAtWordEnd(text, limit) {
+  if (text.length <= limit) return text;
+  const at = text.slice(0, limit + 1).search(/\s\S*$/);
+  return text.slice(0, at > limit / 2 ? at : limit).trimEnd();
+}
+
+/**
+ * The shown part of the answer, coloured as far as the token data reaches, the rest plain:
+ * the server sends token data for the beginning of a long answer only. Less than 40 characters
+ * in common mean the data belongs to another text (a renamed checkpoint has its last block's).
+ */
+function answerHtml(cp, shown) {
+  const tokens = [];
+  let end = 0;
+  for (const token of cp.token_lps || []) {
+    if (!shown.startsWith(token.t, end)) break;
+    tokens.push(token);
+    end += token.t.length;
+  }
+  const html = (text, token_lps) => checkpointHtml({ ...cp, token_lps }, text);
+  if (end < Math.min(40, shown.length)) return html(shown, []);
+  return html(shown.slice(0, end), tokens) + html(shown.slice(end), []);
+}
+
 /**
  * Escaped text with the detected InstantRAG call highlighted, or null when the
  * call is not part of the text shown.
@@ -377,17 +410,25 @@ export function renderCard(d) {
       const checkpointText = cp.original_text && cp.translation_language
         ? cp.original_text
         : cp.text ?? '';
+      // The completion card stands for the whole answer, not only for the last block
+      const isAnswer = cp.kind === 'ok' && (cp.label || '').startsWith(ANSWER_LABEL);
       // full_text: the complete block when the server sent a shortened snippet (long thinking)
-      const fullText = cp.full_text && !cp.translation_language ? cp.full_text : checkpointText;
+      const fullText = cp.full_text && (isAnswer || !cp.translation_language) ? cp.full_text : checkpointText;
       const checkpointTextExpanded = Boolean(d.checkpointTextExpanded?.[cpIndex]);
       const cutInUi = cp.kind === 'instantrag_result' && fullText.length > CARD_PREVIEW_CHARS;
-      const checkpointTextIsExpandable = cutInUi || fullText.length > checkpointText.length;
-      const displayedCheckpointText = checkpointTextExpanded
-        ? fullText
+      const previewText = isAnswer
+        ? cutAtWordEnd(fullText, ANSWER_PREVIEW_CHARS)
         : cutInUi ? fullText.slice(0, CARD_PREVIEW_CHARS) : checkpointText;
+      const checkpointTextIsExpandable = fullText.length > previewText.length;
+      const displayedCheckpointText = checkpointTextExpanded ? fullText : previewText;
       const hiddenChars = (fullText.length - displayedCheckpointText.length).toLocaleString('en-US');
-      const checkpointTextToggle = checkpointTextIsExpandable
-        ? `<button class="llm-in-row-toggle${checkpointTextExpanded ? ' expanded' : ''}" onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)">${checkpointTextExpanded ? 'collapse' : `… +${hiddenChars} chars`}</button>`
+      const toggleText = `onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)"`;
+      const checkpointTextToggle = checkpointTextIsExpandable && !(isAnswer && checkpointTextExpanded)
+        ? `<button class="llm-in-row-toggle${checkpointTextExpanded ? ' expanded' : ''}" ${toggleText}>${checkpointTextExpanded ? 'collapse' : `… +${hiddenChars} chars`}</button>`
+        : '';
+      // The answer opens and closes with a button like the LLM-IN rows, not with a click on the card
+      const answerToggle = isAnswer && checkpointTextIsExpandable
+        ? `<button class="toggle-btn attempt-toggle" ${toggleText}>${checkpointTextExpanded ? '▲ collapse' : '▼ full answer'}</button>`
         : '';
       // InstantRAG: highlight the detected call in place; with logprob colouring or when
       // the call lies outside the shown text, name it in a line of its own
@@ -396,19 +437,19 @@ export function renderCard(d) {
       const callLine = call && highlighted === null
         ? `<div class="rag-call-line">detected call: <mark class="rag-call">${esc(call)}</mark></div>`
         : '';
-      const checkpointContent = `${callLine}${highlighted ?? checkpointHtml(cp, displayedCheckpointText)}${checkpointTextToggle}`;
-      // A shortened card opens and closes with a click anywhere on it
-      const cardClass = `cp ${cp.kind}${checkpointTextIsExpandable ? ' expandable' : ''}`;
-      const cardClick = checkpointTextIsExpandable
-        ? ` onclick="window.toggleCheckpointText('${d.id}',${cpIndex},event)"`
-        : '';
+      const textHtml = highlighted ?? (isAnswer ? answerHtml : checkpointHtml)(cp, displayedCheckpointText);
+      const checkpointContent = `${callLine}${textHtml}${checkpointTextToggle}`;
+      // Any other shortened card opens and closes with a click anywhere on it
+      const cardIsClickable = checkpointTextIsExpandable && !isAnswer;
+      const cardClass = `cp ${cp.kind}${cardIsClickable ? ' expandable' : ''}`;
+      const cardClick = cardIsClickable ? ` ${toggleText}` : '';
 
       // If translated, show both original (green) and translated (purple) blocks
       if (cp.original_text && cp.translation_language) {
-        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`
+        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}${answerToggle}</div></div>${checkpointContent}</div>`
           + `<div class="cp translated"><div class="cp-hdr"><div class="cpl">Translated (${cp.translation_language})</div><div class="cp-badges">${translationBadge}</div></div>${esc(cp.text)}</div>`;
       } else {
-        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}</div></div>${checkpointContent}</div>`;
+        return `<div class="${cardClass}"${cardClick}><div class="cp-hdr"><div class="cpl">${esc(cp.label)}</div><div class="cp-badges">${semanticBadge}${entropyBadge}${statusBadge}${instantRagBadge}${answerToggle}</div></div>${checkpointContent}</div>`;
       }
     });
     let html = withAttemptRows(d, cards);

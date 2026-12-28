@@ -154,7 +154,10 @@ function handleEventInner(ev) {
     const d = store.get(ev.request_id);
     if (!d) return;
     if (d.checkpoints && d.checkpoints.length > 0) {
-      d.checkpoints[d.checkpoints.length - 1].label = ev.label;
+      const cp = d.checkpoints[d.checkpoints.length - 1];
+      cp.label = ev.label;
+      // The whole answer; the card itself only has its last block
+      if (ev.full_text) cp.full_text = ev.full_text;
     }
     if (d.expanded) {
       renderCard(d);

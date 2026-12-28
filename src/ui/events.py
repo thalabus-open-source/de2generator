@@ -302,6 +302,24 @@ def ui_add_checkpoint(
     return len(interaction["checkpoints"]) - 1
 
 
+def ui_relabel_last_checkpoint(request_id: str, label: str, full_text: Optional[str] = None) -> None:
+    """Rename the last checkpoint card and broadcast to UI.
+
+    ``full_text`` is the complete answer when the card holds only its last block. It goes to
+    answer cards ("ok") only, and like all content it is left out while UI_SHOW_CONTENT is off.
+    """
+    interaction = _ui_find(request_id)
+    if interaction is None or not interaction["checkpoints"]:
+        return
+    cp = interaction["checkpoints"][-1]
+    cp["label"] = label
+    event = {"type": "relabel_last_checkpoint", "request_id": request_id, "label": label}
+    if UI_SHOW_CONTENT and cp["kind"] == "ok" and full_text and full_text != cp["text"]:
+        cp["full_text"] = full_text
+        event["full_text"] = full_text
+    _ui_broadcast(event)
+
+
 def ui_mark_checkpoint_instantrag(request_id: str, cp_idx: int, call: Optional[str] = None) -> None:
     """Flag a checkpoint as containing a <RAG> tag and broadcast to UI.
 

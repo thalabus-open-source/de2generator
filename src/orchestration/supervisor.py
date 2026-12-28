@@ -66,12 +66,11 @@ from response import build_response, clip_logprobs, estimate_token_split
 from streaming import BackendHTTPError, ToolCallAccumulator, stream_from_vllm
 from translation import TranslationService, apply_translations
 from ui import (
-    _ui_broadcast,
-    _ui_find,
     ui_add_checkpoint,
     ui_add_llm_input,
     ui_logprobs_requested,
     ui_mark_checkpoint_instantrag,
+    ui_relabel_last_checkpoint,
     ui_start_interaction,
     ui_update_checkpoint_semantic,
     ui_update_thinking_tokens,
@@ -1586,14 +1585,7 @@ class GenerationSupervisor:
         if session.checkpoints:
             last_cp = session.checkpoints[-1]
             if getattr(last_cp, "generated_text", "").strip() == state.candidate_text.strip():
-                interaction = _ui_find(session.request_id)
-                if interaction and interaction["checkpoints"]:
-                    interaction["checkpoints"][-1]["label"] = label
-                    _ui_broadcast({
-                        "type": "relabel_last_checkpoint",
-                        "request_id": session.request_id,
-                        "label": label,
-                    })
+                ui_relabel_last_checkpoint(session.request_id, label, full_text=state.candidate_text)
                 log.info(
                     f"[{session.request_id}] Generation complete "
                     f"(attempts={attempt + 1}, checkpoints={len(session.checkpoints)}) "
@@ -1607,6 +1599,7 @@ class GenerationSupervisor:
             f"checkpoints={len(session.checkpoints) + 1}  score={detection.score:.1f}",
             state.response_text[:REJECT_EXCERPT_CHARS],
             token_lps=clip_logprobs(state.lp_c_all, REJECT_EXCERPT_CHARS),
+            full_text=state.candidate_text,  # the whole answer, also after a rollback
         )
         log.info(
             f"[{session.request_id}] Generation complete "
