@@ -48,7 +48,7 @@ SSL_IGNORE_ENV = "THALABUS_SSL_CERT_IGNORE"
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_POLL_SECONDS = 1.0
-REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+REQUEST_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 TEXT_KEYS = ("text", "enhanced_text", "content", "excerpt", "snippet")
 
 
@@ -175,7 +175,9 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
     while True:
         status, payload = await _send(client, settings.token, "GET", f"{base}/v1/query/jobs/{quoted}{user_part}")
         if status != 200 or not isinstance(payload, dict):
-            return _error("tool_unavailable", f"thalabus answered HTTP {status} to the job request")
+            # status 0 carries the exception type as payload ("connection error (ReadTimeout)")
+            detail = payload if status == 0 and isinstance(payload, str) else f"HTTP {status}"
+            return _error("tool_unavailable", f"thalabus job request failed: {detail}")
         job_status = payload.get("status")
         if job_status not in ("pending", "running"):
             break
@@ -190,7 +192,9 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
 
     status, payload = await _send(client, settings.token, "GET", f"{base}/v1/dataset/{quoted}/contents{user_part}")
     if status != 200 or not isinstance(payload, dict):
-        return _error("tool_unavailable", f"thalabus answered HTTP {status} to the contents request")
+        # status 0 carries the exception type as payload ("connection error (ReadTimeout)")
+        detail = payload if status == 0 and isinstance(payload, str) else f"HTTP {status}"
+        return _error("tool_unavailable", f"thalabus contents request failed: {detail}")
     contents = payload.get("contents")
     return {"sections": sections_from_contents(contents if isinstance(contents, list) else [])}
 
