@@ -224,29 +224,32 @@ def _without_contained(sections: list[dict]) -> list[dict]:
     return [sections[index] for index in sorted(place, key=place.get)]
 
 
-def rag_element(tool_id: str, answer: object, limit: int = DEFAULT_RAG_SECTIONS, dedup: bool = False) -> str:
-    """{"sections": [...]} or {"error": ..., "message": ...} from the tool service as an element.
-    It holds the first ``limit`` sections; ``dedup`` drops contained ones before that."""
+def rag_element(tool_id: str, answer: object, limit: int = DEFAULT_RAG_SECTIONS,
+                dedup: bool = False) -> tuple[str, list[dict]]:
+    """{"sections": [...]} or {"error": ..., "message": ...} from the tool service as an element,
+    plus the sections in it for the trace: their rank in the answer (from 1) and source. The
+    element holds the first ``limit`` sections; ``dedup`` drops contained ones before that."""
     if not isinstance(answer, dict):
-        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent no JSON object")
+        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent no JSON object"), []
     if answer.get("error"):
         code = str(answer["error"])
-        return error_element("RAG", tool_id, code, str(answer.get("message") or code))
+        return error_element("RAG", tool_id, code, str(answer.get("message") or code)), []
     sections = answer.get("sections")
     if not isinstance(sections, list) or not all(
             isinstance(section, dict) and isinstance(section.get("source"), str)
             and isinstance(section.get("text"), str) for section in sections):
-        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent an unexpected answer")
-    sections = [section for section in sections if section["text"].strip()]
+        return error_element("RAG", tool_id, "tool_unavailable", "tool service sent an unexpected answer"), []
+    sections = [{**section, "rank": rank} for rank, section in enumerate(sections, 1) if section["text"].strip()]
     if dedup:
         sections = _without_contained(sections)
     sections = sections[:limit]
     if not sections:
-        return error_element("RAG", tool_id, "no_results", "no matching section")
+        return error_element("RAG", tool_id, "no_results", "no matching section"), []
     # Several sections: blank line between texts, sources space-separated in their order
     sources = list(dict.fromkeys(clean(section["source"].strip()) for section in sections))
     text = "\n\n".join(clean(section["text"].strip()) for section in sections)
-    return f'<RAG id="{tool_id}" source="{" ".join(sources)}">{text}</RAG>'
+    passed = [{"rank": section["rank"], "source": section["source"]} for section in sections]
+    return f'<RAG id="{tool_id}" source="{" ".join(sources)}">{text}</RAG>', passed
 
 
 def arithmetic_element(name: str, tool_id: str, answer: object) -> tuple[str, Optional[str]]:

@@ -131,6 +131,15 @@ def test_mock_has_no_client_and_cache_only_blocks_no_wall_time(recorder):
     assert (again.wall_ms, again.sum_ms, again.first_start) == (0.0, 0.0, None)
 
 
+def test_only_a_search_names_the_passed_sections(service, recorder):
+    service["fail_path"] = "/rag"
+    run(CallRegistry(), '<RAG domain="fiction" query="where"/> and <ADD x1="1" x2="2"/>', backend="http")
+    responses = {fields["name"]: fields for fields in recorder.of("tool_response")}
+    assert responses["RAG"]["passed_sections"] == [], "a failed search passes nothing on"
+    assert "passed_sections" not in responses["ADD"]
+    assert not any("rerank" in fields for fields in recorder.of("tool_request")), "only Thalabus re-ranks"
+
+
 def test_trace_marks_cache_hits_with_zero_duration(service, recorder):
     registry = CallRegistry()
     run(registry, TWO_ADDS, backend="http")

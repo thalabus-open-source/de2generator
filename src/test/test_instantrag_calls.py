@@ -291,7 +291,8 @@ def test_elements_are_cleaned_and_errors_named_by_tool():
     assert arithmetic_element("ADD", "add-1", {"value": "12"}) == ('<ADD id="add-1">12</ADD>', "12")
     assert arithmetic_element("ADD", "add-1", {"value": "12 apples"})[0].endswith(
         'error="tool_unavailable">tool service sent an unexpected answer</ADD>')
-    assert rag_element("rag-2", {"sections": []}) == '<RAG id="rag-2" error="no_results">no matching section</RAG>'
+    assert rag_element("rag-2", {"sections": []}) == (
+        '<RAG id="rag-2" error="no_results">no matching section</RAG>', [])
 
 
 # ── selection of the RAG sections (section 11.10) ────────────────────────────
@@ -300,7 +301,7 @@ def test_elements_are_cleaned_and_errors_named_by_tool():
 def rag(texts: tuple, **switches) -> str:
     """The element for sections with these texts; their sources are s1, s2, … in this order."""
     sections = [{"source": f"s{number}", "text": text} for number, text in enumerate(texts, 1)]
-    return rag_element("rag-1", {"sections": sections}, **switches)
+    return rag_element("rag-1", {"sections": sections}, **switches)[0]
 
 
 def chosen(texts: tuple, **switches) -> str:
@@ -336,6 +337,16 @@ def test_dedup_comes_before_the_cut_and_passes_on_the_original_text():
     assert rag(texts, limit=2, dedup=True) == (
         '<RAG id="rag-1" source="s3 s4">At noon\n\nBob slept. Joy baked.\n\nA (third) one.</RAG>')
     assert rag((" ", ""), limit=2, dedup=True) == '<RAG id="rag-1" error="no_results">no matching section</RAG>'
+
+
+def test_the_passed_sections_are_named_with_their_rank_in_the_answer():
+    sections = [{"source": "s1", "text": " "}, {"source": "s2", "text": "stove"},
+                {"source": "s3", "text": "other"}, {"source": "s4", "text": "by the stove"}]
+    answer = {"sections": [dict(section) for section in sections]}
+    assert rag_element("rag-1", answer)[1] == [{"rank": 2, "source": "s2"}, {"rank": 3, "source": "s3"}]
+    assert rag_element("rag-1", answer, dedup=True)[1] == [{"rank": 4, "source": "s4"}, {"rank": 3, "source": "s3"}]
+    assert answer == {"sections": sections}, "the answer goes into the trace as it came"
+    assert rag_element("rag-1", {"error": "no_results"})[1] == []
 
 
 # ── switches ─────────────────────────────────────────────────────────────────

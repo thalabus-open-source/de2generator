@@ -229,7 +229,7 @@ def effective_settings() -> dict:
     return {"resume": resume_mode(), "prefill": prefill_mode(), "continue_final": continue_final(),
             "cut": cut_mode(), "content_call": content_call_mode(), "block_window": block_window(),
             "parallel": parallel_calls(), "max_rounds": max_rounds(), "backend": instantrag_backend(),
-            "dep": dep_mode()}
+            "dep": dep_mode(), "rag_sections": rag_sections(), "rag_dedup": rag_dedup()}
 
 
 def instantrag_url() -> str:

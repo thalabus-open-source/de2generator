@@ -114,6 +114,39 @@ def test_the_switches_choose_the_fragments(thalabus, monkeypatch, sections, dedu
                        + "\n\n".join(texts[source] for source in sources) + "</RAG>")
 
 
+@pytest.fixture
+def events(monkeypatch):
+    """The trace events of the run as (kind, fields)."""
+    seen = []
+    monkeypatch.setattr(execution.trace, "event", lambda request_id, kind, **fields: seen.append((kind, fields)))
+    return seen
+
+
+@pytest.mark.parametrize("value, sent", [("", False), ("0", False), ("1", True)])
+def test_the_trace_names_reranking_and_the_passed_fragments(thalabus, events, monkeypatch, value, sent):
+    thalabus["contents"] = PARTS_FIRST
+    monkeypatch.setenv("THALABUS_RERANK", value)
+    monkeypatch.setenv("INSTANTRAG_RAG_DEDUP", "1")
+    run(CALL)
+    (request,) = [fields for kind, fields in events if kind == "tool_request"]
+    (response,) = [fields for kind, fields in events if kind == "tool_response"]
+    assert request["rerank"] is sent and thalabus["requests"][0][3]["rerank"] is sent, "the value that was sent"
+    assert request["arguments"] == {"query": "what did Bob do in the kitchen", "dataset": "rag-7"}
+    assert response["passed_sections"] == [{"rank": 4, "source": "doc://docid-2"},
+                                           {"rank": 5, "source": "doc://docid-1"}]
+    assert len(response["answer"]["sections"]) == 5, "the trace keeps the whole answer"
+    assert TOKEN not in json.dumps(events)
+
+
+def test_the_trace_of_a_search_that_was_not_sent(thalabus, events, monkeypatch):
+    monkeypatch.delenv("THALABUS_TOKEN")
+    monkeypatch.setenv("THALABUS_RERANK", "1")
+    run(CALL)
+    (request,) = [fields for kind, fields in events if kind == "tool_request"]
+    (response,) = [fields for kind, fields in events if kind == "tool_response"]
+    assert request["rerank"] is None and response["passed_sections"] == []
+
+
 def test_the_result_carries_the_id_of_its_call_and_a_repeat_is_not_asked_again(thalabus):
     registry = CallRegistry("v2.2")
     outcome = run(f'{CALL} <RAG id="rag-8" query="what did Bob do in the kitchen"/>', registry)

@@ -9,7 +9,8 @@ Trace (--trace): ``tool_request`` when a call starts and ``tool_response`` when 
 ``ms`` are start and end since the request began), and one ``tool_batch`` per block with wall
 time and the sum of the single durations, the basis of the efficiency measurements. The wall time
 runs from the first call's start to the last call's end; building the HTTP client before it is
-``client_ms``, reported apart.
+``client_ms``, reported apart. The ``tool_response`` of a search names the sections passed on
+(``passed_sections``), the ``tool_request`` to Thalabus whether it re-ranks (``rerank``).
 
 Mode v2.2 (PROTOCOL.md section 12) runs a block as a dependency graph: calls without an open
 input start at once, a call that refers to calls of the block starts as soon as their values are
@@ -82,6 +83,7 @@ async def _run_http(client: httpx.AsyncClient, item: PlannedCall, request_id: Op
     started = time.monotonic()
     status: Optional[int] = None
     answer: object = None
+    passed: list[dict] = []
     try:
         response = await client.post(path, json=item.arguments)
         status = response.status_code
@@ -94,13 +96,14 @@ async def _run_http(client: httpx.AsyncClient, item: PlannedCall, request_id: Op
                 answer = response.json()
             except ValueError:
                 answer = None
-            element, number = _element(item, answer)
+            element, number, passed = _element(item, answer)
     except httpx.HTTPError as exc:
         element, number = error_element(item.call.name, item.tool_id, "tool_unavailable",
                                          f"tool service not reachable ({type(exc).__name__})"), None
     duration = _ms(time.monotonic() - started)
+    selection = {"passed_sections": passed} if item.call.name == "RAG" else {}
     trace.event(request_id, "tool_response", backend="http", id=item.tool_id, name=item.call.name,
-                status=status, answer=answer, results=element, duration_ms=duration, cached=False)
+                status=status, answer=answer, results=element, **selection, duration_ms=duration, cached=False)
     return element, number, CallTiming(item.tool_id, item.call.name, duration,
                                        started_at=started_at, ended_at=time.time())
 
@@ -132,15 +135,16 @@ async def _run_thalabus(item: PlannedCall, request_id: Optional[str]) -> tuple[s
     named like the call's id; the token and the address are not traced."""
     query = item.arguments.get("query", "")
     dataset = item.call.rag_id
+    settings = thalabus_query_client.settings_from_env()   # read once: the trace names what is sent
     trace.event(request_id, "tool_request", backend="thalabus", id=item.tool_id, name="RAG",
-                arguments={"query": query, "dataset": dataset})
+                arguments={"query": query, "dataset": dataset}, rerank=settings.rerank if settings else None)
     started_at = time.time()
     started = time.monotonic()
-    answer = await thalabus_query_client.query(query, dataset)
-    element, _ = _element(item, answer)
+    answer = await thalabus_query_client.query(query, dataset, settings)
+    element, _, passed = _element(item, answer)
     duration = _ms(time.monotonic() - started)
     trace.event(request_id, "tool_response", backend="thalabus", id=item.tool_id, name="RAG",
-                answer=answer, results=element, duration_ms=duration, cached=False)
+                answer=answer, results=element, passed_sections=passed, duration_ms=duration, cached=False)
     return element, None, CallTiming(item.tool_id, "RAG", duration,
                                      started_at=started_at, ended_at=time.time())
 
@@ -152,10 +156,12 @@ async def _run_local(item: PlannedCall, request_id: Optional[str]) -> tuple[str,
     return await _run_mock(item, request_id)
 
 
-def _element(item: PlannedCall, answer: object) -> tuple[str, Optional[str]]:
+def _element(item: PlannedCall, answer: object) -> tuple[str, Optional[str], list[dict]]:
+    """(element, number of MUL/ADD, sections passed on of RAG) for an answer of the backend."""
     if item.call.name in ARITHMETIC_TOOLS:
-        return arithmetic_element(item.call.name, item.tool_id, answer)
-    return rag_element(item.tool_id, answer, rag_sections(), rag_dedup()), None
+        return (*arithmetic_element(item.call.name, item.tool_id, answer), [])
+    element, passed = rag_element(item.tool_id, answer, rag_sections(), rag_dedup())
+    return element, None, passed
 
 
 async def run_block(plan, registry: CallRegistry, *, backend: str = "http",

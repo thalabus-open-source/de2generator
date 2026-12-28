@@ -7,7 +7,8 @@ offenen Punkte zu V2 stehen jetzt in §11.14.
 2026-12-21: Abschnitt 12 (V2.2 Dependency-Verweise) ergänzt und entschieden; gilt mit
 `INSTANTRAG_DEP=v2.2`; seit 2026-12-22 ist das der Standard, V2.1 gilt mit `INSTANTRAG_DEP=v2.1`.
 2026-12-28: Zahl und Auswahl der RAG-Abschnitte im Proxy-Modus einstellbar (§11.10); mit den
-Standardwerten bleiben die Ergebnisse gleich.
+Standardwerten bleiben die Ergebnisse gleich. Der Trace nennt die weitergegebenen Abschnitte und
+das Re-Ranking (§11.11).
 Mit „(Vorschlag)“ markierte Punkte sind noch offen; Abschnitt 10 nennt sie.
 
 Das Protokoll gilt für den Modus „tools“ des Chat-Clients (`client/chat.py`), den Tool-Dienst
@@ -505,6 +506,14 @@ dürfen hinzukommen; Namen und Pflichtfelder ändern sich nur mit neuer Protokol
 | `upstream_end` | je Ende eines Modell-Streams | `deltas` (`reasoning`, `content`), `end` |
 | `instantrag_dependencies` | Modus v2.2: je Block mit Verweisen, nach der Ausführung (§12.7) | `round`, `calls` (je Eintrag `id`, `dep`, `references`, `values`, `status`) |
 
+Weitere Felder seit 2026-12-28; sie sind keine Pflichtfelder, ältere Traces haben sie nicht:
+
+| Ereignis | Feld | Inhalt |
+|---|---|---|
+| `instantrag_settings` | `rag_sections`, `rag_dedup` | wirksame Werte der beiden Schalter (§11.10) |
+| `tool_request` mit `backend="thalabus"` | `rerank` | der an Thalabus gesendete Wert (`true` oder `false`); `null`, wenn die Konfiguration fehlt und keine Anfrage hinausgeht |
+| `tool_response` zu `RAG` mit `backend` `http` oder `thalabus` | `passed_sections` | die Abschnitte im Ergebnis in ihrer Reihenfolge, je Eintrag `rank` (Platz in `answer.sections`, ab 1) und `source`; leer bei einem Fehlerelement |
+
 Codes für `instantrag_block.reason` (Blockende, §11.2):
 
 | Code | Blockende |
@@ -908,6 +917,7 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
   der Lader `src/utils/envfile.py` setzt nur Variablen, die die Umgebung nicht hat; `DE2_DOTENV=0` schaltet ihn ab): `THALABUS_ENDPOINT` und
   `THALABUS_TOKEN` (Pflicht), `THALABUS_USER`, `THALABUS_RERANK` (0), `THALABUS_TIMEOUT` (120 s),
   `THALABUS_POLL` (1 s), `THALABUS_SSL_CERT_IGNORE` (0).
-- Trace: `tool_request` und `tool_response` mit `backend="thalabus"`; `arguments` nennt Frage und Dataset.
+- Trace: `tool_request` und `tool_response` mit `backend="thalabus"`; `arguments` nennt Frage und Dataset,
+  `rerank` das gesendete Re-Ranking und `passed_sections` die weitergegebenen Fragmente (§11.11).
 - Offen: Der Dataset-Name ist die `id` des Aufrufs. Zwei gleichzeitige Anfragen mit derselben `id`
   überschreiben sich (`overwrite`).

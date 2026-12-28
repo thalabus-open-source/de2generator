@@ -93,8 +93,8 @@ def chain(monkeypatch, tmp_path):
     monkeypatch.setattr(supervisor_module, "stream_from_vllm", vllm_client_module.stream_from_vllm)
     monkeypatch.setattr(supervisor_module, "SemanticProgressDetector", FakeSemantic)
     monkeypatch.setattr(instantrag_module, "_enabled", True)
-    monkeypatch.delenv("INSTANTRAG_BACKEND", raising=False)
-    monkeypatch.delenv("INSTANTRAG_URL", raising=False)
+    for name in ("INSTANTRAG_BACKEND", "INSTANTRAG_URL", "INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"):
+        monkeypatch.delenv(name, raising=False)
     upstream = FakeUpstream()
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
@@ -163,6 +163,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     (settings,) = [e for e in events if e["event"] == "instantrag_settings"]
     assert {k: settings[k] for k in ("resume", "block_window", "parallel", "content_call")} == {
         "resume": "restart", "block_window": 200, "parallel": True, "content_call": "into_think"}
+    assert (settings["rag_sections"], settings["rag_dedup"]) == (2, False)
     assert events.index(settings) < events.index(requests[0]), "the condition comes first"
 
     # Cards with their character ranges; the call is collected from the stream (section 11.2)
@@ -184,6 +185,7 @@ def test_trace_holds_the_whole_request_in_order(chain, tmp_path, monkeypatch) ->
     tool_response_at = first(events, "tool_response")
     assert events[tool_response_at]["status"] == 200 and events[tool_response_at]["cached"] is False
     assert events[tool_response_at]["results"] == f'<RAG id="rag-1" source="{SOURCE}">{SECTION}</RAG>'
+    assert events[tool_response_at]["passed_sections"] == [{"rank": 1, "source": SOURCE}]
     batch_at = first(events, "tool_batch")
     assert events[batch_at]["results"] == requests[1]["payload"]["messages"][2]["content"]
     assert (events[batch_at]["round"], events[batch_at]["executed"], events[batch_at]["cached"]) == (1, 1, 0)
