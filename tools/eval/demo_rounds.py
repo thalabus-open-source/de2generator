@@ -152,7 +152,7 @@ async def run_one(window: str, parallel: str, delay_s: float) -> DemoRun:
     env = {"INSTANTRAG_RESUME": "continue", "INSTANTRAG_PREFILL": "think_content",
            "INSTANTRAG_CONTINUE_FINAL": "1", "INSTANTRAG_CUT": "keep_call",
            "INSTANTRAG_BLOCK_WINDOW": window, "INSTANTRAG_PARALLEL": parallel,
-           "INSTANTRAG_MAX_ROUNDS": "4", "INSTANTRAG_BACKEND": "http"}
+           "INSTANTRAG_MAX_ROUNDS": "4", "INSTANTRAG_BACKEND": "http", "INSTANTRAG_DEP": "v2.1"}
     with patch.dict(os.environ, env), \
             patch.object(instantrag_module, "_enabled", True), \
             patch.object(supervisor_module, "stream_from_vllm", fake_stream), \
