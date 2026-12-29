@@ -20,7 +20,7 @@ file, a trace or a log:
 - ``THALABUS_ENDPOINT``  root URL of ThalabusWeb (required), the paths above are appended
 - ``THALABUS_TOKEN``     bearer token (required)
 - ``THALABUS_USER``      effective user id of the query (optional)
-- ``THALABUS_RERANK``    1 = automated reranking (default 0)
+- ``THALABUS_RERANK``    1 = automated reranking (default 1)
 - ``THALABUS_TIMEOUT``   seconds to wait for the job (default 120)
 - ``THALABUS_POLL``      polling interval in seconds (default 1)
 - ``THALABUS_SSL_CERT_IGNORE``  1 = ignore TLS certificate problems (default 0)
@@ -50,6 +50,7 @@ SSL_IGNORE_ENV = "THALABUS_SSL_CERT_IGNORE"
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_POLL_SECONDS = 1.0
+DEFAULT_RERANK = True
 REQUEST_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 TEXT_KEYS = ("text", "enhanced_text", "content", "excerpt", "snippet")
 
@@ -59,14 +60,18 @@ class ThalabusSettings:
     endpoint: str
     token: str
     user: Optional[str] = None
-    rerank: bool = False
+    rerank: bool = DEFAULT_RERANK
     timeout: float = DEFAULT_TIMEOUT_SECONDS
     poll: float = DEFAULT_POLL_SECONDS
     ssl_ignore: bool = False
 
 
-def _flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+def _flag(name: str, default: bool) -> bool:
+    value: bool = default
+    text = os.environ.get(name, "").strip().lower()
+    if text:
+        value = text in ("1", "true", "yes", "on")
+    return value
 
 
 def _seconds(name: str, default: float, minimum: float) -> float:
@@ -83,8 +88,8 @@ def settings_from_env() -> Optional[ThalabusSettings]:
     if not endpoint or not token:
         return None
     return ThalabusSettings(endpoint, token, os.environ.get(USER_ENV, "").strip() or None,
-                            _flag(RERANK_ENV), _seconds(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, 1.0),
-                            _seconds(POLL_ENV, DEFAULT_POLL_SECONDS, 0.0), _flag(SSL_IGNORE_ENV))
+                            _flag(RERANK_ENV, DEFAULT_RERANK), _seconds(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, 1.0),
+                            _seconds(POLL_ENV, DEFAULT_POLL_SECONDS, 0.0), _flag(SSL_IGNORE_ENV, False))
 
 
 def _error(code: str, message: str) -> dict:
