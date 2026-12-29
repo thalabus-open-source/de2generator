@@ -612,15 +612,15 @@ In addition to G1–G12 (section 2.2):
 | No. | Expectation | § |
 |---|---|---|
 | G13 | Every call of a block gets the next number of its kind, repetitions and calls with an error element too. `SUB`/`DIV` count as arithmetic calls, `RAG` has a counter of its own. | 12.3 (D1, D7) |
-| G14 | Every element carries `dep` directly after `id`. Exactly one element per number; the same ID may appear several times. The restart message contains all elements in the order in which their numbers were assigned. | 12.5 |
-| G15 | A block runs as a dependency graph: the dependent call goes to the tool service with the inserted values. Identity applies after insertion. If it is only known then and the call equals a call with a result, its element carries that call's ID; the intended ID stays free. | 12.4 (D2), 12.9 consequence 3 |
+| G14 | No element has an attribute `dep`. An `ADD` or `MUL` element carries the number of its call as `id`, a `RAG` element keeps its `rag-N`. Exactly one element per number; a repetition appears under its own number with the value of the first call. The restart message contains all elements in the order in which their numbers were assigned. | 12.5 |
+| G15 | A block runs as a dependency graph: the dependent call goes to the tool service with the inserted values. Identity applies after insertion. If it is only known then and the call equals a call with a result, it takes over that call's internal ID and value (the element still shows its own number); the intended internal ID stays free. | 12.4 (D2), 12.9 consequence 3 |
 | G16 | `<DEP>` gives `dep_syntax`. A reference in `RAG` and invalid reference forms give `invalid_arguments`. A reference to a number that no earlier call carries gives `dep_value_error`. | 12.2 (D5, D10, D13), 12.4 (D3) |
 | G17 | If an input has no value, the dependent call does not run and gets `dep_value_error`, across chains too. | 12.6 |
 | G18 | At most 8 new calls per block (mode v2.1: 4). Round limit, window and block end stay unchanged. | 12.4 (D6, D8) |
 | G19 | Per block with references one event `instantrag_dependencies`; graded are `dep` and `status` per call with a reference. | 12.7 |
 
 Consequences for F1–F14 in mode v2.2, derived by the same rules:
-- All elements carry `dep`.
+- `ADD` and `MUL` elements carry the number of their call as `id`.
 - Repetitions (F8) appear in the line with a number of their own.
 - `<DEP>` (F11) gives `dep_syntax`; F11.3, F11.5 and F11.13 therefore execute one call less.
 - F12.2 and F12.3 execute all calls (limit 8 instead of 4).
@@ -655,7 +655,7 @@ window 0.
 | F15.19 | `RAG`, `MUL` and a reference to the `MUL` | separate counters per kind | 12.3 |
 | F15.20 | the same reference twice in one call | 120 × 120 = 14400 | 12.2 |
 | F15.21 | as F15.17, the tool service answers `8+1` with HTTP 500 | one execution; both elements with the same ID and `tool_unavailable` | 12.4, 12.5 |
-| F15.22 | reference that after insertion equals a later call without reference | the later one runs; both elements carry its ID, the intended one stays free | 12.4, 12.9 consequence 3 |
+| F15.22 | reference that after insertion equals a later call without reference | the later one runs; both elements show its value under their own numbers, the intended internal ID stays free | 12.4, 12.9 consequence 3 |
 
 - Following Q2, the bench does not grade error texts, nor the cause in chains (D9). The unit tests in
   `src/test/test_instantrag_dep.py` check them.
@@ -667,7 +667,7 @@ window 0.
 - Streams: per mode 858 (F1–F14) + 176 (F15) = 1034, together 2068. 1014 are graded per mode; the 20
   streams with quoted syntax (F6.1–F6.5) remain the known limit of section 6.
 - Metrics as in section 5, reported per mode:
-  - Error elements (5.6) and prefix (5.4) read elements with `dep`.
+  - Error elements (5.6) and prefix (5.4) read the elements with these `id`s.
   - Trace consistency (5.8) additionally checks G19.
 - 100 % is expected in both modes, as in section 6. In mode v2.1, F1–F14 passes unchanged with 838 of 838
   graded streams.
@@ -689,3 +689,4 @@ window 0.
 | 2026-12-21 | Version 2: mode v2.2 as a dimension, all cases in both modes; expectations G13–G19; family F15 with 22 cases (176 streams per mode); trace event `instantrag_dependencies`; report per mode; 2068 instead of 858 streams. Version 1 unchanged: streams and truth of mode v2.1 byte-identical | Protocol V2.2 (PROTOCOL.md §12) with the decisions D1–D14 of 21.12.2026 |
 | 2026-12-28 | The environment of the bench additionally sets `INSTANTRAG_RAG_SECTIONS=2` and `INSTANTRAG_RAG_DEDUP=0` (default values). Cases, expectations and truth unchanged, therefore no new version | New switches (PROTOCOL.md §11.10); values from the shell or the `.env` must not change the result |
 | 2026-12-29 | Translated into English. Cases, expectations and truth unchanged, therefore no new version | Owner instruction: all documentation in English |
+| 2026-12-29 | G14, G15, F15.22 and two notes in 9.2/9.4 reworded: no element has an attribute `dep`, `ADD`/`MUL` carry the number of their call as `id`. Cases and truth unchanged, therefore no new version | The text lagged behind D15 (PROTOCOL.md §12.5) |

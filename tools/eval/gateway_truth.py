@@ -7,7 +7,7 @@ Q18), <DEP> (§11.7), limits (§11.3, §11.8, Q5, Q16), results (§11.5, §3), f
 (§11.1, §11.6, Q11–Q13).
 
 Version 2 (2026-12-21): every case also runs in mode v2.2 (switch INSTANTRAG_DEP, §12:
-references <DEP:n>, numbers, dependency graph, elements with dep), plus the family F15. The
+references <DEP:n>, numbers, dependency graph, numbers as element ids), plus the family F15. The
 streams of mode v2.1 are byte-identical to version 1.
 
 On purpose this module imports nothing from src/: the truth is to come from the protocol, not
@@ -424,7 +424,7 @@ class Request:
         return None
 
     def plan_block_v22(self, calls: list) -> list:
-        """§12.3–12.6: numbers, identity after substitution, errors, graph; elements with dep."""
+        """§12.3–12.6: numbers, identity after substitution, errors, graph; elements numbered by their call."""
         limit = self.rounds >= self.variant["max_rounds"]
         items, here, owners, fresh = [], {}, {}, 0
         for found in calls:
