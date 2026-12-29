@@ -15,6 +15,8 @@ if str(SRC_DIR) not in sys.path:
 
 from instantrag import execution, instantrag as instantrag_module  # noqa: E402
 from instantrag.calls import CallRegistry, find_calls, is_thalabus_call  # noqa: E402
+from instantrag.thalabus_query_client import caller_from_extension  # noqa: E402
+from utils import trace  # noqa: E402
 
 TOKEN = "test-token"
 CALL = '<RAG id="rag-7" query="what did Bob do in the kitchen"/>'
@@ -52,6 +54,7 @@ def thalabus(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         state["requests"].append((request.method, request.url.path, request.headers.get("authorization"),
                                   json.loads(request.content) if request.content else None))
+        state.setdefault("hosts", set()).add(request.url.host)
         if request.method == "POST":
             return httpx.Response(202, json={"handle": "job-1"})
         if request.url.path == "/v1/query/jobs/job-1":
@@ -62,7 +65,7 @@ def thalabus(monkeypatch):
     monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid/")
     monkeypatch.setenv("THALABUS_TOKEN", TOKEN)
     monkeypatch.setenv("THALABUS_POLL", "0")
-    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"):
+    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP", "THALABUS_RERANK", "THALABUS_USER"):
         monkeypatch.delenv(name, raising=False)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
@@ -70,10 +73,11 @@ def thalabus(monkeypatch):
     return state
 
 
-def run(text: str, registry: CallRegistry = None) -> execution.BlockOutcome:
+def run(text: str, registry: CallRegistry = None, extension: dict = None) -> execution.BlockOutcome:
     registry = registry or CallRegistry("v2.2")
     plan = registry.plan(find_calls(text, mode="v2.2"))
-    return asyncio.run(execution.run_block(plan, registry, backend="mock"))
+    return asyncio.run(execution.run_block(plan, registry, backend="mock",
+                                           caller=caller_from_extension(extension or {})))
 
 
 def test_a_query_runs_the_three_step_flow_and_returns_fragment_ids_and_text(thalabus):
@@ -83,7 +87,7 @@ def test_a_query_runs_the_three_step_flow_and_returns_fragment_ids_and_text(thal
     first, last = thalabus["requests"][0], thalabus["requests"][-1]
     assert first[:3] == ("POST", "/v1/query/execute", f"Bearer {TOKEN}")
     assert first[3] == {"query": "what did Bob do in the kitchen", "dataset": "rag-7",
-                        "rerank": False, "async": True, "overwrite": True}
+                        "rerank": True, "async": True, "overwrite": True}
     assert last[1] == "/v1/dataset/job-1/contents"
     assert thalabus["polls"] == 2, "polled until the job left running"
 
@@ -122,7 +126,7 @@ def events(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize("value, sent", [("", False), ("0", False), ("1", True)])
+@pytest.mark.parametrize("value, sent", [("", True), ("0", False), ("1", True)])
 def test_the_trace_names_reranking_and_the_passed_fragments(thalabus, events, monkeypatch, value, sent):
     thalabus["contents"] = PARTS_FIRST
     monkeypatch.setenv("THALABUS_RERANK", value)
@@ -167,6 +171,47 @@ def test_missing_configuration_is_an_error_element_and_no_request(thalabus, monk
     (element,) = run(CALL).elements
     assert element.startswith('<RAG id="rag-7" error="tool_unavailable">')
     assert TOKEN not in element and not thalabus["requests"]
+
+
+TWO_INSTANCES = "http://thalabus.invalid, http://other.invalid:5210/"
+
+
+def test_the_request_chooses_an_authorized_instance_and_brings_its_token(thalabus, monkeypatch):
+    monkeypatch.setenv("THALABUS_ENDPOINT", TWO_INSTANCES)
+    monkeypatch.setenv("THALABUS_USER", "env-user")
+    run(CALL, extension={"thalabus_endpoint": "HTTP://Other.invalid:5210", "thalabus_token": "session-token",
+                         "session_guid": "guid-1", "goal_id": "1.2.3"})
+    assert thalabus["hosts"] == {"other.invalid"}
+    assert {request[2] for request in thalabus["requests"]} == {"Bearer session-token"}
+    body = thalabus["requests"][0][3]
+    assert (body["session_guid"], body["goal_id"]) == ("guid-1", "1.2.3")
+    assert "effective_user_id" not in body, "the .env user belongs to the .env token"
+
+
+def test_the_request_token_wins_on_the_default_instance(thalabus):
+    run(CALL, extension={"thalabus_token": "session-token"})
+    assert {request[2] for request in thalabus["requests"]} == {"Bearer session-token"}
+
+
+@pytest.mark.parametrize("extension", [
+    {"thalabus_endpoint": "http://evil.invalid", "thalabus_token": "t"},
+    {"thalabus_endpoint": "http://user@thalabus.invalid", "thalabus_token": "t"},
+    {"thalabus_endpoint": "http://other.invalid:5210"},
+    {"thalabus_endpoint": 5, "thalabus_token": "t"},
+    {"thalabus_token": "two\nlines"},
+])
+def test_a_refused_request_sends_nothing(thalabus, monkeypatch, extension):
+    monkeypatch.setenv("THALABUS_ENDPOINT", TWO_INSTANCES)
+    (element,) = run(CALL, extension=extension).elements
+    assert element.startswith('<RAG id="rag-7" error="tool_unavailable">')
+    assert TOKEN not in element and not thalabus["requests"]
+
+
+def test_the_trace_hides_the_request_token_and_address():
+    body = {"de2generator": {"thalabus_token": "session-token", "thalabus_endpoint": "http://other.invalid",
+                             "goal_id": "1.2"}}
+    assert trace._clean(body, None) == {"de2generator": {
+        "thalabus_token": trace.REDACTED, "thalabus_endpoint": trace.REDACTED, "goal_id": "1.2"}}
 
 
 def test_an_unreachable_thalabus_is_tool_unavailable(monkeypatch):

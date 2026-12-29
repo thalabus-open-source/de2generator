@@ -56,6 +56,7 @@ from instantrag.instantrag import (
     instantrag_enabled, max_rounds, parallel_calls, prefill_mode, resume_mode,
 )
 from instantrag.resume import ResumePrefix, build_resume_request, build_round_prefix
+from instantrag.thalabus_query_client import caller_from_extension
 from recovery import (
     CheckpointManager,
     build_continuation_messages,
@@ -1189,7 +1190,8 @@ class GenerationSupervisor:
         parallel = parallel_calls()
         # Run here, after the cut: the stream loop that collected the calls is synchronous
         outcome = await run_block(plan, self._registry, backend=instantrag_backend(),
-                                  parallel=parallel, request_id=session.request_id)
+                                  parallel=parallel, request_id=session.request_id,
+                                  caller=caller_from_extension(self.context.extension))
         results = outcome.line
 
         def since_start(moment: Optional[float]) -> Optional[float]:

@@ -38,8 +38,8 @@ GATEWAY = "<GATEWAY>"
 REDACTED = "***"
 TRACE_SUBDIR = "trace"
 # String values of these keys are credentials; counters such as max_tokens are numbers or
-# end in "tokens" and stay readable.
-_CREDENTIAL_KEY = re.compile(r"(authorization|api[_-]?key|token|secret|password)$", re.IGNORECASE)
+# end in "tokens" and stay readable. The Thalabus address of a request is not traced either.
+_CREDENTIAL_KEY = re.compile(r"(authorization|api[_-]?key|token|secret|password|thalabus_endpoint)$", re.IGNORECASE)
 _BEARER = re.compile(r"(Bearer\s+)[^\s\"',]+", re.IGNORECASE)
 
 _enabled: bool = os.environ.get(ENV_VAR, "").strip().lower() in ("1", "true", "yes", "on")

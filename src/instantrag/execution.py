@@ -26,6 +26,7 @@ from typing import Optional
 import httpx
 
 from instantrag import thalabus_query_client
+from instantrag.thalabus_query_client import ThalabusCaller
 from instantrag.calls import (
     ARITHMETIC_TOOLS, BlockPlan, CallRegistry, DepOutcome, DepPlan, PlannedCall, arithmetic_element,
     call_key, compute, dep_failure, error_element, is_thalabus_call, rag_element, results_line,
@@ -130,17 +131,19 @@ async def _run_mock(item: PlannedCall, request_id: Optional[str]) -> tuple[str, 
                                        started_at=started_at, ended_at=time.time())
 
 
-async def _run_thalabus(item: PlannedCall, request_id: Optional[str]) -> tuple[str, Optional[str], CallTiming]:
+async def _run_thalabus(item: PlannedCall, request_id: Optional[str],
+                        caller: Optional[ThalabusCaller]) -> tuple[str, Optional[str], CallTiming]:
     """One RAG call with only id and query, answered by the Thalabus query API. The dataset is
     named like the call's id; the token and the address are not traced."""
     query = item.arguments.get("query", "")
     dataset = item.call.rag_id
-    settings = thalabus_query_client.settings_from_env()   # read once: the trace names what is sent
+    settings, problem = thalabus_query_client.resolve_settings(caller)   # once: the trace names what is sent
     trace.event(request_id, "tool_request", backend="thalabus", id=item.tool_id, name="RAG",
                 arguments={"query": query, "dataset": dataset}, rerank=settings.rerank if settings else None)
     started_at = time.time()
     started = time.monotonic()
-    answer = await thalabus_query_client.query(query, dataset, settings)
+    answer = (await thalabus_query_client.query(query, dataset, settings) if settings
+              else thalabus_query_client.unavailable(problem))
     element, _, passed = _element(item, answer)
     duration = _ms(time.monotonic() - started)
     trace.event(request_id, "tool_response", backend="thalabus", id=item.tool_id, name="RAG",
@@ -149,10 +152,11 @@ async def _run_thalabus(item: PlannedCall, request_id: Optional[str]) -> tuple[s
                                      started_at=started_at, ended_at=time.time())
 
 
-async def _run_local(item: PlannedCall, request_id: Optional[str]) -> tuple[str, Optional[str], CallTiming]:
+async def _run_local(item: PlannedCall, request_id: Optional[str],
+                     caller: Optional[ThalabusCaller]) -> tuple[str, Optional[str], CallTiming]:
     """The calls of the mock backend: Thalabus calls still go to Thalabus."""
     if is_thalabus_call(item.call):
-        return await _run_thalabus(item, request_id)
+        return await _run_thalabus(item, request_id, caller)
     return await _run_mock(item, request_id)
 
 
@@ -166,11 +170,12 @@ def _element(item: PlannedCall, answer: object) -> tuple[str, Optional[str], lis
 
 async def run_block(plan, registry: CallRegistry, *, backend: str = "http",
                     parallel: bool = True, request_id: Optional[str] = None,
-                    timeout: httpx.Timeout = HTTP_TIMEOUT) -> BlockOutcome:
+                    timeout: httpx.Timeout = HTTP_TIMEOUT,
+                    caller: Optional[ThalabusCaller] = None) -> BlockOutcome:
     """Execute the block's new calls, commit the round to ``registry`` and measure it."""
     if isinstance(plan, DepPlan):
         return await _run_dep_block(plan, registry, backend=backend, parallel=parallel,
-                                    request_id=request_id, timeout=timeout)
+                                    request_id=request_id, timeout=timeout, caller=caller)
     timings: list[CallTiming] = []
     listed: set[str] = set()
     for item in plan.items:
@@ -188,7 +193,7 @@ async def run_block(plan, registry: CallRegistry, *, backend: str = "http",
     client_ms: Optional[float] = None
     if to_run:
         if backend == "mock" or all(is_thalabus_call(item.call) for item in to_run):
-            runs = [lambda item=item: _run_local(item, request_id) for item in to_run]
+            runs = [lambda item=item: _run_local(item, request_id, caller) for item in to_run]
             results = await _gather(runs, parallel)
         else:
             base_url = instantrag_url()
@@ -197,7 +202,7 @@ async def run_block(plan, registry: CallRegistry, *, backend: str = "http",
                                        verify=shared_ssl_context())
             client_ms = _ms(time.monotonic() - building)
             async with client:
-                runs = [(lambda item=item: _run_thalabus(item, request_id)) if is_thalabus_call(item.call)
+                runs = [(lambda item=item: _run_thalabus(item, request_id, caller)) if is_thalabus_call(item.call)
                         else (lambda item=item: _run_http(client, item, request_id, base_url))
                         for item in to_run]
                 results = await _gather(runs, parallel)
@@ -229,7 +234,8 @@ def _code(element: str) -> str:
 
 
 async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str, parallel: bool,
-                         request_id: Optional[str], timeout: httpx.Timeout) -> BlockOutcome:
+                         request_id: Optional[str], timeout: httpx.Timeout,
+                         caller: Optional[ThalabusCaller]) -> BlockOutcome:
     """Mode v2.2: the block as a dependency graph (PROTOCOL.md 12.4, 12.6).
 
     Every call has a future with its DepOutcome. Calls known when planning (error, cached,
@@ -257,7 +263,7 @@ async def _run_dep_block(plan: DepPlan, registry: CallRegistry, *, backend: str,
     async def call_backend(item, arguments: dict) -> tuple[str, Optional[str], CallTiming]:
         planned = PlannedCall(item.call, "execute", item.tool_id, arguments)
         if is_thalabus_call(item.call):
-            return await _run_thalabus(planned, request_id)
+            return await _run_thalabus(planned, request_id, caller)
         if backend == "mock":
             return await _run_mock(planned, request_id)
         return await _run_http(client, planned, request_id, base_url)

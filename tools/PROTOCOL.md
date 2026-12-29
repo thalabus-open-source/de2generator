@@ -916,8 +916,15 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
   ergeben `tool_unavailable`.
 - Konfiguration nur über die Umgebung oder die `.env` im Repo-Root (nie in versionierten Dateien, Trace oder Log;
   der Lader `src/utils/envfile.py` setzt nur Variablen, die die Umgebung nicht hat; `DE2_DOTENV=0` schaltet ihn ab): `THALABUS_ENDPOINT` und
-  `THALABUS_TOKEN` (Pflicht), `THALABUS_USER`, `THALABUS_RERANK` (0), `THALABUS_TIMEOUT` (120 s),
+  `THALABUS_TOKEN` (Pflicht), `THALABUS_USER`, `THALABUS_RERANK` (1), `THALABUS_TIMEOUT` (120 s),
   `THALABUS_POLL` (1 s), `THALABUS_SSL_CERT_IGNORE` (0).
+- Mehrere Instanzen: `THALABUS_ENDPOINT` ist eine kommagetrennte Liste der erlaubten Adressen; der erste
+  Eintrag ist der Standard. `THALABUS_TOKEN` und `THALABUS_USER` gelten nur für diesen Eintrag.
+- Felder im Block `de2generator` der Chat-Anfrage (alle optional):
+  `thalabus_endpoint` (muss in der Liste stehen: gleiches Schema, Host, Port und Pfad),
+  `thalabus_token` (hat Vorrang vor `THALABUS_TOKEN`), `session_guid` und `goal_id` (gehen unverändert
+  in den Körper von `POST /v1/query/execute`). Eine nicht erlaubte Adresse, ein unbrauchbarer Wert oder
+  ein anderer Eintrag ohne eigenes Token ergibt `tool_unavailable`; es wird nichts gesendet.
 - Trace: `tool_request` und `tool_response` mit `backend="thalabus"`; `arguments` nennt Frage und Dataset,
   `rerank` das gesendete Re-Ranking und `passed_sections` die weitergegebenen Fragmente (§11.11).
 - Offen: Der Dataset-Name ist die `id` des Aufrufs. Zwei gleichzeitige Anfragen mit derselben `id`

@@ -14,16 +14,20 @@ heaviest-first; duplicates by id are dropped. How many of them reach the model, 
 fragments contained in another one are dropped, is decided by ``rag_element``
 (INSTANTRAG_RAG_SECTIONS, INSTANTRAG_RAG_DEDUP).
 
-Configuration comes from the environment only, read on every call; the token never goes into a
-file, a trace or a log:
+Configuration comes from the environment, read on every call, and optionally from the chat
+request (``de2generator`` block); no token goes into a file, a trace or a log:
 
-- ``THALABUS_ENDPOINT``  root URL of ThalabusWeb (required), the paths above are appended
-- ``THALABUS_TOKEN``     bearer token (required)
-- ``THALABUS_USER``      effective user id of the query (optional)
+- ``THALABUS_ENDPOINT``  comma-separated root URLs of the authorized ThalabusWeb instances,
+                         the paths above are appended; the first one is the default
+- ``THALABUS_TOKEN``     bearer token of the default instance, never sent to another one
+- ``THALABUS_USER``      effective user id of the query (optional, only with THALABUS_TOKEN)
 - ``THALABUS_RERANK``    1 = automated reranking (default 1)
 - ``THALABUS_TIMEOUT``   seconds to wait for the job (default 120)
 - ``THALABUS_POLL``      polling interval in seconds (default 1)
 - ``THALABUS_SSL_CERT_IGNORE``  1 = ignore TLS certificate problems (default 0)
+
+The request may name ``thalabus_endpoint`` (one of the authorized URLs), ``thalabus_token``,
+``session_guid`` and ``goal_id``; the last two are passed on with the query.
 
 The dataset a query stores its answer under is named like the call's id; it is replaced
 (``overwrite``) when it exists.
@@ -33,7 +37,8 @@ import asyncio
 import os
 import time
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import httpx
@@ -53,6 +58,18 @@ DEFAULT_POLL_SECONDS = 1.0
 DEFAULT_RERANK = True
 REQUEST_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 TEXT_KEYS = ("text", "enhanced_text", "content", "excerpt", "snippet")
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+@dataclass(frozen=True)
+class ThalabusCaller:
+    """What a chat request says about the Thalabus instance that sent it."""
+
+    endpoint: Optional[str] = None
+    token: Optional[str] = field(default=None, repr=False)
+    session_guid: Optional[str] = None
+    goal_id: Optional[str] = None
+    invalid: Optional[str] = None   # a present but unusable field; never replaced by the environment
 
 
 @dataclass(frozen=True)
@@ -64,6 +81,8 @@ class ThalabusSettings:
     timeout: float = DEFAULT_TIMEOUT_SECONDS
     poll: float = DEFAULT_POLL_SECONDS
     ssl_ignore: bool = False
+    session_guid: Optional[str] = None
+    goal_id: Optional[str] = None
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -81,19 +100,82 @@ def _seconds(name: str, default: float, minimum: float) -> float:
         return default
 
 
-def settings_from_env() -> Optional[ThalabusSettings]:
-    """The settings in effect, or None when the endpoint or the token is missing."""
-    endpoint = os.environ.get(ENDPOINT_ENV, "").strip().rstrip("/")
-    token = os.environ.get(TOKEN_ENV, "").strip()
-    if not endpoint or not token:
-        return None
-    return ThalabusSettings(endpoint, token, os.environ.get(USER_ENV, "").strip() or None,
-                            _flag(RERANK_ENV, DEFAULT_RERANK), _seconds(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, 1.0),
-                            _seconds(POLL_ENV, DEFAULT_POLL_SECONDS, 0.0), _flag(SSL_IGNORE_ENV, False))
+def _header_text(value: object) -> Optional[str]:
+    text: str = value.strip() if isinstance(value, str) else ""
+    return text if text and text.isascii() and text.isprintable() else None
+
+
+def caller_from_extension(extension: Mapping) -> ThalabusCaller:
+    """The Thalabus fields of the request's ``de2generator`` block."""
+    keys: tuple = ("thalabus_endpoint", "thalabus_token", "session_guid", "goal_id")
+    values: dict[str, Optional[str]] = {key: _header_text(extension.get(key)) for key in keys}
+    invalid: Optional[str] = next((key for key in keys[:2]
+                                   if extension.get(key) not in (None, "") and values[key] is None), None)
+    return ThalabusCaller(values["thalabus_endpoint"], values["thalabus_token"], values["session_guid"],
+                          values["goal_id"], invalid)
+
+
+def allowed_endpoints() -> list[str]:
+    entries: list[str] = os.environ.get(ENDPOINT_ENV, "").split(",")
+    return [entry.strip().rstrip("/") for entry in entries if entry.strip()]
+
+
+def _endpoint_key(url: str) -> Optional[tuple]:
+    """What two spellings of the same endpoint share, or None for an unusable URL."""
+    key: Optional[tuple] = None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or DEFAULT_PORTS.get(parts.scheme)
+        extras = parts.username or parts.password or parts.query or parts.fragment
+        if parts.scheme in DEFAULT_PORTS and parts.hostname and not extras:
+            key = (parts.scheme, parts.hostname, port, parts.path.rstrip("/"))
+
+    except ValueError:
+        key = None
+    return key
+
+
+def _authorized(requested: str, allowed: list[str]) -> Optional[str]:
+    """The configured entry matching ``requested``; the query goes to that entry's spelling."""
+    key = _endpoint_key(requested)
+    return next((entry for entry in allowed if key is not None and _endpoint_key(entry) == key), None)
+
+
+def resolve_settings(caller: Optional[ThalabusCaller] = None) -> tuple[Optional[ThalabusSettings], str]:
+    """(settings, "") for this call, or (None, why it must not be sent)."""
+    caller = caller or ThalabusCaller()
+    allowed: list[str] = allowed_endpoints()
+    endpoint: Optional[str] = allowed[0] if allowed else None
+    settings: Optional[ThalabusSettings] = None
+    problem: str = ""
+    if caller.invalid:
+        problem = f"the request's {caller.invalid} is not usable"
+    elif caller.endpoint:
+        endpoint = _authorized(caller.endpoint, allowed)
+        if endpoint is None:
+            problem = f"the request's thalabus endpoint is not authorized ({ENDPOINT_ENV})"
+    if not problem:
+        token: Optional[str] = caller.token
+        user: Optional[str] = None
+        if token is None and endpoint is not None and endpoint == allowed[0]:
+            token = os.environ.get(TOKEN_ENV, "").strip() or None
+            user = os.environ.get(USER_ENV, "").strip() or None
+        if endpoint is None or token is None:
+            problem = f"thalabus is not configured ({ENDPOINT_ENV}, {TOKEN_ENV})"
+        else:
+            settings = ThalabusSettings(
+                endpoint, token, user, _flag(RERANK_ENV, DEFAULT_RERANK),
+                _seconds(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, 1.0), _seconds(POLL_ENV, DEFAULT_POLL_SECONDS, 0.0),
+                _flag(SSL_IGNORE_ENV, False), caller.session_guid, caller.goal_id)
+    return settings, problem
 
 
 def _error(code: str, message: str) -> dict:
     return {"error": code, "message": message}
+
+
+def unavailable(message: str) -> dict:
+    return _error("tool_unavailable", message)
 
 
 def _https_equivalent(url: str) -> Optional[str]:
@@ -150,12 +232,9 @@ def sections_from_contents(contents: list) -> list[dict]:
     return list(seen.values())
 
 
-async def query(text: str, dataset: str, settings: Optional[ThalabusSettings] = None,
+async def query(text: str, dataset: str, settings: ThalabusSettings,
                 client: Optional[httpx.AsyncClient] = None) -> dict:
     """Run one query and answer like the tool service's /rag (see the module docstring)."""
-    settings = settings or settings_from_env()
-    if settings is None:
-        return _error("tool_unavailable", f"thalabus is not configured ({ENDPOINT_ENV}, {TOKEN_ENV})")
     if client is not None:
         return await _query(client, settings, text, dataset)
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=False,
@@ -169,6 +248,10 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
                             "async": True, "overwrite": True}
     if settings.user:
         body["effective_user_id"] = settings.user
+    if settings.session_guid:
+        body["session_guid"] = settings.session_guid
+    if settings.goal_id:
+        body["goal_id"] = settings.goal_id
     status, payload = await _send(client, settings.token, "POST", f"{base}/v1/query/execute", body)
     handle = payload.get("handle") if isinstance(payload, dict) else None
     if status != 202 or not handle:
@@ -206,4 +289,5 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
     return {"sections": sections_from_contents(contents if isinstance(contents, list) else [])}
 
 
-__all__ = ["ThalabusSettings", "query", "sections_from_contents", "settings_from_env"]
+__all__ = ["ThalabusCaller", "ThalabusSettings", "allowed_endpoints", "caller_from_extension", "query",
+           "resolve_settings", "sections_from_contents", "unavailable"]
