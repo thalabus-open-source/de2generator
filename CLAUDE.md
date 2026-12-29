@@ -51,7 +51,7 @@ notes/de2generator-plan.md. Vor jeder Arbeit lesen.
 
 ## Technik
 - Nativ mit .venv (py -3.13), kein Docker. Start aus dem Repo-Root.
-- Nur localhost: Server an 127.0.0.1 (DE2_HOST=127.0.0.1).
+- Server an allen Schnittstellen (DE2_HOST=0.0.0.0).
 - PYTHONUTF8=1, VLLM_BASE_URL ohne /v1 und ohne End-Slash.
 - Unter Windows Mock und Server in zwei Terminals statt debug_stack.py.
 - Abhängigkeiten der neuen Teile in tools/requirements.txt; requirements.txt bleibt unverändert.
