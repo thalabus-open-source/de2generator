@@ -918,6 +918,9 @@ Folgerungen, die das Konzept nicht ausdrücklich nennt; sie sind mit der Umsetzu
   der Lader `src/utils/envfile.py` setzt nur Variablen, die die Umgebung nicht hat; `DE2_DOTENV=0` schaltet ihn ab): `THALABUS_ENDPOINT` und
   `THALABUS_TOKEN` (Pflicht), `THALABUS_USER`, `THALABUS_RERANK` (1), `THALABUS_TIMEOUT` (120 s),
   `THALABUS_POLL` (1 s), `THALABUS_SSL_CERT_IGNORE` (0).
+- Projekt: Ist `THALABUS_PROJECT` gesetzt, geht der Wert als `project_id` mit jeder Abfrage mit (auch an
+  andere Instanzen) und hat Vorrang vor dem Projekt der Sitzung. Ohne die Variable wird `project_id` nicht
+  gesendet; dann gilt bei Thalabus das Projekt der Sitzung aus `session_guid`.
 - Mehrere Instanzen: `THALABUS_ENDPOINT` ist eine kommagetrennte Liste der erlaubten Adressen; der erste
   Eintrag ist der Standard. `THALABUS_TOKEN` und `THALABUS_USER` gelten nur für diesen Eintrag.
 - Felder im Block `de2generator` der Chat-Anfrage (alle optional):

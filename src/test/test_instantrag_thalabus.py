@@ -65,7 +65,8 @@ def thalabus(monkeypatch):
     monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid/")
     monkeypatch.setenv("THALABUS_TOKEN", TOKEN)
     monkeypatch.setenv("THALABUS_POLL", "0")
-    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP", "THALABUS_RERANK", "THALABUS_USER"):
+    for name in ("INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP", "THALABUS_RERANK", "THALABUS_USER",
+                 "THALABUS_PROJECT"):
         monkeypatch.delenv(name, raising=False)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
@@ -186,6 +187,15 @@ def test_the_request_chooses_an_authorized_instance_and_brings_its_token(thalabu
     body = thalabus["requests"][0][3]
     assert (body["session_guid"], body["goal_id"]) == ("guid-1", "1.2.3")
     assert "effective_user_id" not in body, "the .env user belongs to the .env token"
+
+
+@pytest.mark.parametrize("value, sent", [(None, None), ("  ", None), (" project-1 ", "project-1")])
+def test_the_project_is_sent_only_when_configured(thalabus, monkeypatch, value, sent):
+    if value is not None:
+        monkeypatch.setenv("THALABUS_PROJECT", value)
+    run(CALL, extension={"session_guid": "guid-1"})
+    body = thalabus["requests"][0][3]
+    assert body.get("project_id") == sent and ("project_id" in body) == (sent is not None)
 
 
 def test_the_request_token_wins_on_the_default_instance(thalabus):

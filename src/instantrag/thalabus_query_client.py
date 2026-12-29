@@ -21,6 +21,8 @@ request (``de2generator`` block); no token goes into a file, a trace or a log:
                          the paths above are appended; the first one is the default
 - ``THALABUS_TOKEN``     bearer token of the default instance, never sent to another one
 - ``THALABUS_USER``      effective user id of the query (optional, only with THALABUS_TOKEN)
+- ``THALABUS_PROJECT``   sent as ``project_id`` with every query when set; without it Thalabus
+                         applies the project of the session named by ``session_guid``
 - ``THALABUS_RERANK``    1 = automated reranking (default 1)
 - ``THALABUS_TIMEOUT``   seconds to wait for the job (default 120)
 - ``THALABUS_POLL``      polling interval in seconds (default 1)
@@ -48,6 +50,7 @@ from utils.tls import shared_ssl_context
 ENDPOINT_ENV = "THALABUS_ENDPOINT"
 TOKEN_ENV = "THALABUS_TOKEN"
 USER_ENV = "THALABUS_USER"
+PROJECT_ENV = "THALABUS_PROJECT"
 RERANK_ENV = "THALABUS_RERANK"
 TIMEOUT_ENV = "THALABUS_TIMEOUT"
 POLL_ENV = "THALABUS_POLL"
@@ -83,6 +86,7 @@ class ThalabusSettings:
     ssl_ignore: bool = False
     session_guid: Optional[str] = None
     goal_id: Optional[str] = None
+    project: Optional[str] = None
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -166,7 +170,8 @@ def resolve_settings(caller: Optional[ThalabusCaller] = None) -> tuple[Optional[
             settings = ThalabusSettings(
                 endpoint, token, user, _flag(RERANK_ENV, DEFAULT_RERANK),
                 _seconds(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, 1.0), _seconds(POLL_ENV, DEFAULT_POLL_SECONDS, 0.0),
-                _flag(SSL_IGNORE_ENV, False), caller.session_guid, caller.goal_id)
+                _flag(SSL_IGNORE_ENV, False), caller.session_guid, caller.goal_id,
+                os.environ.get(PROJECT_ENV, "").strip() or None)
     return settings, problem
 
 
@@ -252,6 +257,8 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
         body["session_guid"] = settings.session_guid
     if settings.goal_id:
         body["goal_id"] = settings.goal_id
+    if settings.project:
+        body["project_id"] = settings.project
     status, payload = await _send(client, settings.token, "POST", f"{base}/v1/query/execute", body)
     handle = payload.get("handle") if isinstance(payload, dict) else None
     if status != 202 or not handle:
