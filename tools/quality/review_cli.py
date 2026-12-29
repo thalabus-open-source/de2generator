@@ -542,7 +542,7 @@ def cmd_files_list(args: argparse.Namespace) -> None:
 
 def _hook_block(name: str) -> str:
     """The lines a git hook needs; they never fail the commit."""
-    script: str = '"$(git rev-parse --show-toplevel)/scripts/quality/review_cli.py"'
+    script: str = '"$(git rev-parse --show-toplevel)/tools/quality/review_cli.py"'
     return f"{HOOK_START}\n[ -f {script} ] && python {script} files-hook {name} || true\n{HOOK_END}\n"
 
 
