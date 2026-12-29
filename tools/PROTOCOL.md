@@ -510,6 +510,7 @@ Further fields since 2026-12-28; they are not required fields, older traces do n
 | `instantrag_settings` | `rag_sections`, `rag_dedup` | effective values of the two switches (§11.10) |
 | `tool_request` with `backend="thalabus"` | `rerank` | the value sent to Thalabus (`true` or `false`); `null` if the configuration is missing and no request goes out |
 | `tool_response` for `RAG` with `backend` `http` or `thalabus` | `passed_sections` | the sections in the result in their order, per entry `rank` (place in `answer.sections`, from 1) and `source`; empty for an error element |
+| `tool_response` with `backend="thalabus"` | `timing` | where the query's time went, as far as it got: `post_ms`, `job` (handle), `pending_ms` (until the job first reports another status than pending), `job_ms`, `polls`, `contents_ms`; empty if nothing was sent |
 
 Codes for `instantrag_block.reason` (block end, §11.2):
 

@@ -43,7 +43,7 @@ def test_the_mock_backend_does_not_ignore_a_thalabus_call(monkeypatch):
 @pytest.fixture
 def thalabus(monkeypatch):
     """A fake Thalabus: the job is running once, then ends as ``state["status"]``."""
-    state = {"requests": [], "status": "succeeded", "polls": 0, "contents": [
+    state = {"requests": [], "status": "succeeded", "waiting": "running", "polls": 0, "contents": [
         {"content_url": "doc://docid-1-c2-p3", "text": " Bob slept by the stove. ", "rank": 0.9},
         {"content_url": "doc://docid-1-c2-p3", "text": "duplicate", "rank": 0.8},
         {"content_url": "doc://docid-2", "path": "docid-2", "text": "Joy baked bread.", "resolved": True},
@@ -59,7 +59,7 @@ def thalabus(monkeypatch):
             return httpx.Response(202, json={"handle": "job-1"})
         if request.url.path == "/v1/query/jobs/job-1":
             state["polls"] += 1
-            return httpx.Response(200, json={"status": "running" if state["polls"] == 1 else state["status"]})
+            return httpx.Response(200, json={"status": state["waiting"] if state["polls"] == 1 else state["status"]})
         return httpx.Response(200, json={"contents": state["contents"]})
 
     monkeypatch.setenv("THALABUS_ENDPOINT", "http://thalabus.invalid/")
@@ -149,7 +149,7 @@ def test_the_trace_of_a_search_that_was_not_sent(thalabus, events, monkeypatch):
     run(CALL)
     (request,) = [fields for kind, fields in events if kind == "tool_request"]
     (response,) = [fields for kind, fields in events if kind == "tool_response"]
-    assert request["rerank"] is None and response["passed_sections"] == []
+    assert request["rerank"] is None and response["passed_sections"] == [] and response["timing"] == {}
 
 
 def test_the_result_carries_the_id_of_its_call_and_a_repeat_is_not_asked_again(thalabus):
@@ -158,6 +158,27 @@ def test_the_result_carries_the_id_of_its_call_and_a_repeat_is_not_asked_again(t
     assert [element[:15] for element in outcome.elements] == ['<RAG id="rag-7"', '<RAG id="rag-8"']
     assert sum(1 for request in thalabus["requests"] if request[0] == "POST") == 1
     assert registry.all_results_line().count("Bob slept by the stove.") == 2
+
+
+@pytest.mark.parametrize("waiting", ["running", "pending"])
+def test_the_trace_names_where_the_time_of_a_query_went(thalabus, events, waiting):
+    thalabus["waiting"] = waiting
+    run(CALL)
+    (response,) = [fields for kind, fields in events if kind == "tool_response"]
+    timing = response["timing"]
+    assert set(timing) == {"post_ms", "job", "pending_ms", "job_ms", "polls", "contents_ms"}
+    assert (timing["job"], timing["polls"]) == ("job-1", 2)
+    if waiting == "running":
+        assert timing["pending_ms"] <= timing["job_ms"], "set by the first job answer"
+    else:
+        assert timing["pending_ms"] == timing["job_ms"], "set only when the job left pending"
+
+
+def test_a_query_without_a_result_is_timed_as_far_as_it_got(thalabus, events):
+    thalabus["status"] = "failed"
+    run(CALL)
+    (response,) = [fields for kind, fields in events if kind == "tool_response"]
+    assert "job_ms" in response["timing"] and "contents_ms" not in response["timing"]
 
 
 @pytest.mark.parametrize("status,code", [("empty", "no_results"), ("failed", "tool_unavailable")])

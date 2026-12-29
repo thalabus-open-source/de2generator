@@ -10,7 +10,8 @@ Trace (--trace): ``tool_request`` when a call starts and ``tool_response`` when 
 time and the sum of the single durations, the basis of the efficiency measurements. The wall time
 runs from the first call's start to the last call's end; building the HTTP client before it is
 ``client_ms``, reported apart. The ``tool_response`` of a search names the sections passed on
-(``passed_sections``), the ``tool_request`` to Thalabus whether it re-ranks (``rerank``).
+(``passed_sections``), the ``tool_request`` to Thalabus whether it re-ranks (``rerank``), the
+``tool_response`` from Thalabus where the query's time went (``timing``).
 
 Mode v2.2 (PROTOCOL.md section 12) runs a block as a dependency graph: calls without an open
 input start at once, a call that refers to calls of the block starts as soon as their values are
@@ -142,12 +143,14 @@ async def _run_thalabus(item: PlannedCall, request_id: Optional[str],
                 arguments={"query": query, "dataset": dataset}, rerank=settings.rerank if settings else None)
     started_at = time.time()
     started = time.monotonic()
-    answer = (await thalabus_query_client.query(query, dataset, settings) if settings
+    timing: dict = {}
+    answer = (await thalabus_query_client.query(query, dataset, settings, timing=timing) if settings
               else thalabus_query_client.unavailable(problem))
     element, _, passed = _element(item, answer)
     duration = _ms(time.monotonic() - started)
     trace.event(request_id, "tool_response", backend="thalabus", id=item.tool_id, name="RAG",
-                answer=answer, results=element, passed_sections=passed, duration_ms=duration, cached=False)
+                answer=answer, results=element, passed_sections=passed, duration_ms=duration, cached=False,
+                timing=timing)
     return element, None, CallTiming(item.tool_id, "RAG", duration,
                                      started_at=started_at, ended_at=time.time())
 

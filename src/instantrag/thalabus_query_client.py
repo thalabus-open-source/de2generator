@@ -33,6 +33,12 @@ The request may name ``thalabus_endpoint`` (one of the authorized URLs), ``thala
 
 The dataset a query stores its answer under is named like the call's id; it is replaced
 (``overwrite``) when it exists.
+
+``query()`` can report where its time goes: a dict passed as ``timing`` is filled as far as the
+query gets, with ``post_ms`` (the POST), ``job`` (the handle), ``pending_ms`` (from the POST's
+answer until a job request first reports another status than pending; missing if it never does),
+``job_ms`` (from the POST's answer to the last job answer), ``polls`` (job requests) and
+``contents_ms`` (the contents request). The times include the polling interval.
 """
 
 import asyncio
@@ -237,17 +243,23 @@ def sections_from_contents(contents: list) -> list[dict]:
     return list(seen.values())
 
 
+def _since(started: float) -> float:
+    return round((time.monotonic() - started) * 1000, 1)
+
+
 async def query(text: str, dataset: str, settings: ThalabusSettings,
-                client: Optional[httpx.AsyncClient] = None) -> dict:
+                client: Optional[httpx.AsyncClient] = None, timing: Optional[dict] = None) -> dict:
     """Run one query and answer like the tool service's /rag (see the module docstring)."""
+    timing = {} if timing is None else timing
     if client is not None:
-        return await _query(client, settings, text, dataset)
+        return await _query(client, settings, text, dataset, timing)
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=False,
                                  verify=False if settings.ssl_ignore else shared_ssl_context()) as own:
-        return await _query(own, settings, text, dataset)
+        return await _query(own, settings, text, dataset, timing)
 
 
-async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: str, dataset: str) -> dict:
+async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: str, dataset: str,
+                 timing: dict) -> dict:
     base = settings.endpoint
     body: dict[str, Any] = {"query": text, "dataset": dataset, "rerank": settings.rerank,
                             "async": True, "overwrite": True}
@@ -259,7 +271,9 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
         body["goal_id"] = settings.goal_id
     if settings.project:
         body["project_id"] = settings.project
+    started = time.monotonic()
     status, payload = await _send(client, settings.token, "POST", f"{base}/v1/query/execute", body)
+    timing["post_ms"] = _since(started)
     handle = payload.get("handle") if isinstance(payload, dict) else None
     if status != 202 or not handle:
         return _error("tool_unavailable", "thalabus not reachable" if status == 0
@@ -267,15 +281,21 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
 
     user_part = f"?{urllib.parse.urlencode({'user': settings.user})}" if settings.user else ""
     quoted = urllib.parse.quote(str(handle), safe="")
+    timing["job"] = str(handle)
+    posted = time.monotonic()
     deadline = time.monotonic() + settings.timeout
     job_status: Any = None
     while True:
         status, payload = await _send(client, settings.token, "GET", f"{base}/v1/query/jobs/{quoted}{user_part}")
+        timing["polls"] = timing.get("polls", 0) + 1
+        timing["job_ms"] = _since(posted)
         if status != 200 or not isinstance(payload, dict):
             # status 0 carries the exception type as payload ("connection error (ReadTimeout)")
             detail = payload if status == 0 and isinstance(payload, str) else f"HTTP {status}"
             return _error("tool_unavailable", f"thalabus job request failed: {detail}")
         job_status = payload.get("status")
+        if job_status != "pending":
+            timing.setdefault("pending_ms", timing["job_ms"])
         if job_status not in ("pending", "running"):
             break
         if time.monotonic() >= deadline:
@@ -287,7 +307,9 @@ async def _query(client: httpx.AsyncClient, settings: ThalabusSettings, text: st
     if job_status != "succeeded":
         return _error("tool_unavailable", f"thalabus job {job_status}")
 
+    started = time.monotonic()
     status, payload = await _send(client, settings.token, "GET", f"{base}/v1/dataset/{quoted}/contents{user_part}")
+    timing["contents_ms"] = _since(started)
     if status != 200 or not isinstance(payload, dict):
         # status 0 carries the exception type as payload ("connection error (ReadTimeout)")
         detail = payload if status == 0 and isinstance(payload, str) else f"HTTP {status}"

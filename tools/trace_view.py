@@ -193,6 +193,11 @@ def details(event: dict) -> str:
         parts = tool + [f"backend={event.get('backend', '–')}", f"status={event.get('status', '–')}"]
         if event.get("duration_ms") is not None:
             parts.append(f"{event['duration_ms']} ms")
+        if event.get("timing"):
+            timing = event["timing"]
+            parts.append(f"POST {timing.get('post_ms', '–')} ms, pending {timing.get('pending_ms', '–')} ms, "
+                         f"job {timing.get('job_ms', '–')} ms ({timing.get('polls', 0)} polls), "
+                         f"contents {timing.get('contents_ms', '–')} ms")
         if event.get("cached"):
             parts.append("Cache-Treffer")
         parts.append(f"results={short(event.get('results'))}")
