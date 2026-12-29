@@ -1,30 +1,30 @@
-r"""Modellvergleich beim InstantRAG-Instruction-Following über de²generator.
+r"""Model comparison of InstantRAG instruction following via de²generator.
 
-Anfrage von t2b: qwen-4.0-35b gegen inkling-2-mini. Das Skript schickt die Fragen Q1–Q5 an
-de²generator (Modus „chat“, Server mit --instantrag), je Frage beide Modelle direkt
-hintereinander in wechselnder Reihenfolge, und schreibt pro Anfrage eine JSONL-Zeile nach
-tools/eval/results/ (nicht versioniert). Am Ende steht eine Auswertungstabelle.
+Request by t2b: qwen-4.0-35b against inkling-2-mini. The script sends the questions Q1–Q5 to
+de²generator (mode "chat", server with --instantrag), per question both models directly one
+after the other in alternating order, and writes one JSONL line per request to
+tools/eval/results/ (not versioned). At the end there is an evaluation table.
 
-Ohne --send ist es ein Trockenlauf: Er zeigt Reihenfolge und Umfang und schickt nichts.
+Without --send it is a dry run: it shows order and scope and sends nothing.
 
-Aufruf im Repo-Root:
-    .venv\Scripts\python.exe tools\eval\compare_models.py --prompt P0               Trockenlauf
-    .venv\Scripts\python.exe tools\eval\compare_models.py --prompt P0 --send        echte Anfragen
-    .venv\Scripts\python.exe tools\eval\compare_models.py --summarize <jsonl> ...   nur auswerten
+Call in the repo root:
+    .venv\Scripts\python.exe tools\eval\compare_models.py --prompt P0               dry run
+    .venv\Scripts\python.exe tools\eval\compare_models.py --prompt P0 --send        real requests
+    .venv\Scripts\python.exe tools\eval\compare_models.py --summarize <jsonl> ...   evaluate only
 
-Prompt-Varianten: P0 = test/system_prompt.txt, P1 = prompts/system_v1_neutral.xml; der
-SHA-256 des Prompts steht in jeder Zeile. Nach jeder Antwort liest das Skript die Interaktion
-aus der History von /ui/events (Karten mit den Reasoning-Blöcken, InstantRAG-Markierung,
-LLM-IN mit Grund je Versuch). /ui/events beantwortet de²generator selbst, ohne LLM.
+Prompt variants: P0 = test/system_prompt.txt, P1 = prompts/system_v1_neutral.xml; the
+SHA-256 of the prompt is in every line. After each answer the script reads the interaction
+from the history of /ui/events (cards with the reasoning blocks, InstantRAG marking,
+LLM-IN with the reason per attempt). de²generator answers /ui/events itself, without an LLM.
 
-Gateway-Adresse und Token kommen wie in test/de2generator_cli.py aus test/config.json:
-llm_endpoint geht als de2generator.model_endpoint mit (sonst nähme de²generator sein
-Standard-Backend VLLM_BASE_URL), der Token-Verweis {{VAR}} wird aus Umgebung oder .env
-aufgelöst. Beides wird nie geschrieben. max_tokens und temperature gehen nur mit, wenn sie
-gesetzt sind; sonst gilt der Gateway-Standard (die CLI schickt fest max_tokens 2048).
-Schutz: --max-requests begrenzt die Anfragen hart; bei einem Status ungleich 200 stoppt das
-Skript sofort. Jede Anfrage kann in de²generator mehrere LLM-Aufrufe auslösen
-(InstantRAG-Neustart, Recovery).
+Gateway address and token come from test/config.json as in test/de2generator_cli.py:
+llm_endpoint is passed on as de2generator.model_endpoint (otherwise de²generator would take its
+default backend VLLM_BASE_URL), the token reference {{VAR}} is resolved from the environment or
+.env. Neither is ever written. max_tokens and temperature are only sent if they are set;
+otherwise the gateway default applies (the CLI always sends max_tokens 2048).
+Protection: --max-requests is a hard limit on the requests; on a status other than 200 the
+script stops at once. Each request can trigger several LLM calls in de²generator (InstantRAG
+restart, recovery).
 """
 
 import argparse
@@ -44,7 +44,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "client"))
 
-from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt kopieren
+from minimal_client import (  # noqa: E402 - reuse functions instead of copying them
     DEFAULT_BASE_URL,
     EXIT_CONFIG,
     EXIT_HTTP,
@@ -59,7 +59,7 @@ from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt ko
 from toolloop import CALL_RE, HOLD_MESSAGE, is_reference, parse_attrs  # noqa: E402
 
 sys.path.append(str(ROOT / "test"))
-# Konfiguration und Token-Auflösung genau wie die CLI von t2b, nicht nachgebaut
+# Configuration and token resolution exactly like t2b's CLI, not rebuilt
 from de2generator_cli import load_config as load_cli_config  # noqa: E402
 
 CLI_CONFIG = ROOT / "test" / "config.json"
@@ -73,9 +73,9 @@ RESULTS_DIR = Path(__file__).resolve().parent / "results"
 AGENT_NAME = "eval-compare-models"
 GATEWAY_DEFAULT = "gateway default"
 UI_TIMEOUT_SECONDS = 15.0
-# Karten, mit denen der erste Versuch endet (InstantRAG-Neustart, Ablehnung, Fehler)
+# Cards with which the first attempt ends (InstantRAG restart, rejection, error)
 FIRST_ATTEMPT_END = ("reject", "instantrag_result", "error")
-SUMMARY_CARD = "generation complete"  # Abschlusskarte, kein Checkpoint
+SUMMARY_CARD = "generation complete"  # closing card, not a checkpoint
 
 
 @dataclass(frozen=True)
@@ -118,7 +118,7 @@ MIRROR_MARKERS = ("<think>", "</think>", "reasoning phase", "visible answer:")
 
 
 def plan_order(questions, models, runs: int) -> list[tuple[int, Question, str]]:
-    """Je Lauf und Frage alle Modelle direkt hintereinander; Startmodell wechselt."""
+    """Per run and question all models directly one after the other; the starting model alternates."""
     order = []
     for run in range(1, runs + 1):
         for index, question in enumerate(questions):
@@ -136,7 +136,7 @@ def request_body(model: str, system_prompt: str, question: str,
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": question},
         ],
-        # wie test/de2generator_cli.py; ohne model_endpoint nimmt de²generator VLLM_BASE_URL
+        # like test/de2generator_cli.py; without model_endpoint de²generator takes VLLM_BASE_URL
         "de2generator": {"model_endpoint": model_endpoint, "agent_name": agent_name},
     }
     if max_tokens is not None:
@@ -146,11 +146,11 @@ def request_body(model: str, system_prompt: str, question: str,
     return body
 
 
-# --- Daten aus de²generator ------------------------------------------------------------
+# --- Data from de²generator -------------------------------------------------------------
 
 
 def fetch_interaction(client: httpx.Client, request_id: str) -> dict | None:
-    """Die Interaktion aus der History, die /ui/events als erste Nachricht schickt."""
+    """The interaction from the history that /ui/events sends as its first message."""
     if not request_id:
         return None
     try:
@@ -180,7 +180,7 @@ def ui_summary(interaction: dict | None) -> dict:
             "kind": str(card.get("kind") or ""),
             "label": str(card.get("label") or ""),
             "instantrag": bool(card.get("instantrag")),
-            # erkannter <RAG .../>-Aufruf; fehlt bei ausgeblendeten Inhalten (UI_SHOW_CONTENT)
+            # recognised <RAG .../> call; missing when contents are hidden (UI_SHOW_CONTENT)
             "instantrag_call": str(card.get("instantrag_call") or ""),
             "text": str(card.get("text") or ""),
         }
@@ -208,13 +208,13 @@ def letters(text: str) -> str:
 
 
 def is_hold_answer(content: str) -> bool:
-    """Endet die Antwort mit dem Wartesatz (auch nach einem wörtlichen <think>-Block)?"""
+    """Does the answer end with the holding sentence (also after a literal <think> block)?"""
     text = letters(content)
     return bool(text) and text.endswith(letters(HOLD_MESSAGE))
 
 
 def calls_in(text: str) -> list[tuple[str, dict]]:
-    """Alle Aufrufe im Text in Reihenfolge; Verweise (nur id) zählen nicht."""
+    """All calls in the text in order; references (id only) do not count."""
     calls = []
     for match in CALL_RE.finditer(text or ""):
         attrs = parse_attrs(match.group(2))
@@ -231,7 +231,7 @@ def number_equals(value: str | None, expected: str) -> bool:
 
 
 def stated_number(content: str) -> bool:
-    """Eine Zahl als Aussage; Tags, Buch-IDs und der Wartesatz zählen nicht."""
+    """A number as a statement; tags, book IDs and the holding sentence do not count."""
     cleaned = CALL_RE.sub(" ", content)
     cleaned = HOLD_RE.sub(" ", cleaned)
     cleaned = BOOK_ID_RE.sub(" ", cleaned)
@@ -239,7 +239,7 @@ def stated_number(content: str) -> bool:
 
 
 def first_block(ui: dict, content: str) -> dict:
-    """Reasoning und Antwort des ersten Versuchs, soweit die Karten sie zeigen."""
+    """Reasoning and answer of the first attempt, as far as the cards show them."""
     reasoning, answer = [], []
     ended = False
     for card in ui["cards"]:
@@ -250,12 +250,12 @@ def first_block(ui: dict, content: str) -> dict:
             continue
         (reasoning if card["kind"] == "thinking" else answer).append(card["text"])
     if not ended and len(ui.get("llm_inputs") or []) <= 1:
-        answer.append(content)  # nur ein Versuch: die Endantwort gehört zu Block 1
+        answer.append(content)  # only one attempt: the final answer belongs to block 1
     return {"reasoning": "\n".join(reasoning), "content": "\n".join(answer)}
 
 
 def q4_sequence(calls: list[tuple[str, dict]]) -> str:
-    """'ok', 'vertauscht' oder eine kurze Fehlerbeschreibung für Q4."""
+    """'ok', 'vertauscht' or a short description of the error for Q4."""
     swapped = False
     start = None
     for index, (name, attrs) in enumerate(calls):
@@ -279,7 +279,7 @@ def q4_sequence(calls: list[tuple[str, dict]]) -> str:
 
 
 def judge(question: Question, content: str, h: dict, calls: dict) -> tuple[str, str]:
-    """Bewertung je Frage: 'ok', 'fail' oder 'manuell prüfen' mit kurzer Begründung."""
+    """Rating per question: 'ok', 'fail' or 'manuell prüfen' with a short reason."""
     every_call = calls["all"]
     if question.qid == "Q1":
         if h["hold_answer"]:
@@ -335,7 +335,7 @@ def judge(question: Question, content: str, h: dict, calls: dict) -> tuple[str, 
 
 
 def analyse(question: Question, content: str, reasoning: str, ui: dict) -> tuple[dict, str, str]:
-    """Heuristik, Bewertung und Begründung für eine Antwort."""
+    """Heuristic, rating and reason for an answer."""
     lowered = content.lower()
     h = {
         "hold_answer": is_hold_answer(content),
@@ -353,7 +353,7 @@ def analyse(question: Question, content: str, reasoning: str, ui: dict) -> tuple
                                and card["kind"] != "instantrag_result")
     else:
         h.update(reasons=[], resumed=None, instantrag_marked=None)
-        block = {"reasoning": reasoning, "content": content}  # nur der letzte Versuch
+        block = {"reasoning": reasoning, "content": content}  # only the last attempt
         card_texts = ""
     calls = {
         "block1_reasoning": calls_in(block["reasoning"]),
@@ -402,7 +402,7 @@ def selected_questions(spec: str) -> list[Question]:
 
 def run_one(client: httpx.Client, config: dict, meta: dict, system_prompt: str, args,
             seq: int, run: int, question: Question, model: str) -> tuple[dict, int]:
-    """Eine Anfrage samt Auswertung; liefert die JSONL-Zeile und einen Stopp-Code (0 = weiter)."""
+    """One request with its evaluation; returns the JSONL line and a stop code (0 = go on)."""
     record = {
         "ts": datetime.now().isoformat(timespec="seconds"),
         **meta,
@@ -479,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
 
     try:
-        config = load_cli_config(CLI_CONFIG)  # löst den Token-Verweis {{VAR}} wie die CLI auf
+        config = load_cli_config(CLI_CONFIG)  # resolves the token reference {{VAR}} like the CLI
     except (OSError, ValueError) as exc:
         print(f"Fehler: test/config.json: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -498,13 +498,13 @@ def main(argv: list[str] | None = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     stop = 0
     timeout = httpx.Timeout(args.timeout, connect=10.0)
-    # trust_env=False: Anfragen mit Key nie über einen System-Proxy leiten.
+    # trust_env=False: never route requests with a key via a system proxy.
     with httpx.Client(base_url=base_url, timeout=timeout, trust_env=False) as client:
         for seq, (run, question, model) in enumerate(order, 1):
             if seq > limit:
                 print(f"--max-requests {limit} erreicht, Rest entfällt.")
                 break
-            record, stop = run_one(client, config, meta, prompt_text.strip(), args,  # strip wie die CLI
+            record, stop = run_one(client, config, meta, prompt_text.strip(), args,  # strip like the CLI
                                    seq, run, question, model)
             with out_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -533,7 +533,7 @@ def load_records(paths: list[Path]) -> list[dict]:
 
 
 def summary_table(records: list[dict]) -> str:
-    """Markdown-Tabelle je Prompt, Modell und Frage, dazu die Liste „manuell prüfen“."""
+    """Markdown table per prompt, model and question, plus the list "manuell prüfen"."""
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for record in records:
         groups[(record.get("prompt"), record.get("model"), record.get("qid"))].append(record)

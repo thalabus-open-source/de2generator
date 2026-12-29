@@ -1,17 +1,14 @@
-# Ergebnisse der Eval-Skripte
+# Results of the eval scripts
 
-Hier schreiben `compare_models.py`, `continuation_probe.py` und `measure_rounds.py` ihre Ergebnisse
-(CSV, JSONL, Tabellen). Sie enthalten Modellantworten und werden nicht versioniert; versioniert ist
-nur diese Datei.
+`compare_models.py`, `continuation_probe.py` and `measure_rounds.py` write their results here (CSV,
+JSONL, tables). They contain model answers and are not versioned; only this file is versioned.
 
-## `measure_rounds_*` – S6 ist ein PILOT
+## `measure_rounds_*` – S6 is a PILOT
 
-- Der S6-Lauf (`measure_rounds.py`, 8 Bedingungen × n=5) ist ein **Pilot**. Seine Daten dienen der
-  **Varianzschätzung** und der **Fallzahlplanung** für die spätere Hauptmessung.
-- Die Pilotdaten gehen **nicht** in die Hauptmessung ein, auch nicht zusammengelegt oder als
-  zusätzliche Läufe.
-- Kennzeichnung: In jeder CSV-Zeile steht in der Spalte `studie` der Wert `S6-Pilot`, und die
-  Tabelle (`.md`) beginnt mit diesem Hinweis. Die Hauptmessung läuft mit eigenem `--studie`-Wert
-  und eigenem `--seed`.
-- `measure_rounds_used.txt` listet alle schon gesendeten Fragen. Die Datei bleibt erhalten: Auch die
-  Hauptmessung soll keine Pilotfrage wiederholen (Antwort-Cache des Gateways).
+- The S6 run (`measure_rounds.py`, 8 conditions × n=5) is a **pilot**. Its data serves the **variance
+  estimate** and the **sample size planning** for the later main measurement.
+- The pilot data does **not** go into the main measurement, neither pooled nor as additional runs.
+- Marking: every CSV line has the value `S6-Pilot` in the column `studie`, and the table (`.md`)
+  starts with this note. The main measurement runs with its own `--studie` value and its own `--seed`.
+- `measure_rounds_used.txt` lists all questions already sent. The file is kept: the main measurement
+  shall not repeat a pilot question either (response cache of the gateway).

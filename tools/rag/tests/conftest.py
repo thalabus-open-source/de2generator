@@ -1,4 +1,4 @@
-"""Repo-Root auf den Suchpfad, damit ``import tools.rag`` auch ohne ``python -m pytest`` klappt."""
+"""Repo root on the search path, so that ``import tools.rag`` works without ``python -m pytest`` too."""
 
 import sys
 from pathlib import Path

@@ -1,22 +1,22 @@
-r"""Konsole für de²generator: Fragen stellen, Modell und Prompt wechseln, Ablauf ansehen.
+r"""Console for de²generator: ask questions, switch model and prompt, look at the flow.
 
-Kette wie test/de2generator_cli.py (Modus „chat“): Konsole -> de²generator -> Gateway -> Modell.
-Der Request ist der der CLI: Konfiguration und Token-Auflösung über deren load_config aus
-test/config.json, llm_endpoint als de2generator.model_endpoint, max_tokens 2048, Bearer-Token.
-Abweichend sind nur agent_name („d2g-console“), das Modell (Standard qwen-4.0-35b) und der
-wählbare System-Prompt. Jede Frage ist eine eigene Anfrage ohne Verlauf.
+Chain as in test/de2generator_cli.py (mode "chat"): console -> de²generator -> gateway -> model.
+The request is that of the CLI: configuration and token resolution via its load_config from
+test/config.json, llm_endpoint as de2generator.model_endpoint, max_tokens 2048, bearer token.
+The only differences are agent_name ("d2g-console"), the model (default qwen-4.0-35b) and the
+selectable system prompt. Every question is a request of its own without history.
 
-Aufruf (im Repo-Root; de²generator läuft, für InstantRAG mit --instantrag):
-    .venv\Scripts\python.exe client\d2g_console.py [--model <id>] [--prompt P0|P1|<datei>]
+Call (in the repo root; de²generator is running, for InstantRAG with --instantrag):
+    .venv\Scripts\python.exe client\d2g_console.py [--model <id>] [--prompt P0|P1|<file>]
                                                 [--max-tokens N] [--timeout S] [--no-color]
 
-Befehle: /model <id>, /prompt P0|P1|<datei>, /show, /ui, /help, /quit
+Commands: /model <id>, /prompt P0|P1|<file>, /show, /ui, /help, /quit
 
-Nach jeder Antwort: Reasoning (gedimmt), Antwort, Statistik mit recovery_attempts, request_id
-und aus der UI-History (/ui/events, beantwortet de²generator ohne LLM) die Versuche mit Grund
-sowie die InstantRAG-Karten mit dem erkannten Aufruf. Die Prompt-Datei wird vor jeder Frage neu
-gelesen; hat sich ihr SHA-256 geändert, kommt ein Hinweis. Token und Gateway-Adresse werden nie
-ausgegeben, Fehlertexte laufen durch redact aus minimal_client.py.
+After every answer: reasoning (dimmed), answer, statistics with recovery_attempts, request_id
+and from the UI history (/ui/events, answered by de²generator without an LLM) the attempts with
+reason as well as the InstantRAG cards with the recognised call. The prompt file is re-read before
+every question; if its SHA-256 has changed, a note appears. Token and gateway address are never
+printed, error texts go through redact from minimal_client.py.
 """
 
 import argparse
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "tools" / "eval"))
 
-# Wiederverwenden statt kopieren: CLI-Konfiguration, Request, UI-History, Fehlertexte, Farben
+# Reuse instead of copying: CLI configuration, request, UI history, error texts, colours
 import compare_models as cm  # noqa: E402
 from live_view import LABELS, RESET, STYLES, use_color  # noqa: E402
 from minimal_client import (  # noqa: E402
@@ -47,19 +47,19 @@ from minimal_client import (  # noqa: E402
 
 AGENT_NAME = "d2g-console"
 DEFAULT_MODEL = "qwen-4.0-35b"
-MODELS = (DEFAULT_MODEL, "inkling-2-mini")  # Auswahl im Playground; enthält immer das Standardmodell
+MODELS = (DEFAULT_MODEL, "inkling-2-mini")  # selection in the playground; always contains the default model
 DEFAULT_PROMPT = "P0"
-MAX_TOKENS = 2048  # wie test/de2generator_cli.py
-TIMEOUT_SECONDS = 600.0  # InstantRAG-Neustart und Recovery brauchen länger als die 120 s der CLI
+MAX_TOKENS = 2048  # as test/de2generator_cli.py
+TIMEOUT_SECONDS = 600.0  # InstantRAG restart and recovery take longer than the 120 s of the CLI
 CONNECT_SECONDS = 10.0
 
 
 class PromptError(Exception):
-    """Prompt-Datei fehlt, ist nicht lesbar oder leer; der Text nennt nur den Grund."""
+    """Prompt file is missing, unreadable or empty; the text names only the reason."""
 
 
 def resolve_prompt(spec: str) -> tuple[str, Path]:
-    """P0/P1 (Groß-/Kleinschreibung egal) oder ein Dateipfad; liefert Kurzname und Pfad."""
+    """P0/P1 (case does not matter) or a file path; returns short name and path."""
     key = spec.strip().upper()
     if key in cm.PROMPTS:
         return key, cm.PROMPTS[key]
@@ -68,7 +68,7 @@ def resolve_prompt(spec: str) -> tuple[str, Path]:
 
 
 def read_prompt_file(path: Path) -> str:
-    """Dateitext unverändert (UTF-8, Zeilenenden wie beim Lesen in compare_models)."""
+    """File text unchanged (UTF-8, line endings as when reading in compare_models)."""
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -76,12 +76,12 @@ def read_prompt_file(path: Path) -> str:
 
 
 def prompt_sha(raw: str) -> str:
-    """SHA-256 über den Prompt-Text wie compare_models (prompt_sha256 der Eval-JSONL)."""
+    """SHA-256 over the prompt text as in compare_models (prompt_sha256 of the eval JSONL)."""
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def read_prompt(path: Path) -> tuple[str, str]:
-    """Text wie die CLI (UTF-8, strip, nicht leer) und SHA-256 über den Dateitext wie compare_models."""
+    """Text as in the CLI (UTF-8, strip, not empty) and SHA-256 over the file text as in compare_models."""
     raw = read_prompt_file(path)
     text = raw.strip()
     if not text:
@@ -94,7 +94,7 @@ def thousands(number: int) -> str:
 
 
 def shown_path(path: Path) -> str:
-    """Dateien im Repo relativ anzeigen, andere wie angegeben."""
+    """Show files in the repo relatively, others as given."""
     try:
         return path.resolve().relative_to(ROOT).as_posix()
     except ValueError:
@@ -114,11 +114,11 @@ Alles andere geht als Frage an das Modell, jede Frage einzeln ohne Verlauf.
 Die Prompt-Datei wird vor jeder Frage neu gelesen; ändert sie sich, kommt ein Hinweis."""
 
 
-# --- Gemeinsamer Kern von Konsole und Playground ------------------------------------------
+# --- Common core of console and playground ------------------------------------------
 
 
 def check_config(config: dict, model: str = DEFAULT_MODEL) -> str:
-    """Erster Konfigurationsfehler, sonst leerer Text (Prüfung aus minimal_client.py)."""
+    """First configuration error, otherwise empty text (check from minimal_client.py)."""
     if not config["token"]:
         return "Token aus test/config.json ist leer"
     if not config["llm_endpoint"].strip():
@@ -129,7 +129,7 @@ def check_config(config: dict, model: str = DEFAULT_MODEL) -> str:
 
 
 def clean_error(text: str, config: dict) -> str:
-    """Fehlertext ohne Token und URLs (redact), zusätzlich ohne den Host des Gateways."""
+    """Error text without token and URLs (redact), additionally without the host of the gateway."""
     text = redact(text, config["token"])
     host = urlsplit(config["llm_endpoint"]).hostname
     return text.replace(host, "<GATEWAY>") if host else text
@@ -139,16 +139,16 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
                   max_tokens: int = MAX_TOKENS, timeout: float = TIMEOUT_SECONDS,
                   agent_name: str = AGENT_NAME, extension: dict | None = None,
                   fetch_ui: bool = True) -> dict:
-    """Eine Frage über de²generator wie test/de2generator_cli.py, danach die Interaktion aus der UI-History.
+    """One question via de²generator as test/de2generator_cli.py, then the interaction from the UI history.
 
-    Ergebnis: error (Text ohne Token, URLs und Gateway-Host; leer, wenn alles geklappt hat),
-    http_status, duration, data und message (Antwort-JSON), request_id und ui (cm.ui_summary).
-    ``extension``: weitere Schlüssel für das Feld de2generator (z. B. instantrag, PROTOCOL.md 11.10);
-    ``fetch_ui=False`` lässt die Abfrage der UI-History weg (Messläufe).
+    Result: error (text without token, URLs and gateway host; empty if everything worked),
+    http_status, duration, data and message (answer JSON), request_id and ui (cm.ui_summary).
+    ``extension``: further keys for the field de2generator (e.g. instantrag, PROTOCOL.md 11.10);
+    ``fetch_ui=False`` omits the query of the UI history (measurement runs).
     """
     result = {"error": "", "http_status": None, "duration": None, "data": {}, "message": {},
               "request_id": "", "ui": {"available": False}}
-    # Request wie test/de2generator_cli.py; temperature schickt die CLI nicht
+    # Request as test/de2generator_cli.py; the CLI does not send temperature
     body = cm.request_body(model, system_prompt, question, max_tokens, None,
                            model_endpoint=config["llm_endpoint"], agent_name=agent_name)
     if extension:
@@ -156,7 +156,7 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
     headers = {"Authorization": f"Bearer {config['token']}"}
     started = time.perf_counter()
     try:
-        # trust_env=False: Anfragen mit Token nie über einen System-Proxy leiten
+        # trust_env=False: never route requests with a token through a system proxy
         with httpx.Client(base_url=config["de2generator_endpoint"].rstrip("/"),
                           timeout=httpx.Timeout(timeout, connect=CONNECT_SECONDS), trust_env=False) as client:
             response = client.post("/v1/chat/completions", json=body, headers=headers)
@@ -176,7 +176,7 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
                 result["error"] = "Antwort hat nicht die erwartete Form"
                 return result
             result.update(data=data, message=message, request_id=request_id)
-            # Die History schickt /ui/events ohne Token; de²generator beantwortet sie selbst
+            # /ui/events sends the history without a token; de²generator answers it itself
             if fetch_ui:
                 result["ui"] = cm.ui_summary(cm.fetch_interaction(client, request_id))
     except httpx.HTTPError as exc:
@@ -185,9 +185,10 @@ def send_question(config: dict, model: str, system_prompt: str, question: str, *
 
 
 def attempt_info(ui: dict) -> dict:
-    """Gründe der Versuche und, in Kartenreihenfolge, erkannte InstantRAG-Aufrufe (kind „call“),
-    eingespielte Ergebnisse (kind „result“; chars ist None bei ausgeblendeten Inhalten) und die
-    Abhängigkeiten eines Blocks im Modus v2.2 (kind „deps“, Text der InstantDEP-Karte)."""
+    """Reasons of the attempts and, in card order, recognised InstantRAG calls (kind "call"),
+    inserted results (kind "result"; chars is None for hidden contents) and the dependencies
+    of a block in mode v2.2 (kind "deps", text of the InstantDEP card).
+    """
     if not ui.get("available"):
         return {"available": False, "reasons": [], "instantrag": []}
     events = []
@@ -196,10 +197,10 @@ def attempt_info(ui: dict) -> dict:
             events.append({"kind": "call", "call": card.get("instantrag_call") or "",
                            "label": card.get("label") or ""})
         elif card.get("kind") == "instantrag_dependencies":
-            # V2.2 (PROTOCOL.md 12.7): Verweise des Blocks und die eingesetzten Werte
+            # V2.2 (PROTOCOL.md 12.7): references of the block and the inserted values
             events.append({"kind": "deps", "text": str(card.get("text") or "")})
         elif card.get("kind") == "instantrag_result":
-            # Bei ausgeblendeten Inhalten steht statt der Ergebnisse ein Platzhalter im Text
+            # With hidden contents the text holds a placeholder instead of the results
             text = str(card.get("text") or "")
             events.append({"kind": "result", "chars": len(text) if text.startswith("<RESULTS>") else None})
     reasons = [str(entry.get("reason") or "?") for entry in ui.get("llm_inputs") or []]
@@ -208,7 +209,7 @@ def attempt_info(ui: dict) -> dict:
 
 class Console:
     def __init__(self, config: dict, args: argparse.Namespace):
-        self.config = config  # aus test/config.json, Token aufgelöst; nie ausgeben
+        self.config = config  # from test/config.json, token resolved; never print
         self.base_url = config["de2generator_endpoint"].rstrip("/")
         self.ui_url = f"{self.base_url}/ui"
         self.model = args.model.strip() or DEFAULT_MODEL
@@ -217,7 +218,7 @@ class Console:
         self.color = use_color(sys.stdout, args.no_color)
         self.prompt_name = ""
         self.prompt_file: Path | None = None
-        self.prompt_sha = ""  # Fassung, die zuletzt geladen oder geschickt wurde
+        self.prompt_sha = ""  # version that was last loaded or sent
 
     # --- Ausgabe ---------------------------------------------------------------------
 
@@ -234,7 +235,7 @@ class Console:
     # --- Einstellungen ---------------------------------------------------------------
 
     def problem(self) -> str:
-        """Erster Konfigurationsfehler, sonst leerer Text."""
+        """First configuration error, otherwise empty text."""
         return check_config(self.config, self.model)
 
     def prompt_label(self) -> str:
@@ -245,7 +246,7 @@ class Console:
         return shown_path(self.prompt_file)
 
     def set_prompt(self, spec: str) -> bool:
-        """Prompt wechseln; bei einem Fehler bleibt der bisherige."""
+        """Switch the prompt; on an error the previous one stays."""
         name, path = resolve_prompt(spec)
         try:
             text, sha = read_prompt(path)
@@ -257,7 +258,7 @@ class Console:
         return True
 
     def current_prompt(self) -> str | None:
-        """Liest die Prompt-Datei vor jeder Frage neu und meldet eine Änderung."""
+        """Re-reads the prompt file before every question and reports a change."""
         try:
             text, sha = read_prompt(self.prompt_file)
         except PromptError as exc:
@@ -302,7 +303,7 @@ class Console:
     # --- Befehle ---------------------------------------------------------------------
 
     def command(self, line: str) -> bool:
-        """Führt einen /-Befehl aus; False beendet die Konsole."""
+        """Runs a / command; False ends the console."""
         parts = line.split(maxsplit=1)
         name = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
@@ -351,7 +352,7 @@ class Console:
             self.say(self.paint(reasoning, "reasoning"))
         self.say(self.paint(LABELS["content"], "label"))
         self.say(content or "(leer)")
-        print_stats(result["data"], message, result["duration"])  # wie chat.py: Dauer, recovery_attempts, Tokens
+        print_stats(result["data"], message, result["duration"])  # as chat.py: duration, recovery_attempts, tokens
         self.say(f"request_id: {result['request_id'] or '–'}")
         for line in self.ui_lines(attempt_info(result["ui"])):
             self.say(line)
@@ -359,7 +360,7 @@ class Console:
         self.say()
 
     def ui_lines(self, info: dict) -> list[str]:
-        """Versuche mit Grund und InstantRAG-Karten (attempt_info) als Textzeilen."""
+        """Attempts with reason and InstantRAG cards (attempt_info) as text lines."""
         if not info["available"]:
             return ["UI-History: nicht verfügbar (Interaktion nicht gefunden)"]
         reasons = info["reasons"]
@@ -387,8 +388,8 @@ class Console:
     def repl(self, read=input) -> int:
         while True:
             try:
-                # PowerShell setzt bei Pipes ein BOM vor die erste Zeile (wie client/chat.py);
-                # sonst ginge ein Befehl wie /show als Frage an das Modell.
+                # PowerShell puts a BOM before the first line of a pipe (as client/chat.py);
+                # otherwise a command such as /show would go to the model as a question.
                 line = read(f"[{self.model} | {self.prompt_name}] du> ").lstrip("﻿").strip()
             except (EOFError, KeyboardInterrupt):
                 self.say()
@@ -418,10 +419,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None, read=input) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")  # Sonderzeichen dürfen die Ausgabe nicht abbrechen
+            stream.reconfigure(errors="replace")  # special characters must not abort the output
     args = parse_args(argv)
     try:
-        config = cm.load_cli_config(cm.CLI_CONFIG)  # löst den Token-Verweis {{VAR}} wie die CLI auf
+        config = cm.load_cli_config(cm.CLI_CONFIG)  # resolves the token reference {{VAR}} like the CLI
     except (OSError, ValueError) as exc:
         print(f"Fehler: test/config.json: {exc}", file=sys.stderr)
         return EXIT_CONFIG

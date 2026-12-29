@@ -1,26 +1,26 @@
-r"""Interaktiver Chat-Client für de²generator mit Tool-Schleife.
+r"""Interactive chat client for de²generator with tool loop.
 
-Modus „chat“:  Client -> de²generator -> Gateway -> Modell (fertiges JSON, wie minimal_client.py)
-Modus „tools“: Client -> Gateway direkt (Stream); Tool-Aufrufe gehen an den Tool-Dienst
-               auf 127.0.0.1:8357, Protokoll in tools/PROTOCOL.md (Logik in toolloop.py)
+Mode "chat":  client -> de²generator -> gateway -> model (finished JSON, as minimal_client.py)
+Mode "tools": client -> gateway directly (stream); tool calls go to the tool service
+              on 127.0.0.1:8357, protocol in tools/PROTOCOL.md (logic in toolloop.py)
 
-Aufruf (im Repo-Root):
-    .venv\Scripts\python.exe client\chat.py [--mode tools] [--model <modell>] [--system <datei>]
+Call (in the repo root):
+    .venv\Scripts\python.exe client\chat.py [--mode tools] [--model <model>] [--system <file>]
                                          [--no-show-reasoning] [--no-color]
 
-Befehle: /mode chat|tools, /reasoning on|off, /reset, /system load <datei>, /system show,
-         /help, /quit
+Commands: /mode chat|tools, /reasoning on|off, /reset, /system load <file>, /system show,
+          /help, /quit
 
-Im Modus „tools“ zeigt der Client standardmäßig das Reasoning live und gedimmt, je Runde mit
-Kopfzeile, erkanntem Tag und gesendeten <RESULTS> (Anzeige in live_view.py).
+In mode "tools" the client shows the reasoning live and dimmed by default, per round with a
+header line, the recognised tag and the <RESULTS> sent (display in live_view.py).
 
-Umgebungsvariablen (Fallback: .env im Repo-Root), wie in minimal_client.py:
-    DE2_BASE_URL   Adresse von de²generator (Modus „chat“)
-    LLM_MODEL      Modellname, überschreibbar mit --model
-    LLM_API_KEY    Bearer-Key; wird nie ausgegeben
-    SSL_CERT_FILE  CA-Bundle für den direkten Stream zum Gateway, nur bei Bedarf
-Die Gateway-Adresse für den Modus „tools“ kommt zur Laufzeit aus config/llm_config.json
-(base_url + endpoint) und wird nie ausgegeben.
+Environment variables (fallback: .env in the repo root), as in minimal_client.py:
+    DE2_BASE_URL   address of de²generator (mode "chat")
+    LLM_MODEL      model name, overridable with --model
+    LLM_API_KEY    bearer key; never printed
+    SSL_CERT_FILE  CA bundle for the direct stream to the gateway, only if needed
+The gateway address for mode "tools" comes at runtime from config/llm_config.json
+(base_url + endpoint) and is never printed.
 """
 
 import argparse
@@ -35,7 +35,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt kopieren
+from minimal_client import (  # noqa: E402 - reuse functions instead of copying them
     DEFAULT_BASE_URL,
     EXIT_CONFIG,
     EXIT_OK,
@@ -69,7 +69,7 @@ Alles andere geht als Frage an das Modell."""
 
 
 class ChatError(Exception):
-    """Fehler einer Anfrage; der Text enthält weder Key noch URL."""
+    """Error of a request; the text contains neither key nor URL."""
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -92,7 +92,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def gateway_url(path: Path = LLM_CONFIG_PATH) -> str:
-    """Vollständige Chat-URL des Gateways aus base_url + endpoint; Fehler ohne Werte."""
+    """Full chat URL of the gateway from base_url + endpoint; errors without values."""
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
         url = str(config["base_url"]).rstrip("/") + str(config["endpoint"])
@@ -105,7 +105,7 @@ def gateway_url(path: Path = LLM_CONFIG_PATH) -> str:
 
 
 def tls_verify() -> ssl.SSLContext | bool:
-    """CA-Bundle aus SSL_CERT_FILE (wie .vscode/start.py), sonst die Standardprüfung."""
+    """CA bundle from SSL_CERT_FILE (like .vscode/start.py), otherwise the default check."""
     ca_bundle = setting("SSL_CERT_FILE", {})
     if not ca_bundle:
         return True
@@ -115,7 +115,7 @@ def tls_verify() -> ssl.SSLContext | bool:
 
 
 def http_tool_fn(client: httpx.Client) -> Callable[[str, dict], dict]:
-    """Tool-Aufruf über den Tool-Dienst; Transport- und Serverfehler werden tool_unavailable."""
+    """Tool call via the tool service; transport and server errors become tool_unavailable."""
 
     def call(tool: str, payload: dict) -> dict:
         try:
@@ -144,10 +144,10 @@ class ChatSession:
         self.history: list[dict] = []
         self.out = out
         self.err = err
-        # Austauschbar für Tests: (messages) -> Iterator[(reasoning, content)] bzw. (tool, payload) -> dict
+        # Replaceable for tests: (messages) -> Iterator[(reasoning, content)] or (tool, payload) -> dict
         self.stream_fn = None
         self.tool_fn = None
-        self.last_result = None  # QuestionResult der letzten Frage im Modus „tools“
+        self.last_result = None  # QuestionResult of the last question in mode "tools"
         self.show_reasoning = args.show_reasoning
         self.color = use_color(out, args.no_color)
         self.answer_shown = False  # Endantwort wurde schon live ausgegeben
@@ -167,13 +167,13 @@ class ChatSession:
         return messages + self.history + [{"role": "user", "content": question}]
 
     def remember(self, question: str, answer: str) -> None:
-        """In den Verlauf gehen nur Frage und Endantwort."""
+        """Only question and final answer go into the history."""
         self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
 
     # --- Befehle ---------------------------------------------------------------------
 
     def command(self, line: str) -> bool:
-        """Führt einen /-Befehl aus; False beendet den Chat."""
+        """Runs a / command; False ends the chat."""
         parts = line.split(maxsplit=2)
         name = parts[0].lower()
         if name in ("/quit", "/exit"):
@@ -241,7 +241,7 @@ class ChatSession:
             self.remember(question, answer)
 
     def ask_chat(self, question: str) -> str:
-        """Modus „chat“: eine Anfrage über de²generator, Antwort als fertiges JSON."""
+        """Mode "chat": one request via de²generator, answer as finished JSON."""
         problem = config_problem(self.de2_url, self.model, self.api_key)
         if problem:
             raise ChatError(problem)
@@ -273,7 +273,7 @@ class ChatSession:
         return answer
 
     def ask_tools(self, question: str) -> str:
-        """Modus „tools“: Stream direkt zum Gateway, Tool-Schleife nach tools/PROTOCOL.md."""
+        """Mode "tools": stream directly to the gateway, tool loop according to tools/PROTOCOL.md."""
         if self.stream_fn is not None:
             return self.run_loop(question, self.stream_fn, self.tool_fn)
         url = gateway_url()
@@ -281,7 +281,7 @@ class ChatSession:
         if problem:
             raise ChatError(problem.replace("DE2_BASE_URL", "Gateway-Adresse aus config/llm_config.json"))
         timeout = httpx.Timeout(self.args.timeout, connect=15.0)
-        # trust_env=False: Anfragen mit Key nie über einen System-Proxy leiten.
+        # trust_env=False: never route requests with a key through a system proxy.
         with (
             httpx.Client(timeout=timeout, verify=tls_verify(), trust_env=False) as gateway,
             httpx.Client(base_url=TOOLS_BASE_URL, timeout=TOOL_TIMEOUT_SECONDS, trust_env=False) as tools,
@@ -308,7 +308,7 @@ class ChatSession:
                         response.read()
                         detail = redact(error_text(response), self.api_key)
                         raise ChatError(f"Gateway HTTP {response.status_code}: {detail}")
-                    # Ein Abbruch des Generators verlässt den with-Block und schließt die Verbindung.
+                    # Aborting the generator leaves the with block and closes the connection.
                     yield from iter_sse_deltas(response.iter_lines())
             except httpx.HTTPError as exc:
                 raise ChatError(f"Gateway nicht erreichbar ({type(exc).__name__})") from None
@@ -319,7 +319,7 @@ class ChatSession:
         view = LiveView(self.out, self.err, self.color) if self.show_reasoning else None
 
         def compact(kind: str, text: str) -> None:
-            """Ohne Reasoning-Anzeige: nur Tool-Zeilen, Korrekturen, Anfragezähler, Warnungen."""
+            """Without reasoning display: only tool lines, corrections, request counter, warnings."""
             if kind in ("tool", "correction"):
                 self.say(text)
             elif kind == "round":
@@ -335,7 +335,7 @@ class ChatSession:
             if view is not None:
                 view.finish()
         self.answer_shown = bool(view and view.answer_shown and result.status == "answer")
-        self.last_result = result  # für Mitschnitte: Status, Anfragen, mit/ohne Korrektur
+        self.last_result = result  # for recordings: status, requests, with/without correction
         if result.status == "round_limit":
             raise ChatError(f"round_limit: keine Antwort nach {result.requests} Anfragen")
         if result.status == "no_call":
@@ -350,8 +350,8 @@ class ChatSession:
         self.say(f"de²generator-Chat | Modus: {self.mode} | Modell: {self.model or '(fehlt)'} | /help für Befehle")
         while True:
             try:
-                # PowerShell setzt bei Pipes ein BOM vor die erste Zeile; sonst würde ein Befehl
-                # wie /system show als Frage an das Modell gehen.
+                # PowerShell puts a BOM before the first line of a pipe; otherwise a command
+                # such as /system show would go to the model as a question.
                 line = read(f"[{self.mode}] du> ").lstrip("﻿").strip()
             except (EOFError, KeyboardInterrupt):
                 self.say("")
@@ -370,7 +370,7 @@ class ChatSession:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(errors="replace")  # Sonderzeichen dürfen die Ausgabe nicht abbrechen
+        stream.reconfigure(errors="replace")  # special characters must not abort the output
     args = parse_args(argv)
     session = ChatSession(args, read_env_file())
     if args.system and not session.load_system(args.system):

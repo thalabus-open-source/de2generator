@@ -1,23 +1,21 @@
-# Daten für die Mini-RAG
+# Data for the mini RAG
 
-Alle Daten in diesem Ordner sind **synthetisch und mit KI erstellt**. Personen, Orte, Namen und
-Ereignisse sind frei erfunden. Die Fakten sind absichtlich nicht aus Weltwissen ableitbar, damit
-sich Antworten nur über die RAG belegen lassen.
+All data in this folder is **synthetic and AI-generated**. People, places, names and events are
+entirely invented. The facts are deliberately not derivable from world knowledge, so that answers can
+only be supported by the RAG.
 
-## Aufbau
+## Structure
 
-- `catalog.json`: Domänen, Buchreihen (`S-…`) und Bücher (`B-…`) mit Titel, Kurzbeschreibung und
-  Dateipfad relativ zu diesem Ordner. Buch-IDs sind nur innerhalb einer Reihe eindeutig.
-- `stories/<book_series_id>/<book_id>.md`: eine Geschichte pro Buch, auf Englisch,
-  150–250 Wörter. Die erste Zeile ist der Titel (`# …`), danach folgen Absätze, getrennt durch
-  eine Leerzeile.
+- `catalog.json`: domains, book series (`S-…`) and books (`B-…`) with title, short description and
+  file path relative to this folder. Book IDs are unique only within a series.
+- `stories/<book_series_id>/<book_id>.md`: one story per book, in English, 150–250 words. The first
+  line is the title (`# …`), followed by paragraphs separated by an empty line.
 
-## Regeln für die Texte
+## Rules for the texts
 
-- Keine spitzen Klammern, damit Abschnitte unverändert in `<RESULTS>` stehen können
-  (`tools/PROTOCOL.md`, Abschnitt 3).
-- Jedes Buch enthält einen Kernfakt, der nur in diesem Buch vorkommt. Die Tests unter
-  `tools/rag/tests/` prüfen, dass die Testfragen das richtige Buch finden.
+- No angle brackets, so that sections can stand unchanged in `<RESULTS>`
+  (`tools/PROTOCOL.md`, section 3).
+- Every book contains a core fact that occurs only in this book. The tests under `tools/rag/tests/`
+  check that the test questions find the right book.
 
-Der Index wird mit `tools/rag/build_index.py` aus diesen Dateien gebaut (siehe
-`tools/rag/README.md`).
+The index is built from these files with `tools/rag/build_index.py` (see `tools/rag/README.md`).

@@ -1,8 +1,8 @@
-"""P1-Prompt `prompts/system_v1_neutral.xml` für den Modellvergleich.
+"""P1 prompt `prompts/system_v1_neutral.xml` for the model comparison.
 
-P1 unterscheidet sich von P0 (`test/system_prompt.txt`) in genau einer Sache: Die Denkphase
-wird modellneutral beschrieben statt mit <think>…</think>. Alles andere bleibt gleich,
-auch der FINAL_REMINDER (nur dessen <think>-Formulierung ist neutral).
+P1 differs from P0 (`test/system_prompt.txt`) in exactly one thing: the thinking phase is
+described model-neutrally instead of with <think>…</think>. Everything else stays the same,
+the FINAL_REMINDER too (only its <think> wording is neutral).
 """
 
 from pathlib import Path
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 P0 = ROOT / "test" / "system_prompt.txt"
 P1 = ROOT / "prompts" / "system_v1_neutral.xml"
 
-# Reihenfolge wichtig: erst die Regeln, dann die Beispiele.
+# Order matters: first the rules, then the examples.
 ERSETZUNGEN = [
     ("You must use such tools during your internal reasoning, that is during the <think>...</think> phase.",
      "You must use such tools during your internal reasoning, that is in your reasoning phase "
@@ -30,14 +30,14 @@ ERSETZUNGEN = [
      "only use your tools in your reasoning phase and the available results."),
     ("1) Your <think> MUST begin with the words: I must obtain <",
      "1) Your reasoning phase MUST begin with the words: I must obtain <"),
-    # Beispiele: Rollenbeschriftung statt Tags
+    # Examples: role labels instead of tags
     ("Assistant:\n<think>\n", "Assistant, reasoning phase (internal thinking):\n"),
     ("\n</think>\n", "\nAssistant, visible answer:\n"),
 ]
 
 
 def neutral(p0_text: str) -> str:
-    """Wendet die Ersetzungen auf P0 an; jede muss mindestens einmal greifen."""
+    """Applies the replacements to P0; each must match at least once."""
     text = p0_text
     for alt, neu in ERSETZUNGEN:
         assert alt in text, f"nicht in P0 gefunden: {alt[:50]!r}"

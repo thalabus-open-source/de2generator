@@ -1,7 +1,7 @@
-"""Tests der Mini-RAG: Daten, Abschnittsbildung, Suche mit Filtern und die 4 Testfragen.
+"""Tests of the mini RAG: data, sectioning, search with filters and the 4 test questions.
 
-Aufruf aus dem Repo-Root:  .venv\\Scripts\\python.exe -m pytest tools/rag/tests
-Der Index wird bei Bedarf gebaut; beim allerersten Lauf lädt Chroma das Embedding-Modell.
+Call from the repo root:  .venv\\Scripts\\python.exe -m pytest tools/rag/tests
+The index is built if needed; on the very first run Chroma downloads the embedding model.
 """
 
 import pytest
@@ -18,7 +18,7 @@ from tools.rag.common import (
     truncate,
 )
 
-# Testfrage, erwartete Quelle, Kernfakt (wörtlich im Buch)
+# Test question, expected source, core fact (verbatim in the book)
 TEST_QUESTIONS = [
     (
         "Where did Joy the Squirrel hide her hazelnuts?",
@@ -42,7 +42,7 @@ TEST_QUESTIONS = [
     ),
 ]
 
-# Weitere Kernfakten aus dem Katalog
+# Further core facts from the catalogue
 OTHER_FACTS = {
     "fiction/S-bob_the_cat/B-1": "Bob sleeps under the blue wheelbarrow",
     "fiction/S-bob_the_cat/B-3": "She thanks them with a sardine pie",
@@ -117,7 +117,7 @@ def test_group_paragraphs_uses_groups_of_two_or_three(n):
 
 def test_group_paragraphs_prefers_groups_within_limit():
     paragraphs = ["a" * 300] * 6
-    # 3 × 300 überschreitet 800 Zeichen, also drei Gruppen à 2 statt zwei à 3
+    # 3 × 300 exceeds 800 characters, so three groups of 2 instead of two of 3
     assert [len(g) for g in group_paragraphs(paragraphs)] == [2, 2, 2]
 
 

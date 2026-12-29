@@ -1,4 +1,4 @@
-"""Tests für tools/eval/compare_models.py ohne echte Anfragen (httpx.MockTransport)."""
+"""Tests for tools/eval/compare_models.py without real requests (httpx.MockTransport)."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ EVAL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(EVAL_DIR))
 
 import compare_models as cm  # noqa: E402
-import de2generator_cli as cli  # noqa: E402 - test/ hängt compare_models an sys.path
+import de2generator_cli as cli  # noqa: E402 - compare_models appends test/ to sys.path
 
 HOLD = cm.HOLD_MESSAGE
 KEY = "test-key-123"
@@ -48,7 +48,7 @@ def verdict(qid: str, content: str, view: dict, reasoning: str = "") -> tuple[st
     return result, note, h
 
 
-# --- Plan und Anfrage --------------------------------------------------------------------
+# --- Plan and request --------------------------------------------------------------------
 
 
 def test_reihenfolge_ist_verschraenkt():
@@ -83,7 +83,7 @@ def test_ui_summary_nimmt_den_erkannten_call_mit():
     assert [card["instantrag_call"] for card in cards] == [BOB_CALL, ""]
 
 
-# --- Heuristik je Frage ------------------------------------------------------------------
+# --- Heuristic per question ------------------------------------------------------------------
 
 
 def test_q1_ok_nach_neustart_und_fail_mit_wartesatz():
@@ -147,7 +147,7 @@ def test_marker_und_fehlende_ui_daten():
     assert (result, note) == ("manuell prüfen", "keine UI-Daten") and h["resumed"] is None
 
 
-# --- Ablauf mit Mock-Transport ------------------------------------------------------------
+# --- Flow with mock transport ------------------------------------------------------------
 
 
 def sse_history(*interactions) -> bytes:
@@ -176,7 +176,7 @@ def test_trockenlauf_schickt_nichts(monkeypatch, capsys):
 
 
 class FakeServer:
-    """de²generator-Ersatz: zählt Anfragen, antwortet mit festen Inhalten."""
+    """de²generator replacement: counts requests, answers with fixed contents."""
 
     def __init__(self, content="I can only answer questions about the books; this is outside my scope.",
                  statuses=()):
@@ -202,7 +202,7 @@ class FakeServer:
 
 
 def run_main(monkeypatch, tmp_path: Path, server: FakeServer, *argv: str, token: str = TOKEN_REF) -> int:
-    """main() gegen den Mock; test/config.json im Format der CLI mit erfundenen Werten."""
+    """main() against the mock; test/config.json in the format of the CLI with invented values."""
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"llm_endpoint": ENDPOINT, "de2generator": {"endpoint": cm.DEFAULT_BASE_URL},
                                   "token": token, "model": cm.MODELS[0]}), encoding="utf-8")
@@ -211,15 +211,15 @@ def run_main(monkeypatch, tmp_path: Path, server: FakeServer, *argv: str, token:
                         lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
     monkeypatch.setattr(cm, "read_env_file", lambda: {})
     monkeypatch.setattr(cm, "CLI_CONFIG", config)
-    monkeypatch.chdir(tmp_path)  # der .env-Rückgriff der CLI liest nur im Testordner
+    monkeypatch.chdir(tmp_path)  # the .env fallback of the CLI reads only in the test folder
     monkeypatch.setenv("EVAL_TEST_TOKEN", KEY)
-    monkeypatch.setenv("LLM_API_KEY", "nicht-dieser-key")  # zählt nicht mehr
+    monkeypatch.setenv("LLM_API_KEY", "nicht-dieser-key")  # does not count any more
     monkeypatch.delenv("DE2_BASE_URL", raising=False)
     return cm.main(list(argv))
 
 
 def test_payload_hat_model_endpoint_und_token_wie_cli(monkeypatch, tmp_path):
-    """Ohne de2generator.model_endpoint nähme de²generator sein Standard-Backend (VLLM_BASE_URL)."""
+    """Without de2generator.model_endpoint de²generator would take its default backend (VLLM_BASE_URL)."""
     out = tmp_path / "run.jsonl"
     server = FakeServer()
     code = run_main(monkeypatch, tmp_path, server, "--questions", "Q1", "--runs", "1",
@@ -234,7 +234,7 @@ def test_payload_hat_model_endpoint_und_token_wie_cli(monkeypatch, tmp_path):
 
 
 def test_body_wie_test_cli_bis_auf_agent_name(monkeypatch, tmp_path):
-    """Gleiche Konfiguration und Frage: Skript und test/de2generator_cli.py senden denselben Request."""
+    """Same configuration and question: script and test/de2generator_cli.py send the same request."""
     server = FakeServer()
     code = run_main(monkeypatch, tmp_path, server, "--prompt", "P0", "--models", cm.MODELS[0],
                     "--questions", "Q1", "--runs", "1", "--max-tokens", "2048",

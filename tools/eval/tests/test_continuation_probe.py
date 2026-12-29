@@ -1,4 +1,4 @@
-"""Tests für tools/eval/continuation_probe.py ohne echte Anfragen (httpx.MockTransport)."""
+"""Tests for tools/eval/continuation_probe.py without real requests (httpx.MockTransport)."""
 
 import json
 import sys
@@ -17,7 +17,7 @@ URL = "https://gateway.test/v1/chat/completions"  # erfundene Adresse
 
 
 def sse(*chunks, usage=None, finish="stop") -> str:
-    """SSE-Text aus (reasoning, content)-Stücken, letztem Chunk mit finish_reason und usage."""
+    """SSE text from (reasoning, content) pieces, last chunk with finish_reason and usage."""
     lines = []
     for reasoning, content in chunks:
         delta = {}
@@ -104,7 +104,7 @@ def test_reihenfolge_20_anfragen_modelle_abwechselnd():
     assert [p[0][2] for p in pairs[:2]] == [cp.MODELS[0], cp.MODELS[1]]
 
 
-# --- Stream und Heuristik ----------------------------------------------------------------------
+# --- Stream and heuristic ----------------------------------------------------------------------
 
 
 def test_stream_sammelt_kanaele_finish_und_usage():
@@ -171,11 +171,11 @@ def test_kanal():
     assert cp.channel_of({"reasoning": "", "content": ""}) == "leer"
 
 
-# --- Ablauf mit MockTransport ------------------------------------------------------------------
+# --- Flow with MockTransport ------------------------------------------------------------------
 
 
 class Gateway:
-    """Fake-Gateway: Antwort je (Modell, Variante) über eine Funktion; zählt Anfragen."""
+    """Fake gateway: answer per (model, variant) via a function; counts requests."""
 
     def __init__(self, respond):
         self.respond = respond
@@ -332,7 +332,7 @@ def test_transportfehler_setzt_modell_aus(cases, tmp_path):
 # --- main ---------------------------------------------------------------------------------------
 
 
-def forbid(request):  # pragma: no cover - darf nie aufgerufen werden
+def forbid(request):  # pragma: no cover - must never be called
     raise AssertionError("Trockenlauf hat eine Anfrage geschickt")
 
 
@@ -357,7 +357,7 @@ def test_main_mit_send(monkeypatch, tmp_path, capsys):
     assert KEY not in printed and "gateway.test" not in printed
     summary = (tmp_path / "run_summary.md").read_text(encoding="utf-8")
     assert "| Δ zu V0 |" in summary
-    # V1: 140 Tokens, V0: 103, V2: 143 (Fake: ohne Parameter 3 Tokens Template-Ende mehr)
+    # V1: 140 tokens, V0: 103, V2: 143 (fake: without parameters 3 tokens more of template end)
     assert "| 37 |" in summary and "| 40 |" in summary
 
 

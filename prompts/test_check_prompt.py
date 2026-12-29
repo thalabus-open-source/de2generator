@@ -1,4 +1,4 @@
-"""Tests für prompts/check_prompt.py: der echte Prompt besteht, gezielte Fehler fallen auf."""
+"""Tests for prompts/check_prompt.py: the real prompt passes, targeted errors are noticed."""
 
 import json
 from pathlib import Path
@@ -33,20 +33,20 @@ def test_muster_kommt_aus_protocol():
 @pytest.mark.parametrize(
     "old, new",
     [
-        # Anführungszeichen bzw. Apostroph in query
+        # quotation mark or apostrophe in query
         ('query="where does Bob sleep"', 'query="where does Bob&quot;s cat sleep"'),
         ('query="where does Bob sleep"', "query=\"where is Bob's bed\""),
-        # Buch nicht im Katalog
+        # book not in the catalogue
         ('book_id="B-2" query="where does Bob sleep"', 'book_id="B-9" query="where does Bob sleep"'),
-        # Reihe nicht im Katalog
+        # series not in the catalogue
         ('book_series_id="S-bob_the_cat" book_id="B-2" query=', 'book_series_id="S-bob" book_id="B-2" query='),
-        # book_id ohne book_series_id
+        # book_id without book_series_id
         ('book_series_id="S-bob_the_cat" book_id="B-2" query=', 'book_id="B-2" query='),
-        # Verweis mit weiterem Attribut
+        # reference with a further attribute
         ('I must obtain <MUL id="mul-1"/> and then', 'I must obtain <MUL id="mul-1" x1="3"/> and then'),
-        # Verweis ohne vorheriges Ergebnis im Beispiel
+        # reference without an earlier result in the example
         ('I must <MUL id="mul-1"/> and then <ADD id="add-1"/>', 'I must <MUL id="mul-2"/> and then <ADD id="add-1"/>'),
-        # Zahl mit Tausendertrennzeichen
+        # number with thousands separator
         ('<MUL x1="3" x2="6"/>', '<MUL x1="3,000" x2="6"/>'),
         # drittes Argument
         ('<MUL x1="3" x2="6"/>', '<MUL x1="3" x2="6" x3="2"/>'),
@@ -54,9 +54,9 @@ def test_muster_kommt_aus_protocol():
         ('query="where does Bob sleep"', 'query="<DEP>"'),
         # reservierter Name
         ('<MUL x1="3" x2="6"/>', '<SUB x1="3" x2="6"/>'),
-        # vom Muster nicht erkannt: einfache Anführungszeichen
+        # not recognised by the pattern: single quotes
         ('<MUL x1="3" x2="6"/>', "<MUL x1='3' x2='6'/>"),
-        # Ergebnis außerhalb von <RESULTS>
+        # result outside <RESULTS>
         ("User: Please calculate 5 + (3 x 6)\nAssistant:", 'User: Please calculate 5 + (3 x 6) <MUL id="mul-1">18</MUL>\nAssistant:'),
     ],
 )
@@ -91,19 +91,19 @@ def test_v22_prompt_besteht():
 @pytest.mark.parametrize(
     "old, new",
     [
-        # Ergebnis mit dep-Attribut
+        # result with dep attribute
         ('<MUL id="1">32</MUL>', '<MUL id="1" dep="1">32</MUL>'),
-        # Ergebnis-id nicht numerisch
+        # result id not numeric
         ('<MUL id="2">45</MUL>', '<MUL id="mul-2">45</MUL>'),
-        # Aufruf mit nicht numerischer id
+        # call with a non-numeric id
         ('<MUL id="1" x1="4" x2="8"/>', '<MUL id="mul-1" x1="4" x2="8"/>'),
-        # Verweis auf den eigenen oder einen späteren Aufruf
+        # reference to the own or a later call
         ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP:3>" x2="<DEP:2>"/>'),
-        # altes <DEP> ohne Nummer
+        # old <DEP> without number
         ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP>" x2="<DEP:2>"/>'),
-        # frühere Schreibweise mit Bindestrich
+        # earlier form with hyphen
         ('<ADD id="3" x1="<DEP:1>" x2="<DEP:2>"/>', '<ADD id="3" x1="<DEP-1>" x2="<DEP:2>"/>'),
-        # id an einem RAG-Aufruf
+        # id on a RAG call
         ('<RAG domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"',
          '<RAG id="1" domain="fiction" book_series_id="S-charly_the_dog" book_id="B-1"'),
     ],

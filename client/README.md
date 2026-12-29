@@ -1,105 +1,104 @@
-# Minimaler Client
+# Minimal client
 
-Kleiner Kommandozeilen-Client für de²generator. Er schickt eine Frage über
-`POST /v1/chat/completions` an de²generator; der reicht sie an ein OpenAI-kompatibles
-LLM-Gateway weiter. Der Client gibt die Antwort aus.
+Small command line client for de²generator. It sends one question to de²generator via
+`POST /v1/chat/completions`; de²generator passes it on to an OpenAI-compatible LLM gateway. The
+client prints the answer.
 
-- Modell und Bearer-Key kommen vom Client; de²generator reicht beides unverändert durch.
-- de²generator antwortet mit fertigem JSON, nicht als Token-Stream.
-- Einzige Abhängigkeit ist `httpx` aus `requirements.txt`.
+- Model and bearer key come from the client; de²generator passes both through unchanged.
+- de²generator answers with finished JSON, not as a token stream.
+- The only dependency is `httpx` from `requirements.txt`.
 
-## Einrichtung
+## Setup
 
-Im Repo-Root, mit Python 3.13:
+In the repository root, with Python 3.13:
 
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Konfiguration
+## Configuration
 
-Nur über Umgebungsvariablen. Werte gehören in die Shell oder in eine lokale `.env` im
-Repo-Root (von Git ignoriert), nie in versionierte Dateien.
+Only via environment variables. Values belong in the shell or in a local `.env` in the repository
+root (ignored by Git), never in versioned files.
 
-| Variable | Gelesen von | Zweck |
+| Variable | Read by | Purpose |
 |---|---|---|
-| `VLLM_BASE_URL` | Server | Basis-URL des Gateways, ohne `/v1` und ohne Slash am Ende |
-| `DE2_HOST`, `DE2_PORT` | Server | Bind-Adresse und Port; nur an localhost binden, der Server hat keine eigene Authentifizierung |
-| `PYTHONUTF8` | Python | UTF-8-Ausgabe |
-| `SSL_CERT_FILE` | Server | eigenes CA-Bundle, nur falls nötig |
-| `DE2_BASE_URL` | Client | Adresse von de²generator |
-| `LLM_MODEL` | Client | Modellname, überschreibbar mit `--model` |
-| `LLM_API_KEY` | Client | Bearer-Key; Fallback: `.env` im Repo-Root |
+| `VLLM_BASE_URL` | server | base URL of the gateway, without `/v1` and without a trailing slash |
+| `DE2_HOST`, `DE2_PORT` | server | bind address and port; bind to localhost only, the server has no authentication of its own |
+| `PYTHONUTF8` | Python | UTF-8 output |
+| `SSL_CERT_FILE` | server | own CA bundle, only if needed |
+| `DE2_BASE_URL` | client | address of de²generator |
+| `LLM_MODEL` | client | model name, overridable with `--model` |
+| `LLM_API_KEY` | client | bearer key; fallback: `.env` in the repository root |
 
 ## Start
 
-Server (erstes Terminal, Repo-Root, beenden mit Strg+C):
+Server (first terminal, repository root, stop with Ctrl+C):
 
 ```powershell
-$env:DE2_HOST = "<nur localhost>"
-$env:PYTHONUTF8 = "<an>"
-$env:VLLM_BASE_URL = "<Basis-URL des Gateways>"
+$env:DE2_HOST = "<localhost only>"
+$env:PYTHONUTF8 = "<on>"
+$env:VLLM_BASE_URL = "<base URL of the gateway>"
 .venv\Scripts\python.exe src\de2generator.py
 ```
 
-Client (zweites Terminal):
+Client (second terminal):
 
 ```powershell
-.venv\Scripts\python.exe client\minimal_client.py --model "<Modellname>" "<Frage>"
+.venv\Scripts\python.exe client\minimal_client.py --model "<model name>" "<question>"
 ```
 
-Weitere Optionen: `--base-url`, `--max-tokens` (Standard 2048) und `--timeout` in Sekunden
-(Standard 120). `--help` zeigt alle.
+Further options: `--base-url`, `--max-tokens` (default 2048) and `--timeout` in seconds
+(default 120). `--help` shows all of them.
 
-Ohne echtes Modell: zuerst `src/test/mock_llm_backend.py` starten, `VLLM_BASE_URL` auf
-dessen Adresse setzen und als Modell ein Mock-Szenario angeben. Adresse und Szenarien stehen
-im Docstring des Mocks. `LLM_API_KEY` dabei mit einem Platzhalter belegen.
+Without a real model: first start `src/test/mock_llm_backend.py`, set `VLLM_BASE_URL` to its address
+and give a mock scenario as the model. Address and scenarios are in the docstring of the mock. Set
+`LLM_API_KEY` to a placeholder for this.
 
-## Chat-Client mit Tool-Schleife
+## Chat client with tool loop
 
-`client/chat.py` ist ein interaktiver Chat mit Verlauf. Er nutzt die Funktionen aus
-`minimal_client.py`; die Tool-Schleife nach `tools/PROTOCOL.md` steht in `client/toolloop.py`.
+`client/chat.py` is an interactive chat with history. It uses the functions of `minimal_client.py`;
+the tool loop according to `tools/PROTOCOL.md` is in `client/toolloop.py`.
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r tools/requirements.txt
-.venv\Scripts\python.exe -m tools.service                     # Tool-Dienst, eigenes Terminal
-.venv\Scripts\python.exe client\chat.py --mode tools --model "<Modellname>" --system "<Prompt-Datei>"
+.venv\Scripts\python.exe -m tools.service                     # tool service, own terminal
+.venv\Scripts\python.exe client\chat.py --mode tools --model "<model name>" --system "<prompt file>"
 ```
 
-- Modus `chat`: über de²generator wie `minimal_client.py`.
-- Modus `tools`: Stream direkt zum Gateway, Adresse zur Laufzeit aus der lokalen
-  `config/llm_config.json`; eigenes CA-Bundle bei Bedarf über `SSL_CERT_FILE`. Tool-Aufrufe
-  gehen an den Tool-Dienst auf `127.0.0.1:8357` und erscheinen als Zeile, etwa
-  `→ [mul-1] MUL(3, 4) = 12`. Höchstens 6 Anfragen je Frage.
-- Reasoning-Anzeige (Modus `tools`, Standard an, Code in `client/live_view.py`): je Runde eine
-  Kopfzeile `── Runde n/6 ──`, das Reasoning live und grau, der erkannte Tag hervorgehoben mit
-  `■ Stream angehalten`, die gesendeten `<RESULTS>` in einer Zeile und der Korrekturhinweis mit
-  `‼` markiert. Den mitgeschickten Präfix fasst eine Zeile zusammen, gezeigt werden nur neue
-  Deltas. Die Antwort folgt in normaler Schrift. Ausschalten mit `--no-show-reasoning` oder
-  `/reasoning off`; Farben aus mit `--no-color` oder `NO_COLOR`. Ohne Terminal (Pipe, Datei)
-  gibt es keine Farben.
-- Befehle: `/mode chat|tools`, `/reasoning on|off`, `/reset`, `/system load <datei>`,
+- Mode `chat`: via de²generator like `minimal_client.py`.
+- Mode `tools`: stream directly to the gateway, address at runtime from the local
+  `config/llm_config.json`; own CA bundle via `SSL_CERT_FILE` if needed. Tool calls go to the tool
+  service on `127.0.0.1:8357` and appear as a line, such as `→ [mul-1] MUL(3, 4) = 12`. At most
+  6 requests per question.
+- Reasoning display (mode `tools`, on by default, code in `client/live_view.py`): per round a header
+  line `── Runde n/6 ──`, the reasoning live and grey, the recognised tag highlighted with
+  `■ Stream angehalten`, the sent `<RESULTS>` in one line and the correction hint marked with `‼`.
+  One line summarises the prefix sent along, only new deltas are shown. The answer follows in normal
+  type. Switch off with `--no-show-reasoning` or `/reasoning off`; colours off with `--no-color` or
+  `NO_COLOR`. Without a terminal (pipe, file) there are no colours.
+- Commands: `/mode chat|tools`, `/reasoning on|off`, `/reset`, `/system load <file>`,
   `/system show`, `/help`, `/quit`.
-- In den Verlauf gehen nur Frage und Endantwort.
-- Tests ohne echte Anfragen: `.venv\Scripts\python.exe -m pytest client/tests tools/tests`
+- Only question and final answer go into the history.
+- Tests without real requests: `.venv\Scripts\python.exe -m pytest client/tests tools/tests`
 
 ## Demo
 
-Ablauf im Modus `tools`, alle Befehle im Repo-Root. Voraussetzungen: `.venv` mit
-`tools/requirements.txt`, lokale `config/llm_config.json`, `LLM_API_KEY` in der Umgebung oder in
-`.env`. Platzhalter in spitzen Klammern nur in der Shell ersetzen.
+Flow in mode `tools`, all commands in the repository root. Prerequisites: `.venv` with
+`tools/requirements.txt`, local `config/llm_config.json`, `LLM_API_KEY` in the environment or in
+`.env`. Replace the placeholders in angle brackets only in the shell.
 
-1. Tool-Dienst starten (Terminal 1, beenden mit Strg+C). Er hängt die Mini-RAG beim Start ein
-   und lauscht nur auf `127.0.0.1:8357`:
+1. Start the tool service (terminal 1, stop with Ctrl+C). It hooks in the mini RAG at start and
+   listens only on `127.0.0.1:8357`:
 
    ```powershell
    $env:PYTHONUTF8 = "1"
    .venv\Scripts\python.exe -m tools.service
    ```
 
-2. Index prüfen (Terminal 2). Der Befehl baut nur neu, wenn sich die Daten geändert haben,
-   sonst meldet er „Index aktuell“. Danach den Dienst prüfen:
+2. Check the index (terminal 2). The command rebuilds only if the data has changed, otherwise it
+   reports "Index aktuell". Then check the service:
 
    ```powershell
    $env:PYTHONUTF8 = "1"
@@ -107,17 +106,17 @@ Ablauf im Modus `tools`, alle Befehle im Repo-Root. Voraussetzungen: `.venv` mit
    Invoke-RestMethod http://127.0.0.1:8357/health
    ```
 
-3. Chat-Client im Modus `tools` mit Prompt starten (Terminal 2). `SSL_CERT_FILE` nur setzen,
-   wenn ein eigenes CA-Bundle nötig ist:
+3. Start the chat client in mode `tools` with a prompt (terminal 2). Set `SSL_CERT_FILE` only if an
+   own CA bundle is needed:
 
    ```powershell
-   $env:SSL_CERT_FILE = "<CA-Bundle>"
-   .venv\Scripts\python.exe client\chat.py --mode tools --model "<Modellname>" --system prompts\system_v1.xml
+   $env:SSL_CERT_FILE = "<CA bundle>"
+   .venv\Scripts\python.exe client\chat.py --mode tools --model "<model name>" --system prompts\system_v1.xml
    ```
 
-   Alternativ den Prompt im laufenden Chat laden: `/system load prompts/system_v1.xml`.
+   Alternatively load the prompt in the running chat: `/system load prompts/system_v1.xml`.
 
-4. Beispielfragen, vor jeder Frage `/reset`:
+4. Example questions, `/reset` before every question:
 
    ```text
    /reset
@@ -128,30 +127,28 @@ Ablauf im Modus `tools`, alle Befehle im Repo-Root. Voraussetzungen: `.venv` mit
    How many sailors did Charly help rescue, and if each sailor gave him 4 biscuits, how many biscuits did he get?
    ```
 
-   Erwartet: 23 (`MUL`, dann `ADD`); Jane's red rain boot (`RAG` auf `S-bob_the_cat/B-2`);
-   3 Sailors und 12 Biscuits (`RAG` auf `S-charly_the_dog`, dann `MUL`). Tool-Aufrufe erscheinen
-   als Zeile mit `→`, ein Korrekturhinweis als `→ Korrekturhinweis gesendet (n/2)`.
-   `/quit` beendet den Chat.
+   Expected: 23 (`MUL`, then `ADD`); Jane's red rain boot (`RAG` on `S-bob_the_cat/B-2`);
+   3 sailors and 12 biscuits (`RAG` on `S-charly_the_dog`, then `MUL`). Tool calls appear as a line
+   with `→`, a correction hint as `→ Korrekturhinweis gesendet (n/2)`.
+   `/quit` ends the chat.
 
-## Ausgabe und Exit-Codes
+## Output and exit codes
 
-Die Antwort geht auf stdout. Eine Statistikzeile (Dauer, `recovery_attempts`, Tokens) und
-Fehler gehen auf stderr.
+The answer goes to stdout. A statistics line (duration, `recovery_attempts`, tokens) and errors go to
+stderr.
 
-| Exit | Bedeutung |
+| Exit | Meaning |
 |---|---|
-| 0 | Antwort erhalten |
-| 1 | Konfiguration fehlt oder ist ungültig |
-| 2 | de²generator nicht erreichbar oder Zeitüberschreitung |
-| 3 | HTTP-Fehler oder unerwartete Antwort |
-| 4 | leere Antwort trotz HTTP 200 |
+| 0 | answer received |
+| 1 | configuration missing or invalid |
+| 2 | de²generator not reachable or timeout |
+| 3 | HTTP error or unexpected response |
+| 4 | empty answer despite HTTP 200 |
 
-HTTP-Fehler des Gateways gibt de²generator als HTTP 500 weiter, ohne den ursprünglichen
-Fehlertext.
+de²generator passes HTTP errors of the gateway on as HTTP 500, without the original error text.
 
-## Sicherheit
+## Security
 
-- Der Key wird nie ausgegeben, auch nicht in Fehlermeldungen. Key und URLs werden aus
-  Fehlertexten entfernt.
-- Über http geht der Key nur an localhost.
-- Anfragen mit Key laufen nie über einen System-Proxy.
+- The key is never printed, not in error messages either. Key and URLs are removed from error texts.
+- Over http the key goes only to localhost.
+- Requests with a key never run through a system proxy.

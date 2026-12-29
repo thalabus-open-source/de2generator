@@ -1,20 +1,20 @@
-r"""Minimaler Client für de²generator: eine Anfrage, eine Antwort.
+r"""Minimal client for de²generator: one request, one answer.
 
-Kette: Client -> de²generator -> LLM. Der Client schickt Modell und Bearer-Key mit,
-de²generator reicht beides an das LLM durch. Die Antwort kommt immer als fertiges
-JSON; einen Token-Stream zum Client gibt es nicht.
+Chain: client -> de²generator -> LLM. The client sends model and bearer key along,
+de²generator passes both through to the LLM. The answer always comes as finished
+JSON; there is no token stream to the client.
 
-Aufruf (im Repo-Root):
-    .venv\Scripts\python.exe client\minimal_client.py --model <modell> "Sag kurz Hallo."
+Call (in the repo root):
+    .venv\Scripts\python.exe client\minimal_client.py --model <model> "Say hello briefly."
 
-Umgebungsvariablen (Fallback: .env im Repo-Root):
-    DE2_BASE_URL   Adresse von de²generator (Standard: http://127.0.0.1:8356)
-    LLM_MODEL      Modellname, überschreibbar mit --model
-    LLM_API_KEY    Bearer-Key; wird nie ausgegeben
+Environment variables (fallback: .env in the repo root):
+    DE2_BASE_URL   address of de²generator (default: http://127.0.0.1:8356)
+    LLM_MODEL      model name, overridable with --model
+    LLM_API_KEY    bearer key; never printed
 
-Antwort auf stdout, Statistik und Fehler auf stderr.
-Exit-Codes: 0 ok, 1 Konfiguration fehlt, 2 Server nicht erreichbar,
-3 HTTP-Fehler, 4 leere Antwort.
+Answer on stdout, statistics and errors on stderr.
+Exit codes: 0 ok, 1 configuration missing, 2 server not reachable,
+3 HTTP error, 4 empty answer.
 """
 
 import argparse
@@ -46,7 +46,7 @@ MAX_ERROR_CHARS = 300
 
 
 class _Parser(argparse.ArgumentParser):
-    """Bedienfehler enden mit Exit-Code 1 (argparse nutzt sonst 2)."""
+    """Usage errors end with exit code 1 (argparse would use 2)."""
 
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
@@ -54,7 +54,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    # Bewusst kein Argument für den Key: er stünde sonst in Verlauf und Prozessliste.
+    # Deliberately no argument for the key: it would end up in history and process list.
     parser = _Parser(description="Minimaler Client für de²generator")
     parser.add_argument("prompt", help="Frage an das Modell")
     parser.add_argument("--model", default="", help="überschreibt LLM_MODEL")
@@ -65,7 +65,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def read_env_file(path: Path = ENV_PATH) -> dict[str, str]:
-    """Liest KEY=Wert-Zeilen aus einer .env-Datei (leer, wenn sie fehlt)."""
+    """Reads KEY=value lines from a .env file (empty if it is missing)."""
     if not path.is_file():
         return {}
     values = {}
@@ -80,30 +80,30 @@ def read_env_file(path: Path = ENV_PATH) -> dict[str, str]:
 
 
 def setting(name: str, env_file: dict[str, str], default: str = "") -> str:
-    """Umgebungsvariable vor .env vor Standardwert."""
+    """Environment variable before .env before default value."""
     return (os.environ.get(name) or env_file.get(name) or default).strip()
 
 
 def config_problem(base_url: str, model: str, api_key: str) -> str:
-    """Beschreibt den ersten Konfigurationsfehler, sonst leerer Text."""
+    """Describes the first configuration error, otherwise empty text."""
     if not model:
         return "LLM_MODEL fehlt (Umgebung, .env oder --model)"
     if not api_key:
         return "LLM_API_KEY fehlt (Umgebung oder .env)"
-    # Ungültige Zeichen würden sonst samt Key in einer Header-Fehlermeldung landen.
+    # Invalid characters would otherwise end up in a header error message together with the key.
     if not api_key.isascii() or not api_key.isprintable() or " " in api_key:
         return "LLM_API_KEY enthält ungültige Zeichen"
     parts = urlsplit(base_url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "DE2_BASE_URL ist keine gültige http(s)-Adresse"
-    # Der Key darf nicht unverschlüsselt ins Netz.
+    # The key must not go onto the network unencrypted.
     if parts.scheme == "http" and parts.hostname not in LOCAL_HOSTS:
         return "DE2_BASE_URL muss bei http auf localhost zeigen"
     return ""
 
 
 def redact(text: str, api_key: str) -> str:
-    """Entfernt Key und URLs aus einem Fehlertext und kürzt ihn danach."""
+    """Removes key and URLs from an error text and truncates it afterwards."""
     if api_key:
         text = text.replace(api_key, "***")
     text = re.sub(r"https?://[^\s'\"<>]+", "<URL>", text)
@@ -111,7 +111,7 @@ def redact(text: str, api_key: str) -> str:
 
 
 def error_text(response: httpx.Response) -> str:
-    """Meldung aus {"error": {"message": ...}}, sonst der Rohtext."""
+    """Message from {"error": {"message": ...}}, otherwise the raw text."""
     try:
         return str(response.json()["error"]["message"])
     except (ValueError, KeyError, TypeError):
@@ -141,7 +141,7 @@ def print_stats(data: dict, message: dict, duration: float) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(errors="replace")  # Sonderzeichen dürfen die Ausgabe nicht abbrechen
+        stream.reconfigure(errors="replace")  # special characters must not abort the output
 
     args = parse_args(argv)
     env_file = read_env_file()
@@ -157,13 +157,13 @@ def main(argv: list[str] | None = None) -> int:
         "model": model,
         "messages": [{"role": "user", "content": args.prompt}],
         "max_tokens": args.max_tokens,
-        # Wird von de²generator verbraucht und nicht ans LLM weitergereicht.
+        # Is consumed by de²generator and not passed on to the LLM.
         "de2generator": {"agent_name": "minimal-client"},
     }
     headers = {"Authorization": f"Bearer {api_key}"}
 
     try:
-        # trust_env=False: Anfragen mit Key nie über einen System-Proxy leiten.
+        # trust_env=False: never route requests with a key through a system proxy.
         with httpx.Client(base_url=base_url, timeout=args.timeout, trust_env=False) as client:
             health = client.get("/health", timeout=HEALTH_TIMEOUT_SECONDS)
             if health.status_code != 200:
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     except httpx.TimeoutException as exc:
         return fail(EXIT_UNREACHABLE, f"Zeitüberschreitung ({type(exc).__name__})")
     except httpx.HTTPError as exc:
-        # Nur der Typ: der Meldungstext könnte Header-Inhalte enthalten.
+        # Only the type: the message text could contain header contents.
         return fail(EXIT_UNREACHABLE, f"de²generator nicht erreichbar ({type(exc).__name__})")
 
     if response.status_code != 200:

@@ -163,9 +163,9 @@ async def stream_from_vllm(
         vllm_endpoint: vLLM endpoint URL (e.g., "http://localhost:8000")
     
     Yields:
-        Tupel aus Inhalt, Reasoning, Nutzungszaehlern, Logprobs, Eingabetokens,
-        zwischengespeicherten Eingabetokens, Tool-Call-Fragmenten und
-        finish_reason pro SSE-Ereignis.
+        Tuple of content, reasoning, usage counters, logprobs, input tokens,
+        cached input tokens, tool call fragments and
+        finish_reason per SSE event.
     """
     # Pass through all client parameters (transparent proxy).
     # Only strip de2generator internal markers (keys starting with "_").

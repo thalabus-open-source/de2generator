@@ -1,4 +1,4 @@
-"""Mini-RAG über die synthetischen Geschichten in data/ (Chroma, lokales Embedding)."""
+"""Mini RAG over the synthetic stories in data/ (Chroma, local embedding)."""
 
 from .common import RagError
 from .search import handle_request, search, warm_up

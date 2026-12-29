@@ -1,7 +1,7 @@
-"""Tests des Chat-Clients (client/chat.py) ohne echte Anfragen.
+"""Tests of the chat client (client/chat.py) without real requests.
 
-Gateway und de²generator werden mit httpx.MockTransport ersetzt, der Tool-Dienst mit der
-echten FastAPI-App über TestClient oder einem Fake.
+Gateway and de²generator are replaced with httpx.MockTransport, the tool service with the
+real FastAPI app via TestClient or a fake.
 """
 
 import io
@@ -24,7 +24,7 @@ KEY = "test-key-123"
 
 
 def make_session(mode="tools", reasoning=False, **overrides):
-    """Standard für die älteren Tests: kompakte Ausgabe ohne Reasoning-Anzeige."""
+    """Default for the older tests: compact output without reasoning display."""
     flag = "--show-reasoning" if reasoning else "--no-show-reasoning"
     args = chat.parse_args(["--mode", mode, "--model", "test-model", flag])
     for key, value in overrides.items():
@@ -101,7 +101,7 @@ def test_tools_mode_shows_calls_and_keeps_only_question_and_answer():
     ]
     assert requests[0] == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "What is 3 times 4?"}]
 
-    # Zweite Frage: Verlauf ohne Ergebnisse und Präfixe, IDs beginnen wieder bei 1
+    # Second question: history without results and prefixes, IDs start at 1 again
     session.stream_fn, requests = scripted_stream(('<MUL x1="2" x2="2"/>', ""), ("", "Four."))
     session.ask("And 2 times 2?")
     assert requests[0] == [
@@ -151,7 +151,7 @@ def test_reasoning_options_and_command():
     assert chat.parse_args(["--no-show-reasoning"]).show_reasoning is False
     assert chat.parse_args(["--no-color"]).no_color is True
     session, out, _ = make_session(reasoning=True)
-    assert session.show_reasoning and session.color is False  # StringIO ist kein Terminal
+    assert session.show_reasoning and session.color is False  # StringIO is not a terminal
     session.command("/reasoning off")
     assert not session.show_reasoning
     session.command("/reasoning on")
@@ -171,7 +171,7 @@ def test_reasoning_view_shows_rounds_and_answer_once():
     text = out.getvalue()
     assert "── Runde 1/6 ──" in text and "── Runde 2/6 ──" in text and "■ Stream angehalten" in text
     assert "→ [mul-1] MUL(3, 4) = 12" in text
-    assert text.count("Twelve, sir.") == 1  # live gezeigt, nicht noch einmal am Ende
+    assert text.count("Twelve, sir.") == 1  # shown live, not again at the end
     assert "[tools] Anfrage" not in err.getvalue()
     assert session.history[-1] == {"role": "assistant", "content": "Twelve, sir."}
 
@@ -191,7 +191,7 @@ def test_missing_model_is_reported():
     assert "LLM_MODEL fehlt" in err.getvalue()
 
 
-# --- Transport zum Gateway --------------------------------------------------------------
+# --- Transport to the gateway -----------------------------------------------------------
 
 
 def sse(*events):
@@ -318,7 +318,7 @@ def test_http_tool_fn_failures_are_tool_unavailable(response):
         assert chat.http_tool_fn(client)("mul", {"x1": "1", "x2": "2"})["error"] == "tool_unavailable"
 
 
-# --- Modus chat und REPL ----------------------------------------------------------------
+# --- Mode chat and REPL -----------------------------------------------------------------
 
 
 def test_chat_mode_via_de2generator(monkeypatch):

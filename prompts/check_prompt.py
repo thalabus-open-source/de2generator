@@ -1,22 +1,22 @@
-"""Statische Prüfung des System-Prompts gegen Protokoll V1 (tools/PROTOCOL.md).
+"""Static check of the system prompt against protocol V1 (tools/PROTOCOL.md).
 
-Prüft ohne LLM-Anfrage:
-- Jedes Vorkommen von <MUL, <ADD, <RAG, <SUB oder <DIV ist genau eines von:
-  Aufruf, Verweis (Erkennungsmuster aus PROTOCOL.md) oder Ergebniselement in <RESULTS>.
-- Aufrufe haben gültige Argumente (MUL/ADD: genau x1 und x2 als Zahl oder <DEP>;
-  RAG: domain und query, optional book_series_id und book_id, kein <DEP>).
-  Im Modus v2.2 (--v22 oder Dateiname mit v2_2): x1/x2 Zahl oder <DEP:id> mit einer id kleiner als die
-  Nummer des Aufrufs, ADD/MUL tragen ihre Nummer als id, Ergebnisse von ADD/MUL haben die
-  Nummer als id, RAG-Ergebnisse rag-N, kein dep.
-- query hat höchstens 200 Zeichen und keine Anführungszeichen oder Apostrophe.
-- Verweise tragen nur eine gültige id, zu der vorher ein Ergebnis in <RESULTS> steht
-  (innerhalb eines <EXAMPLE> im selben Beispiel).
-- Alle Domänen-, Reihen- und Buch-IDs existieren im Katalog des Prompts (<DOMAIN>).
-- Liegt data/catalog.json vor, stimmt der Katalog im Prompt damit überein.
+Checks without an LLM request:
+- Every occurrence of <MUL, <ADD, <RAG, <SUB or <DIV is exactly one of:
+  call, reference (recognition pattern from PROTOCOL.md) or result element in <RESULTS>.
+- Calls have valid arguments (MUL/ADD: exactly x1 and x2 as number or <DEP>;
+  RAG: domain and query, optionally book_series_id and book_id, no <DEP>).
+  In mode v2.2 (--v22 or file name with v2_2): x1/x2 number or <DEP:id> with an id smaller than the
+  number of the call, ADD/MUL carry their number as id, results of ADD/MUL have the
+  number as id, RAG results rag-N, no dep.
+- query has at most 200 characters and no quotation marks or apostrophes.
+- References carry only a valid id for which a result stands in <RESULTS> before
+  (inside an <EXAMPLE> in the same example).
+- All domain, series and book IDs exist in the catalogue of the prompt (<DOMAIN>).
+- If data/catalog.json exists, the catalogue in the prompt matches it.
 
-Aufruf aus dem Repo-Root:
+Call from the repo root:
     .venv\\Scripts\\python.exe prompts\\check_prompt.py [prompt] [--catalog data/catalog.json]
-Exit-Code 0 ohne Fehler, 1 bei Fehlern, 2 bei fehlenden Dateien.
+Exit code 0 without errors, 1 with errors, 2 with missing files.
 """
 
 from __future__ import annotations
@@ -39,14 +39,14 @@ DEP = "<DEP>"
 DEP_REF_RE = re.compile(r"<DEP:([1-9][0-9]*)>")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 ATTR_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]*|<DEP>))"')
-# Modus v2.2 (PROTOCOL.md §12): Werte dürfen <DEP:id> enthalten, ADD/MUL tragen die Nummer ihres Aufrufs als id.
+# Mode v2.2 (PROTOCOL.md §12): values may contain <DEP:id>, ADD/MUL carry the number of their call as id.
 ATTR_V22_RE = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
 CALL_V22_RE = re.compile(
     r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*)\s*/>'
 )
 CALL_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 OPEN_RE = re.compile(r"<(" + "|".join(TOOL_NAMES) + r")\b")
-# Ergebniselement: öffnender Tag mit id (und optional source/error), Inhalt, schließender Tag.
+# Result element: opening tag with id (and optional source/error), content, closing tag.
 RESULT_RE = re.compile(
     r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="[^"<>]*")+)\s*>([^<]+)</\1>'
 )
@@ -76,9 +76,9 @@ class Catalog:
 
 
 def load_pattern(protocol_path: Path) -> re.Pattern:
-    """Liest das Erkennungsmuster aus dem Abschnitt 'Erkennungsmuster' in PROTOCOL.md."""
+    """Reads the recognition pattern from the section 'Recognition pattern' in PROTOCOL.md."""
     text = protocol_path.read_text(encoding="utf-8")
-    m = re.search(r"### Erkennungsmuster.*?```text\s*\n(.*?)\n```", text, re.S)
+    m = re.search(r"### Recognition pattern.*?```text\s*\n(.*?)\n```", text, re.S)
     if not m:
         raise ValueError(f"Erkennungsmuster nicht gefunden in {protocol_path}")
     return re.compile(m.group(1).strip())
@@ -96,7 +96,7 @@ def parse_attrs(raw: str, v22: bool = False) -> dict[str, str]:
 
 
 def parse_prompt_catalog(text: str) -> Catalog:
-    """Katalog aus dem Abschnitt <DOMAIN> des Prompts."""
+    """Catalogue from the section <DOMAIN> of the prompt."""
     cat = Catalog()
     dom = re.search(r'<DOMAIN\s+id="([^"]+)"[^>]*>(.*?)</DOMAIN>', text, re.S)
     if not dom:
@@ -118,10 +118,10 @@ def parse_prompt_catalog(text: str) -> Catalog:
 
 
 def parse_json_catalog(data) -> Catalog:
-    """Tolerantes Einlesen von data/catalog.json, da das Schema aus S2 stammt.
+    """Tolerant reading of data/catalog.json, because the schema comes from S2.
 
-    Sucht rekursiv nach Objekten mit einer Reihen-ID (Wert 'S-...') und Buch-IDs
-    (Wert 'B-<Zahl>'); 'title' im selben Objekt gilt als Titel.
+    Searches recursively for objects with a series ID (value 'S-...') and book IDs
+    (value 'B-<number>'); 'title' in the same object counts as title.
     """
     cat = Catalog()
     series_re = re.compile(r"^S-[a-z0-9_]+$")
@@ -240,7 +240,7 @@ def validate_call(tag: Tag, cat: Catalog, v22: bool = False) -> None:
     if bad := sorted({c for c in query if c in QUOTE_CHARS}):
         tag.errors.append(f"query enthält Anführungszeichen/Apostrophe {bad}")
     if entities := re.findall(r"&[A-Za-z#0-9]+;", query):
-        # Entities werden nicht ausgewertet (PROTOCOL.md, Schreibregeln) und kämen wörtlich an.
+        # Entities are not evaluated (PROTOCOL.md, writing rules) and would arrive literally.
         tag.errors.append(f"query enthält Entities {entities}")
 
 
@@ -256,7 +256,7 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog, v22: bool = False) -> lis
         pattern = CALL_V22_RE
     results_spans = [m.span() for m in RESULTS_BLOCK_RE.finditer(text)]
     example_spans = [m.span() for m in EXAMPLE_RE.finditer(text)]
-    # Ergebnis-IDs mit Position: (Name, id) -> Liste der Positionen
+    # Result IDs with position: (name, id) -> list of positions
     result_positions: dict[tuple[str, str], list[int]] = {}
 
     for om in OPEN_RE.finditer(text):
@@ -300,7 +300,7 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog, v22: bool = False) -> lis
         snippet = text[pos : text.find(">", pos) + 1 or pos + 60]
         tags.append(Tag(line, pos, snippet, name, "unknown", errors=["vom Muster nicht erkannt"]))
 
-    # Verweise: zugehöriges Ergebnis muss vorher stehen, im Beispiel im selben Beispiel.
+    # References: the related result must stand before, in an example in the same example.
     for tag in tags:
         if tag.kind != "reference" or tag.errors:
             continue
@@ -319,7 +319,7 @@ def scan(text: str, pattern: re.Pattern, cat: Catalog, v22: bool = False) -> lis
 
 def check(prompt_path: Path, protocol_path: Path, catalog_path: Path | None,
           v22: bool = False) -> tuple[list[Tag], list[str], list[str]]:
-    """Gibt Tags, allgemeine Fehler und Hinweise zurück."""
+    """Returns tags, general errors and notes."""
     text = prompt_path.read_text(encoding="utf-8")
     pattern = load_pattern(protocol_path)
     cat = parse_prompt_catalog(text)

@@ -1,12 +1,12 @@
-"""Live-Anzeige der Tool-Schleife im Terminal (Modus „tools“, Option --show-reasoning).
+"""Live display of the tool loop in the terminal (mode "tools", option --show-reasoning).
 
-Zeigt je Runde eine Kopfzeile, das Reasoning live und gedimmt, die Antwort in normaler
-Schrift, den erkannten Tag hervorgehoben, die gesendeten <RESULTS> in einer Zeile und den
-Korrekturhinweis deutlich markiert. Gezeigt werden nur die Deltas des Streams; den
-mitgeschickten Präfix fasst eine Zeile zusammen.
+Shows per round a header line, the reasoning live and dimmed, the answer in normal type,
+the recognised tag highlighted, the <RESULTS> sent in one line and the correction hint
+clearly marked. Only the deltas of the stream are shown; one line summarises the prefix
+sent along.
 
-Farben sind ANSI-Sequenzen; ohne Terminal, mit --no-color oder NO_COLOR entfallen sie, die
-Beschriftungen bleiben. Ereignisse kommen als emit(kind, text) aus toolloop.run_question.
+Colours are ANSI sequences; without a terminal, with --no-color or NO_COLOR they are omitted,
+the labels stay. Events arrive as emit(kind, text) from toolloop.run_question.
 """
 
 import os
@@ -30,16 +30,16 @@ STYLES = {
 }
 LABELS = {"reasoning": "· Reasoning", "content": "· Antwort"}
 
-# Möglicher Anfang eines Aufrufs am Ende des Puffers: zurückhalten, bis klar ist, ob ein
-# vollständiger Aufruf daraus wird (sonst stünde der Tag schon grau auf dem Bildschirm).
+# Possible start of a call at the end of the buffer: hold it back until it is clear whether
+# it becomes a complete call (otherwise the tag would already be on the screen in grey).
 PENDING_TAG_RE = re.compile(r"<(?:MUL|ADD|RAG|SUB|DIV)(?:(?!/>).)*\Z|<[A-Z]{0,2}\Z", re.S)
-MAX_HOLD = 400  # längere Reste sind kein Aufruf mehr und werden ausgegeben
+MAX_HOLD = 400  # longer remainders are no call any more and are printed
 RESULTS_WIDTH = 240
 REFERENCE_END_RE = re.compile(r'<[A-Z]+ id="[^"]*"/>\Z')
 
 
 def enable_ansi(stream) -> bool:
-    """True, wenn der Stream ANSI-Farben darstellt; schaltet sie in der Windows-Konsole ein."""
+    """True if the stream renders ANSI colours; switches them on in the Windows console."""
     try:
         if not stream.isatty():
             return False
@@ -78,10 +78,10 @@ class LiveView:
         self.out = out
         self.err = err
         self.color = color
-        self.channel = ""  # "reasoning" oder "content", solange ein Stream läuft
-        self.pending = ""  # zurückgehaltener Text des laufenden Kanals
+        self.channel = ""  # "reasoning" or "content" while a stream is running
+        self.pending = ""  # held-back text of the current channel
         self.labeled = False  # Beschriftung des laufenden Kanals steht schon da
-        self.answer_shown = False  # Endantwort stand schon live auf dem Bildschirm
+        self.answer_shown = False  # final answer was already on the screen live
         self.column0 = True
 
     # --- Ausgabe -----------------------------------------------------------------------
@@ -113,12 +113,12 @@ class LiveView:
             self.delta(kind, text)
             return
         if kind == "call":
-            self.show_call(text)  # braucht den zurückgehaltenen Tag noch
+            self.show_call(text)  # still needs the held-back tag
             return
         self.flush()
         if kind == "round":
             self.channel = ""
-            self.answer_shown = False  # zählt nur für die letzte Runde
+            self.answer_shown = False  # counts only for the last round
             self.line(f"── Runde {text} ──", "header")
         elif kind == "results":
             self.line(f"» gesendet: {one_line(text)}", "results")
@@ -143,7 +143,7 @@ class LiveView:
             self.channel = channel
             self.labeled = False
         if not self.labeled:
-            # Beschriftung erst beim ersten sichtbaren Zeichen; führende Leerzeilen entfallen.
+            # Label only at the first visible character; leading empty lines are dropped.
             text = text.lstrip()
             if not text:
                 return
@@ -151,7 +151,7 @@ class LiveView:
             self.labeled = True
         self.pending += text
         cut = len(self.pending)
-        # Ein vollständiger Aufruf bleibt stehen; das Ereignis "call" zeigt ihn hervorgehoben.
+        # A complete call stays; the event "call" shows it highlighted.
         call = find_call(self.pending)
         if call is not None:
             cut = call.start
@@ -176,8 +176,8 @@ class LiveView:
             self.write(raw, "call")
         else:
             self.line(f"Tag erkannt: {raw}", "call")
-        self.pending = ""  # Rest des Stücks hinter dem Aufruf wird verworfen
-        self.answer_shown = False  # Text vor dem Aufruf ist keine Endantwort
+        self.pending = ""  # rest of the piece behind the call is discarded
+        self.answer_shown = False  # text before the call is not a final answer
         self.line("■ Stream angehalten", "stop")
 
     def finish(self) -> None:

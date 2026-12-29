@@ -1,4 +1,4 @@
-"""Tests für den Tool-Dienst (tools/service.py). Aufruf im Repo-Root:
+"""Tests for the tool service (tools/service.py). Call in the repo root:
 
     .venv\\Scripts\\python.exe -m pytest tools/tests
 """

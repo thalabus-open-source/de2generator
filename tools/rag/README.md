@@ -1,56 +1,53 @@
-# Mini-RAG
+# Mini RAG
 
-Suche über die synthetischen Geschichten in `data/` für das Tool `RAG`
-(`tools/PROTOCOL.md`). Chroma mit persistentem Index unter `tools/rag/index/` und lokalem
-Embedding-Modell all-MiniLM-L6-v2 (ONNX, von Chroma mitgeliefert, ohne torch). Die Telemetrie
-von Chroma ist aus.
+Search over the synthetic stories in `data/` for the tool `RAG` (`tools/PROTOCOL.md`). Chroma with a
+persistent index under `tools/rag/index/` and the local embedding model all-MiniLM-L6-v2 (ONNX,
+shipped with Chroma, without torch). Chroma telemetry is off.
 
-## Einrichtung
+## Setup
 
-Alle Befehle im Repo-Root, in der `.venv`:
+All commands in the repository root, in the `.venv`:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r tools\rag\requirements.txt
 .venv\Scripts\python.exe -m tools.rag.build_index
 ```
 
-Beim ersten Bau lädt Chroma das Embedding-Modell (ca. 80 MB, mit SHA256-Prüfung) nach
-`tools/rag/models/`. Index und Modell sind nicht versioniert (`tools/rag/.gitignore`).
-Prüft ein HTTPS-Scanner den Verkehr mit eigenem Zertifikat, scheitern pip und der
-Modell-Download an der TLS-Prüfung. Dann `SSL_CERT_FILE` (und für pip `PIP_CERT`) nur für diese
-Shell auf ein lokales CA-Bundle setzen; die TLS-Prüfung bleibt aktiv.
+On the first build Chroma downloads the embedding model (about 80 MB, with SHA256 check) to
+`tools/rag/models/`. Index and model are not versioned (`tools/rag/.gitignore`). If an HTTPS scanner
+inspects the traffic with its own certificate, pip and the model download fail the TLS check. Then
+set `SSL_CERT_FILE` (and for pip `PIP_CERT`) to a local CA bundle for this shell only; the TLS check
+stays active.
 
-`build_index` baut nur neu, wenn sich Katalog oder Geschichten geändert haben; `--force` baut
-immer neu.
+`build_index` rebuilds only if catalogue or stories have changed; `--force` always rebuilds.
 
-## Abschnitte
+## Sections
 
-Jede Geschichte wird in Abschnitte à 2–3 Absätze geteilt, möglichst höchstens 800 Zeichen, bei
-Gleichstand größere Gruppen vorn. Metadaten je Abschnitt: `domain`, `book_series_id`,
-`book_id`, `section` (ab 1), `title`.
+Every story is split into sections of 2–3 paragraphs, preferably at most 800 characters, with larger
+groups first on a tie. Metadata per section: `domain`, `book_series_id`, `book_id`, `section`
+(from 1), `title`.
 
-## Schnittstelle
+## Interface
 
 ```python
 from tools.rag import RagError, search
 
 search(domain: str, query: str, book_series_id: str | None = None,
        book_id: str | None = None, k: int = 2) -> list[dict]
-# -> [{"source": "fiction/S-bob_the_cat/B-2", "text": "…"}, …]  bestes Ergebnis zuerst
+# -> [{"source": "fiction/S-bob_the_cat/B-2", "text": "…"}, …]  best result first
 ```
 
-- Texte höchstens ca. 800 Zeichen, längere werden am Wortende gekürzt.
-- Leere Strings bei `book_series_id` und `book_id` gelten als nicht gesetzt.
-- Fehler als `RagError` mit `code` und `message`:
+- Texts at most about 800 characters, longer ones are cut at a word end.
+- Empty strings for `book_series_id` and `book_id` count as not set.
+- Errors as `RagError` with `code` and `message`:
 
-| Code | Fall |
+| Code | Case |
 |---|---|
-| `invalid_arguments` | `domain` oder `query` fehlt, `query` über 200 Zeichen, `k` nicht 1–2, `book_id` ohne `book_series_id` |
-| `no_results` | unbekannte Domäne, Reihe oder Buch; kein Treffer |
-| `tool_unavailable` | Index fehlt oder Chroma-Fehler |
+| `invalid_arguments` | `domain` or `query` missing, `query` over 200 characters, `k` not 1–2, `book_id` without `book_series_id` |
+| `no_results` | unknown domain, series or book; no hit |
+| `tool_unavailable` | index missing or Chroma error |
 
-Es gibt keine Mindest-Ähnlichkeit: Eine Frage außerhalb der Geschichten liefert trotzdem die
-nächsten Abschnitte.
+There is no minimum similarity: a question outside the stories still returns the nearest sections.
 
 ## Tests
 
@@ -58,5 +55,5 @@ nächsten Abschnitte.
 .venv\Scripts\python.exe -m pytest tools\rag\tests
 ```
 
-Die Tests bauen den Index bei Bedarf und prüfen Daten, Abschnittsbildung, Filter, Fehlercodes
-und die vier Testfragen (erwartete Quelle unter den Treffern, Kernfakt im gelieferten Text).
+The tests build the index if needed and check data, sectioning, filters, error codes and the four test
+questions (expected source among the hits, core fact in the delivered text).

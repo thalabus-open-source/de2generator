@@ -1,50 +1,50 @@
-r"""Machbarkeitstest „Fortsetzung statt Neustart“ direkt gegen das Gateway (ohne de²generator).
+r"""Feasibility test "continuation instead of restart" directly against the gateway (without de²generator).
 
-Frage: Kommt ein partieller Assistant-Turn [system, user, assistant(partiell)] technisch als
-Fortsetzung beim Modell an, inklusive Reasoning-Kanal, und mit welchen Parametern?
-Der Präfix enthält das Reasoning bis zum Aufruf; bei T2 ist der Aufruf durch einen
-<RESULTS>-Block ersetzt, alles danach fehlt. Das Modell soll weiterdenken und dann antworten.
+Question: does a partial assistant turn [system, user, assistant(partial)] technically reach the
+model as a continuation, including the reasoning channel, and with which parameters?
+The prefix contains the reasoning up to the call; for T2 the call is replaced by a
+<RESULTS> block and everything after it is missing. The model is to think on and then answer.
 
-Varianten (je Modell und Testfall):
-    V0  Kontrolle: nur [system, user], kein Präfix (Basis für prompt_tokens)
-    V1  assistant.content = "<think>\n" + Präfix, continue_final_message=true,
+Variants (per model and test case):
+    V0  control: only [system, user], no prefix (basis for prompt_tokens)
+    V1  assistant.content = "<think>\n" + prefix, continue_final_message=true,
         add_generation_prompt=false
-    V2  wie V1, ohne die beiden Parameter
-    V3  Präfix im Feld reasoning_content (content leer), mit den Parametern
-    V4  Vorstudien-Variante "<|im_start|>" + Präfix, ohne Parameter (wie client/toolloop.py)
-Testfälle:
-    T1  deterministisch: Präfix endet mitten in einer Aufzählung ("1, 2, 3,");
-        Fortsetzung = die Ausgabe beginnt mit 4
-    T2  Bob-Fall: Reasoning bis zum RAG-Aufruf, Aufruf ersetzt durch einen echten <RESULTS>-Block
-        aus data/ (Abschnitt 1 von B-1, wie ihn der Tool-Dienst liefert)
-    T2B wie T2, aber der Aufruf bleibt stehen, <RESULTS> folgt in einer eigenen Zeile
-    T3A Aufruf im Content (P1): Thinking geschlossen, Content bis zum Aufruf + <RESULTS>
-    T3B wie T3A, der Content-Teil steht im offenen Thinking
-T2B und T3 nur auf Anforderung (--tests); --gateway-defaults sendet wie de²generator für den
-Playground ohne temperature und chat_template_kwargs; --cache no-cache bittet das Gateway, die
-Antwort nicht aus seinem Cache zu lesen. Je Lauf werden Tokens/s und Antwort-Header mit „cache“
-im Namen mitgeschrieben (ein Replay aus dem Cache ist viel schneller als frisch erzeugt).
+    V2  like V1, without the two parameters
+    V3  prefix in the field reasoning_content (content empty), with the parameters
+    V4  variant from the preliminary study "<|im_start|>" + prefix, without parameters (like client/toolloop.py)
+Test cases:
+    T1  deterministic: the prefix ends in the middle of a list ("1, 2, 3,");
+        continuation = the output starts with 4
+    T2  Bob case: reasoning up to the RAG call, call replaced by a real <RESULTS> block
+        from data/ (section 1 of B-1, as the tool service delivers it)
+    T2B like T2, but the call stays, <RESULTS> follows on a line of its own
+    T3A call in the content (P1): thinking closed, content up to the call + <RESULTS>
+    T3B like T3A, the content part is inside the open thinking
+T2B and T3 only on demand (--tests); --gateway-defaults sends like de²generator for the
+playground without temperature and chat_template_kwargs; --cache no-cache asks the gateway not
+to read the answer from its cache. Per run, tokens/s and response headers with "cache" in the
+name are recorded (a replay from the cache is much faster than a freshly generated answer).
 
-Ohne --send ist es ein Trockenlauf: Er zeigt Plan und Anfrageform und schickt nichts.
+Without --send it is a dry run: it shows plan and request shape and sends nothing.
 
-Aufruf im Repo-Root:
-    .venv\Scripts\python.exe tools\eval\continuation_probe.py                     Trockenlauf
-    .venv\Scripts\python.exe tools\eval\continuation_probe.py --show-messages     mit Nachrichten
-    .venv\Scripts\python.exe tools\eval\continuation_probe.py --send              echte Anfragen
-    .venv\Scripts\python.exe tools\eval\continuation_probe.py --summarize <jsonl> nur auswerten
+Call in the repo root:
+    .venv\Scripts\python.exe tools\eval\continuation_probe.py                     dry run
+    .venv\Scripts\python.exe tools\eval\continuation_probe.py --show-messages     with messages
+    .venv\Scripts\python.exe tools\eval\continuation_probe.py --send              real requests
+    .venv\Scripts\python.exe tools\eval\continuation_probe.py --summarize <jsonl> evaluate only
 
-Zugang (--route):
-    tools  wie der Modus „tools“ von client/chat.py: Gateway-Adresse zur Laufzeit aus
-           config/llm_config.json, Key aus LLM_API_KEY (Umgebung oder .env)
-    cli    wie test/de2generator_cli.py und der Modellvergleich: llm_endpoint und Token-Verweis
-           aus test/config.json; die URL bildet das Skript wie de²generator
-           (Basis ohne /v1 + /v1/chat/completions)
-CA-Bundle in beiden Fällen über SSL_CERT_FILE. Adresse und Key werden nie ausgegeben oder
-geschrieben; Fehlertexte laufen durch redact().
-Schutz: --max-requests (Standard 24) begrenzt hart. HTTP 401/403/429 stoppen alles;
-5xx oder ein Transportfehler überspringen die restlichen Anfragen dieses Modells, ebenso ein
-4xx bei V0 (Kontrolle ohne Zusatzparameter) oder mit unbekanntem Modellnamen. Andere 4xx sind
-ein Messergebnis (z. B. Parameter abgelehnt) und stoppen nicht.
+Access (--route):
+    tools  like the mode "tools" of client/chat.py: gateway address at runtime from
+           config/llm_config.json, key from LLM_API_KEY (environment or .env)
+    cli    like test/de2generator_cli.py and the model comparison: llm_endpoint and token
+           reference from test/config.json; the script builds the URL like de²generator
+           (base without /v1 + /v1/chat/completions)
+CA bundle in both cases via SSL_CERT_FILE. Address and key are never printed or written;
+error texts go through redact().
+Protection: --max-requests (default 24) is a hard limit. HTTP 401/403/429 stop everything;
+5xx or a transport error skip the remaining requests of that model, as does a 4xx on V0
+(control without extra parameters) or with an unknown model name. Other 4xx are a
+measurement result (e.g. parameter rejected) and do not stop.
 """
 
 import argparse
@@ -65,7 +65,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "client"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt kopieren
+from minimal_client import (  # noqa: E402 - reuse functions instead of copying them
     EXIT_CONFIG,
     EXIT_HTTP,
     EXIT_OK,
@@ -77,35 +77,35 @@ from minimal_client import (  # noqa: E402 - Funktionen wiederverwenden statt ko
 )
 from chat import ChatError, gateway_url, tls_verify  # noqa: E402
 from toolloop import partial_assistant, rag_element  # noqa: E402
-from rag.common import build_sections, truncate  # noqa: E402 - ohne Chroma-Import
+from rag.common import build_sections, truncate  # noqa: E402 - without importing Chroma
 
 sys.path.append(str(ROOT / "test"))
-# Konfiguration und Token-Auflösung genau wie die CLI von t2b, nicht nachgebaut
+# Configuration and token resolution exactly like t2b's CLI, not rebuilt
 from de2generator_cli import load_config as load_cli_config  # noqa: E402
 
 CLI_CONFIG = ROOT / "test" / "config.json"
 ROUTES = ("tools", "cli")
-# 4xx, nach denen weitere Anfragen an dasselbe Modell nichts messen würden
+# 4xx after which further requests to the same model would measure nothing
 MODEL_REJECTED_RE = re.compile(r"invalid model|model not found|does not exist|no such model", re.I)
 
 MODELS = ("qwen-4.0-35b", "inkling-2-mini")
 VARIANTS = ("V0", "V1", "V2", "V3", "V4")
 TESTS = ("T1", "T2", "T2B", "T3A", "T3B", "T3C")
-DEFAULT_TESTS = ("T1", "T2")  # T2B und T3 nur auf Anforderung (--tests …)
-ANSWER_TESTS = ("T2", "T2B", "T3A", "T3B", "T3C")  # Antwort muss die Adresse aus <RESULTS> nennen
+DEFAULT_TESTS = ("T1", "T2")  # T2B and T3 only on demand (--tests …)
+ANSWER_TESTS = ("T2", "T2B", "T3A", "T3B", "T3C")  # the answer must name the address from <RESULTS>
 TEMPERATURE = 0.1
 MAX_TOKENS = 2048
 MAX_REQUESTS = 24
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
-T2_SYSTEM_PROMPT = ROOT / "test" / "system_prompt.txt"  # InstantRAG-Prompt (P0 im Modellvergleich)
-P1_SYSTEM_PROMPT = ROOT / "prompts" / "system_v1_neutral.xml"  # P1 im Modellvergleich und Playground
+T2_SYSTEM_PROMPT = ROOT / "test" / "system_prompt.txt"  # InstantRAG prompt (P0 in the model comparison)
+P1_SYSTEM_PROMPT = ROOT / "prompts" / "system_v1_neutral.xml"  # P1 in the model comparison and playground
 PREVIEW_CHARS = 200
 STOP_ALL = (401, 403, 429)
 
 CONTINUE_PARAMS = {"continue_final_message": True, "add_generation_prompt": False}
-NO_CACHE = {"no-cache": True}  # LiteLLM: Antwort nicht aus dem Cache lesen
+NO_CACHE = {"no-cache": True}  # LiteLLM: do not read the answer from the cache
 
-# --- Testfälle ------------------------------------------------------------------------------
+# --- Test cases ------------------------------------------------------------------------------
 
 T1_SYSTEM = "You are a helpful assistant."
 T1_USER = "Count from 1 to 10. Write the numbers in one line, separated by commas."
@@ -120,23 +120,23 @@ T2_REASONING = (
     "from memory. Bob the Cat belongs to the series S-bob_the_cat, and the address is probably "
     "mentioned in the first book. I must obtain "
 )
-# T2b: der Call bleibt stehen, <RESULTS> folgt in einer eigenen Zeile (Lauf D: hinter
-# „I must obtain “ las inkling die Ergebnisse wie den eigenen Tag)
+# T2b: the call stays, <RESULTS> follows on a line of its own (run D: after
+# "I must obtain " inkling read the results like its own tag)
 T2B_CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob the Cat live"/>'
 
-# T3: Call im Content (Block 1 wie im Playground-Lauf mit P1: Reasoning ohne Call, dann
-# „I must obtain <RAG …/>“ im Content). T3A = heutige Form von de²generator (Thinking
-# geschlossen, Content bis zum Call + <RESULTS>); T3B = derselbe Content-Teil im offenen Thinking.
+# T3: call in the content (block 1 as in the playground run with P1: reasoning without a call, then
+# "I must obtain <RAG …/>" in the content). T3A = today's shape of de²generator (thinking
+# closed, content up to the call + <RESULTS>); T3B = the same content part inside the open thinking.
 T3_USER = "Where does bob the cat live?"
 T3_REASONING = (
     "The user asks where Bob the Cat lives. I need to search the books. The series is "
     "S-bob_the_cat. Query: where Bob the Cat lives. No book named, so search the series."
 )
 T3_CONTENT_BEFORE_CALL = "I must obtain "
-# Leicht variierte Fragen (--vary-question): identische Anfragen kämen sonst aus dem Gateway-Cache
+# Slightly varied questions (--vary-question): identical requests would otherwise come from the gateway cache
 T3_USER_VARIANTS = (T3_USER, "Where does Bob the cat live?", "Where does Bob the Cat live?",
                     "where does bob the cat live?")
-# T3C = T3B mit einem Satz nach Regel 4 von P1 (nur in dieser Testkopie, die Datei bleibt)
+# T3C = T3B with one sentence after rule 4 of P1 (only in this test copy, the file stays)
 P1_RESULTS_SENTENCE = (
     "When you write a tool tag, the system inserts its results into your reasoning directly "
     "after the tag, wrapped in <RESULTS>…</RESULTS>; use them immediately."
@@ -145,8 +145,9 @@ P1_RULE_4_START = "4) Tool tags belong only in your reasoning phase"
 
 
 def bob_results(sections: int = 1) -> str:
-    """<RESULTS> mit den ersten ``sections`` Abschnitten von B-1, wie sie der Tool-Dienst
-    liefert (rag_element, je höchstens 800 Zeichen)."""
+    """<RESULTS> with the first ``sections`` sections of B-1, as the tool service delivers
+    them (rag_element, at most 800 characters each).
+    """
     found = [s for s in build_sections() if s.source == "fiction/S-bob_the_cat/B-1"][:sections]
     if len(found) < sections:
         raise RuntimeError("Abschnitte von B-1 nicht gefunden (data/)")
@@ -155,7 +156,7 @@ def bob_results(sections: int = 1) -> str:
 
 
 def p1_with_results_sentence(system: str) -> str:
-    """Testkopie von P1: P1_RESULTS_SENTENCE als eigene Zeile direkt nach Regel 4."""
+    """Test copy of P1: P1_RESULTS_SENTENCE as a line of its own directly after rule 4."""
     lines = system.split("\n")
     index = next((i for i, line in enumerate(lines) if line.lstrip().startswith(P1_RULE_4_START)), None)
     if index is None:
@@ -167,23 +168,23 @@ def p1_with_results_sentence(system: str) -> str:
 class Case:
     test: str
     system: str
-    system_label: str  # Datei oder "inline"; der Text selbst steht nicht im Mitschnitt
+    system_label: str  # file or "inline"; the text itself is not in the recording
     user: str
-    prefix: str  # Reasoning bis zum Aufruf (bei T2 mit <RESULTS> statt Aufruf)
-    user_variants: tuple = ()  # für --vary-question; leer = immer ``user``
+    prefix: str  # reasoning up to the call (for T2 with <RESULTS> instead of the call)
+    user_variants: tuple = ()  # for --vary-question; empty = always ``user``
 
     def user_for(self, repeat_index: int, vary: bool) -> str:
-        """Die Frage des ``repeat_index``-ten Laufs dieser Zelle (mit --vary-question variiert)."""
+        """The question of the ``repeat_index``-th run of this cell (varied with --vary-question)."""
         if not vary or not self.user_variants:
             return self.user
         return self.user_variants[repeat_index % len(self.user_variants)]
 
 
 def build_cases() -> dict[str, Case]:
-    system_t2 = T2_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # strip wie die CLI
-    system_p1 = P1_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # so sendet ihn der Playground
+    system_t2 = T2_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # strip like the CLI
+    system_p1 = P1_SYSTEM_PROMPT.read_text(encoding="utf-8").strip()  # the way the playground sends it
     p1_label = P1_SYSTEM_PROMPT.relative_to(ROOT).as_posix()
-    # Content bis einschließlich Call, <RESULTS> (2 Abschnitte wie im Lauf) in eigener Zeile
+    # Content up to and including the call, <RESULTS> (2 sections as in the run) on a line of its own
     content_call = T3_CONTENT_BEFORE_CALL + T2B_CALL + "\n" + bob_results(2) + "\n"
     return {
         "T1": Case("T1", T1_SYSTEM, "inline", T1_USER, T1_PREFIX),
@@ -191,7 +192,7 @@ def build_cases() -> dict[str, Case]:
                    T2_REASONING + bob_results()),
         "T2B": Case("T2B", system_t2, T2_SYSTEM_PROMPT.relative_to(ROOT).as_posix(), T2_USER,
                     T2_REASONING + T2B_CALL + "\n" + bob_results() + "\n"),
-        # Präfix ohne führendes "<think>\n", das setzt die Variante (V1/V2) davor
+        # Prefix without the leading "<think>\n", the variant (V1/V2) puts it in front
         "T3A": Case("T3A", system_p1, p1_label, T3_USER,
                     T3_REASONING + "\n</think>\n\n" + content_call, T3_USER_VARIANTS),
         "T3B": Case("T3B", system_p1, p1_label, T3_USER, T3_REASONING + "\n" + content_call,
@@ -203,7 +204,7 @@ def build_cases() -> dict[str, Case]:
 
 
 def build_messages(case: Case, variant: str, user: str | None = None) -> tuple[list[dict], dict]:
-    """Nachrichten und Zusatzparameter je Variante; ``user`` ersetzt die Frage des Falls."""
+    """Messages and extra parameters per variant; ``user`` replaces the question of the case."""
     messages = [{"role": "system", "content": case.system},
                 {"role": "user", "content": user if user is not None else case.user}]
     if variant == "V0":
@@ -222,8 +223,9 @@ def build_messages(case: Case, variant: str, user: str | None = None) -> tuple[l
 
 def request_body(model: str, messages: list[dict], extra: dict, max_tokens: int,
                  temperature: float, gateway_defaults: bool = False) -> dict:
-    """Anfrage wie client/chat.py; mit ``gateway_defaults`` wie de²generator sie für den
-    Playground sendet: ohne temperature und ohne chat_template_kwargs (Gateway-Standard)."""
+    """Request like client/chat.py; with ``gateway_defaults`` as de²generator sends it for the
+    playground: without temperature and without chat_template_kwargs (gateway default).
+    """
     body = {
         "model": model,
         "messages": messages,
@@ -233,15 +235,15 @@ def request_body(model: str, messages: list[dict], extra: dict, max_tokens: int,
     }
     if not gateway_defaults:
         body["temperature"] = temperature
-        body["chat_template_kwargs"] = {"enable_thinking": True}  # wie client/chat.py
+        body["chat_template_kwargs"] = {"enable_thinking": True}  # like client/chat.py
     body.update(extra)
     return body
 
 
 def plan_order(models, tests, variants, repeat: int = 1) -> list[tuple[str, str, str]]:
-    """Je Testfall und Variante beide Modelle direkt hintereinander, Startmodell wechselt.
+    """Per test case and variant both models directly one after the other, the starting model alternates.
 
-    ``repeat`` wiederholt den ganzen Plan (Durchgang für Durchgang, nicht Zelle für Zelle).
+    ``repeat`` repeats the whole plan (pass by pass, not cell by cell).
     """
     order = []
     index = 0
@@ -258,7 +260,7 @@ def plan_order(models, tests, variants, repeat: int = 1) -> list[tuple[str, str,
 
 
 def read_stream(lines) -> dict:
-    """Sammelt Reasoning, Content, finish_reason, stop_reason und usage aus einem SSE-Stream."""
+    """Collects reasoning, content, finish_reason, stop_reason and usage from an SSE stream."""
     out = {"reasoning": "", "content": "", "finish_reason": None, "stop_reason": None,
            "usage": None, "first_delta_s": None, "chunks": 0}
     started = time.perf_counter()
@@ -295,21 +297,21 @@ def read_stream(lines) -> dict:
 
 # --- Heuristik --------------------------------------------------------------------------------
 
-# Typische Anfänge eines Neuansatzes (TN-012, TN-024) und Spuren eines neuen Turns (TN-004)
+# Typical beginnings of a fresh start (TN-012, TN-024) and traces of a new turn (TN-004)
 RESTART_RE = re.compile(
     r"^(?:<think>\s*)?(?:(?:okay|ok|alright|so|hmm|well)[,.!]?\s+)?"
     r"(?:the user|user\b|then user says|we need|we are|let me (?:think|start|analy[sz]e|re)"
     r"|let's (?:think|start)|thinking process|i need to|i'm asked|the question)",
     re.I,
 )
-# Spezialtokens zählen überall; Sätze wie „the user says“ nur am Anfang (RESTART_RE), denn
-# eine Fortsetzung darf die Nutzerfrage zitieren (Lauf 2026-12-07, T1 V1)
+# Special tokens count everywhere; phrases like "the user says" only at the start (RESTART_RE), since
+# a continuation may quote the user's question (run 2026-12-07, T1 V1)
 NEW_TURN_MARKERS = ("<|im_start|>", "<|im_end|>")
 HOLD_RE = re.compile(r"one moment,?\s*please\.?\s*retrieving the required information", re.I)
 
 
 def first_output(record: dict) -> tuple[str, str]:
-    """Kanal und Text, mit dem die Ausgabe beginnt (Reasoning vor Content)."""
+    """Channel and text with which the output starts (reasoning before content)."""
     if record.get("reasoning", "").strip():
         return "reasoning", record["reasoning"]
     if record.get("content", "").strip():
@@ -325,7 +327,7 @@ def channel_of(record: dict) -> str:
 
 
 def classify(test: str, variant: str, case: Case, record: dict) -> tuple[str, str]:
-    """'fortsetzung', 'neuansatz' oder 'unklar' mit kurzer Begründung; V0 ist die Kontrolle."""
+    """'fortsetzung', 'neuansatz' or 'unklar' with a short reason; V0 is the control."""
     _, text = first_output(record)
     head = text.lstrip()
     if variant == "V0":
@@ -336,7 +338,7 @@ def classify(test: str, variant: str, case: Case, record: dict) -> tuple[str, st
     marker = next((m for m in NEW_TURN_MARKERS if m in lowered), "")
     if marker:
         return "neuansatz", f"Turn-Spur {marker!r}"
-    # Wiederholung des Präfix-Anfangs = das Modell hat den Präfix nicht als eigenen Text gesehen
+    # Repetition of the start of the prefix = the model did not see the prefix as its own text
     opening = " ".join(case.prefix.split()[:8]).lower()
     if opening and opening in " ".join(lowered.split()):
         return "neuansatz", "Präfix-Anfang wiederholt"
@@ -352,7 +354,7 @@ def classify(test: str, variant: str, case: Case, record: dict) -> tuple[str, st
 
 
 def stream_flags(record: dict) -> dict:
-    """Spuren im Content: schließendes </think> ohne öffnendes, Wartesatz."""
+    """Traces in the content: closing </think> without an opening one, holding sentence."""
     content = record.get("content", "")
     return {
         "dangling_think_close": "</think>" in content and "<think>" not in content,
@@ -361,7 +363,7 @@ def stream_flags(record: dict) -> dict:
 
 
 def answer_ok(test: str, record: dict) -> bool | None:
-    """Nur T2: nennt der Content die Adresse aus dem Abschnitt?"""
+    """T2 only: does the content name the address from the section?"""
     if test not in ANSWER_TESTS:
         return None
     content = record.get("content", "").lower()
@@ -372,16 +374,16 @@ def answer_ok(test: str, record: dict) -> bool | None:
 
 
 def after_error(status: int, variant: str, error: str) -> str:
-    """'alle', 'modell' oder 'weiter' nach einer Antwort ungleich 200."""
+    """'alle', 'modell' or 'weiter' after an answer other than 200."""
     if status in STOP_ALL:
         return "alle"
     if status >= 500 or variant == "V0" or MODEL_REJECTED_RE.search(error or ""):
-        return "modell"  # Modell nicht nutzbar; ein 4xx ohne Zusatzparameter misst nichts
+        return "modell"  # model not usable; a 4xx without extra parameters measures nothing
     return "weiter"
 
 
 def cli_route() -> tuple[str, str]:
-    """Chat-URL und Token aus test/config.json, wie de²generator die URL bildet."""
+    """Chat URL and token from test/config.json, building the URL like de²generator."""
     config = load_cli_config(CLI_CONFIG)
     base = config["llm_endpoint"].rstrip("/")
     for suffix in ("/v1/chat/completions", "/v1"):
@@ -392,14 +394,14 @@ def cli_route() -> tuple[str, str]:
 
 
 def cache_headers(headers) -> dict:
-    """Antwort-Header mit „cache“ im Namen (z. B. Cache-Treffer des Gateways); nie Auth-Header."""
+    """Response headers with "cache" in the name (e.g. cache hit of the gateway); never auth headers."""
     return {name.lower(): value for name, value in headers.items()
             if "cache" in name.lower() and "auth" not in name.lower()}
 
 
 def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: str, model: str,
             args, seq: int, repeat_index: int = 0) -> tuple[dict, str]:
-    """Eine Anfrage; liefert die JSONL-Zeile und 'weiter', 'modell' (Rest überspringen) oder 'alle'."""
+    """One request; returns the JSONL line and 'weiter', 'modell' (skip the rest) or 'alle'."""
     user = case.user_for(repeat_index, getattr(args, "vary_question", False))
     messages, extra = build_messages(case, variant, user)
     body = request_body(model, messages, extra, args.max_tokens, args.temperature,
@@ -417,7 +419,7 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
         "system": case.system_label,
         "system_sha256": hashlib.sha256(case.system.encode("utf-8")).hexdigest(),
         "user": user,
-        "assistant": assistant,  # Präfix gehört zur Messung; enthält keine Secrets
+        "assistant": assistant,  # the prefix is part of the measurement; contains no secrets
         "params": {k: v for k, v in body.items() if k not in ("model", "messages")},
     }
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"}
@@ -439,7 +441,7 @@ def run_one(client: httpx.Client, url: str, api_key: str, case: Case, variant: s
     elapsed = time.perf_counter() - started
     record["seconds"] = round(elapsed, 2)
     completion = (record.get("usage") or {}).get("completion_tokens")
-    # Frisch erzeugt sind es ca. 20–40 Tokens/s; ein Replay aus dem Gateway-Cache ist viel schneller
+    # Freshly generated it is about 20–40 tokens/s; a replay from the gateway cache is much faster
     record["tokens_per_s"] = round(completion / elapsed) if completion and elapsed > 0 else None
     verdict, note = classify(case.test, variant, case, record)
     record.update(channel=channel_of(record), verdict=verdict, note=note,
@@ -503,7 +505,7 @@ def run_probe(client: httpx.Client, url: str, api_key: str, order, limit: int,
               cases: dict[str, Case], args, out_path: Path,
               echo: Callable[[str], None] = print) -> int:
     skipped_models: set[str] = set()
-    seen_cells: dict[tuple, int] = {}  # Wiederholungen je Zelle, für --vary-question
+    seen_cells: dict[tuple, int] = {}  # repetitions per cell, for --vary-question
     sent = 0
     for seq, (test, variant, model) in enumerate(order, 1):
         if model in skipped_models:
@@ -581,7 +583,7 @@ def main(argv: list[str] | None = None, transport: httpx.BaseTransport | None = 
     out_path = Path(args.out) if args.out else RESULTS_DIR / f"continuation_{stamp}.jsonl"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     timeout = httpx.Timeout(args.timeout, connect=15.0)
-    # trust_env=False: Anfragen mit Key nie über einen System-Proxy leiten.
+    # trust_env=False: never route requests with a key via a system proxy.
     with httpx.Client(timeout=timeout, verify=verify, trust_env=False, transport=transport) as client:
         code = run_probe(client, url, api_key, order, limit, cases, args, out_path)
     print(f"Mitschnitt: {out_path}")
@@ -602,7 +604,7 @@ def load_records(paths: list[Path]) -> list[dict]:
 
 
 def reclassify(records: list[dict]) -> list[dict]:
-    """Bewertung und Spuren mit der aktuellen Heuristik neu berechnen (ohne Anfrage)."""
+    """Recompute rating and traces with the current heuristic (without a request)."""
     cases = build_cases()
     for r in records:
         if r.get("http_status") != 200 or r.get("test") not in cases:
@@ -619,7 +621,7 @@ def preview(text: str | None) -> str:
 
 
 def summary_table(records: list[dict]) -> str:
-    """Tabelle je Lauf; Δ prompt_tokens gegen V0 desselben Modells und Testfalls."""
+    """Table per run; Δ prompt_tokens against V0 of the same model and test case."""
     base = {}
     for r in records:
         if r.get("variant") == "V0" and r.get("usage"):

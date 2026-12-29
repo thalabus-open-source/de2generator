@@ -1,22 +1,22 @@
-r"""Liest eine Trace-Datei von de²generator (``--trace`` bzw. ``DE2_TRACE=1``) als Zeitleiste.
+r"""Reads a trace file of de²generator (``--trace`` or ``DE2_TRACE=1``) as a timeline.
 
-Jede Trace-Datei liegt unter ``logs/trace/<JJJJ-MM-TT>/<HHMMSS>_<request_id>.jsonl``; jede
-Zeile ist ein Ereignis mit ``ms`` seit Anfragebeginn (Format: src/utils/trace.py). Die
-Zeitleiste zeigt je Ereignis ms, Versuch, Ereignis und das Wesentliche:
+Each trace file lies under ``logs/trace/<YYYY-MM-DD>/<HHMMSS>_<request_id>.jsonl``; each line
+is an event with ``ms`` since the start of the request (format: src/utils/trace.py). The
+timeline shows per event ms, attempt, event and the essentials:
 
-    upstream_request   Grund und Rollen der gesendeten messages
-    upstream_end       usage, Dauer und Tokens/s (ein Replay aus dem Gateway-Cache ist auffällig schnell)
-    checkpoint         Label und die ersten 120 Zeichen Text
-    sonst              reason / where / verdict / label / outcome / fallback, soweit vorhanden
+    upstream_request   reason and roles of the messages sent
+    upstream_end       usage, duration and tokens/s (a replay from the gateway cache is noticeably fast)
+    checkpoint         label and the first 120 characters of text
+    otherwise          reason / where / verdict / label / outcome / fallback, where present
 
-Die rohen SSE-Zeilen (``upstream_sse``) sind ausgeblendet; ``--sse N`` zeigt sie für Versuch N.
-Das Skript liest nur, es schickt nichts und ändert nichts. Der Trace enthält keine Keys und
-statt der Gateway-Adresse ``<GATEWAY>``; ausgegeben werden zudem nur gekürzte Texte.
+The raw SSE lines (``upstream_sse``) are hidden; ``--sse N`` shows them for attempt N.
+The script only reads, it sends nothing and changes nothing. The trace contains no keys and
+``<GATEWAY>`` instead of the gateway address; besides, only shortened texts are printed.
 
-Aufruf im Repo-Root:
+Call in the repo root:
     .venv\Scripts\python.exe tools\trace_view.py --latest
-    .venv\Scripts\python.exe tools\trace_view.py logs\trace\<Datum>\<Datei>.jsonl
-    .venv\Scripts\python.exe tools\trace_view.py --latest --sse 2          rohe SSE von Versuch 2
+    .venv\Scripts\python.exe tools\trace_view.py logs\trace\<date>\<file>.jsonl
+    .venv\Scripts\python.exe tools\trace_view.py --latest --sse 2          raw SSE of attempt 2
 """
 
 import argparse
@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACE_DIR = ROOT / "logs" / "trace"
-TEXT_CHARS = 120      # Text eines Checkpoints in der Zeitleiste
+TEXT_CHARS = 120      # text of a checkpoint in the timeline
 SHORT_CHARS = 80      # Aufrufe, Ergebnisse, Argumente
 CORE_FIELDS = ("reason", "where", "verdict", "label", "outcome", "fallback")
 EXIT_OK, EXIT_NO_TRACE = 0, 2
@@ -36,13 +36,13 @@ EXIT_OK, EXIT_NO_TRACE = 0, 2
 
 
 def latest_trace(trace_dir: Path = TRACE_DIR) -> Path | None:
-    """Die neueste Trace-Datei: Datumsordner und Dateiname beginnen mit Datum bzw. Uhrzeit."""
+    """The newest trace file: date folder and file name start with the date and the time."""
     files = sorted(trace_dir.glob("*/*.jsonl"), key=lambda p: (p.parent.name, p.name))
     return files[-1] if files else None
 
 
 def load_events(path: Path) -> tuple[list[dict], int]:
-    """Alle Ereignisse der Datei und die Zahl unlesbarer Zeilen (z. B. abgebrochen geschrieben)."""
+    """All events of the file and the number of unreadable lines (e.g. written only partly)."""
     events, broken = [], 0
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -63,13 +63,13 @@ def load_events(path: Path) -> tuple[list[dict], int]:
 
 
 def short(text, limit: int = SHORT_CHARS) -> str:
-    """Einzeilig und gekürzt; Zeilenumbrüche als ⏎."""
+    """On one line and shortened; line breaks as ⏎."""
     flat = str(text if text is not None else "").replace("\r\n", "\n").replace("\n", "⏎")
     return flat if len(flat) <= limit else flat[:limit] + " …"
 
 
 def attempt_label(event: dict) -> str:
-    """Versuch wie in der UI (1-basiert), bei einem vollständigen Neustart mit dessen Nummer."""
+    """Attempt as in the UI (1-based), for a full restart with its number."""
     if "attempt" not in event:
         return "–"
     label = str(int(event["attempt"]) + 1)
@@ -105,7 +105,7 @@ def core_fields(event: dict, skip: tuple[str, ...] = ()) -> list[str]:
 
 
 def details(event: dict) -> str:
-    """Das Wesentliche eines Ereignisses in einer Zeile."""
+    """The essentials of an event in one line."""
     kind = event.get("event")
     if kind == "client_request":
         body = event.get("body") or {}
@@ -213,7 +213,7 @@ def details(event: dict) -> str:
 
 
 def timeline(events: list[dict]) -> list[str]:
-    """Kopfzeile und je Ereignis (ohne upstream_sse) eine Zeile."""
+    """Header line and one line per event (without upstream_sse)."""
     lines = [f"{'ms':>9}  {'Versuch':<8} {'Ereignis':<18} Details"]
     for event in events:
         if event.get("event") == "upstream_sse":
@@ -225,7 +225,7 @@ def timeline(events: list[dict]) -> list[str]:
 
 
 def sse_lines(events: list[dict], attempt: int, restart: int = 0) -> list[str]:
-    """Rohe SSE-Zeilen von Versuch ``attempt`` (1-basiert wie in der Zeitleiste)."""
+    """Raw SSE lines of attempt ``attempt`` (1-based as in the timeline)."""
     lines = []
     for event in events:
         if (event.get("event") == "upstream_sse" and event.get("attempt") == attempt - 1
@@ -253,7 +253,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None, out=None) -> int:
     out = out or sys.stdout
     if hasattr(out, "reconfigure"):
-        out.reconfigure(errors="replace")  # Windows-Konsole: nie an Sonderzeichen scheitern
+        out.reconfigure(errors="replace")  # Windows console: never fail on special characters
     args = parse_args(argv)
     path = latest_trace(Path(args.dir)) if args.latest else Path(args.file)
     if path is None or not path.is_file():

@@ -1,4 +1,4 @@
-# Chroma-Index und Embedding-Modell werden lokal erzeugt bzw. geladen
+# Chroma index and embedding model are created or downloaded locally
 index/
 models/
 __pycache__/

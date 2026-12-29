@@ -1,6 +1,6 @@
-# Ergebnisse der Modellvergleiche (enthalten Modellantworten), nicht versionieren
+# Results of the model comparisons (contain model answers), do not version
 results/*
-# nur die README (Kennzeichnung der Ergebnisse, z. B. S6 als Pilot) wird versioniert
+# only the README (marking of the results, e.g. S6 as a pilot) is versioned
 !results/README.md
 __pycache__/
 .pytest_cache/

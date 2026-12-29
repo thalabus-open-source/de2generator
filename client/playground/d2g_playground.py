@@ -1,22 +1,21 @@
-r"""Playground: kleine Web-Oberfläche für de²generator zum Testen und Vorführen.
+r"""Playground: small web interface for de²generator for testing and demonstrating.
 
-Links Modell, System-Prompt (P0, P1, Dateien aus prompts/; im Browser bearbeitbar), Frage und das
-Ergebnis mit Versuchen und erkanntem Aufruf, darunter die Läufe seit dem Start; rechts die
-Live-Ansicht von de²generator (iframe auf <de²generator>/ui).
+Left: model, system prompt (P0, P1, files from prompts/; editable in the browser), question and the
+result with attempts and recognised call, below them the runs since start; right: the live view of
+de²generator (iframe on <de²generator>/ui).
 
-Der Request kommt aus client/d2g_console.py (send_question) und entspricht test/de2generator_cli.py;
-abweichend sind nur agent_name „d2g-playground“ und der Prompt-Text aus dem Browser. Token und
-Gateway-Adresse bleiben in diesem Prozess und gehen nie an den Browser. Jeder Lauf wird als
-JSONL-Zeile in client/playground/runs/ geschrieben (nicht versioniert), der Prompt-Text unter
-seinem SHA-256 in runs/prompts/. Der SHA wird wie in compare_models über den Text gebildet, ein
-unveränderter P0/P1 hat also denselben SHA wie in der Eval-JSONL; gesendet wird strip() wie bei
-der CLI.
+The request comes from client/d2g_console.py (send_question) and matches test/de2generator_cli.py;
+the only differences are agent_name "d2g-playground" and the prompt text from the browser. Token and
+gateway address stay in this process and never go to the browser. Every run is written as a JSONL
+line into client/playground/runs/ (not versioned), the prompt text under its SHA-256 into
+runs/prompts/. The SHA is formed over the text as in compare_models, so an unchanged P0/P1 has the
+same SHA as in the eval JSONL; strip() is sent, as with the CLI.
 
-Aufruf (im Repo-Root; de²generator läuft unter der Adresse aus test/config.json):
+Call (in the repo root; de²generator is running at the address from test/config.json):
     .venv\Scripts\python.exe client\playground\d2g_playground.py [--port 8360] [--open]
 
-Nur 127.0.0.1. Anfragen mit fremdem Host- oder Origin-Header werden abgewiesen, damit keine
-andere Webseite im selben Browser mit dem Token Anfragen auslösen kann.
+127.0.0.1 only. Requests with a foreign Host or Origin header are rejected, so that no other web
+page in the same browser can trigger requests with the token.
 """
 
 import argparse
@@ -36,8 +35,8 @@ from pydantic import BaseModel
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # client/
 
-import d2g_console as dc  # noqa: E402 - Request, Prompt-Dateien und UI-History wie in der Konsole
-import compare_models as cm  # noqa: E402 - d2g_console hängt tools/eval an sys.path
+import d2g_console as dc  # noqa: E402 - request, prompt files and UI history as in the console
+import compare_models as cm  # noqa: E402 - d2g_console appends tools/eval to sys.path
 from minimal_client import EXIT_CONFIG, EXIT_OK  # noqa: E402
 
 AGENT_NAME = "d2g-playground"
@@ -52,12 +51,12 @@ STATUS_TIMEOUT_SECONDS = 2.0
 class AskBody(BaseModel):
     model: str
     prompt_name: str
-    prompt_text: str  # Text aus dem Browser, gegebenenfalls bearbeitet
+    prompt_text: str  # text from the browser, possibly edited
     question: str
 
 
 def prompt_choices() -> dict[str, Path]:
-    """P0 und P1 wie in compare_models, dazu die Prompt-Dateien aus prompts/ ohne Doppelte."""
+    """P0 and P1 as in compare_models, plus the prompt files from prompts/ without duplicates."""
     choices = dict(cm.PROMPTS)
     known = {path.resolve() for path in choices.values()}
     files = sorted(PROMPTS_DIR.iterdir()) if PROMPTS_DIR.is_dir() else []
@@ -68,7 +67,7 @@ def prompt_choices() -> dict[str, Path]:
 
 
 class Runs:
-    """Läufe seit dem Start: im Speicher für den Verlauf, auf der Platte als JSONL und Prompt-Texte."""
+    """Runs since start: in memory for the history, on disk as JSONL and prompt texts."""
 
     def __init__(self, runs_dir: Path):
         self.dir = runs_dir
@@ -80,7 +79,7 @@ class Runs:
         target = self.dir / "prompts" / f"{sha}.txt"
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            # newline="": Text byte-genau ablegen, damit sha256sum der Datei den Namen ergibt
+            # newline="": store the text byte-exact, so that sha256sum of the file gives the name
             target.write_text(text, encoding="utf-8", newline="")
 
     def add(self, record: dict) -> dict:
@@ -94,7 +93,7 @@ class Runs:
 
 
 def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> FastAPI:
-    """App mit fester Konfiguration (test/config.json, Token aufgelöst; bleibt im Backend)."""
+    """App with fixed configuration (test/config.json, token resolved; stays in the backend)."""
     app = FastAPI(title="d2g Playground", docs_url=None, redoc_url=None, openapi_url=None)
     base_url = config["de2generator_endpoint"].rstrip("/")
     ui_url = f"{base_url}/ui"
@@ -104,7 +103,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
-        """Nur Aufrufe an 127.0.0.1/localhost (gegen DNS-Rebinding) und von dieser Seite (Origin)."""
+        """Only calls to 127.0.0.1/localhost (against DNS rebinding) and from this page (Origin)."""
         origin = request.headers.get("origin")
         if request.headers.get("host") not in hosts or (origin is not None and origin not in origins):
             return JSONResponse({"detail": "nur lokal erlaubt"}, status_code=403)
@@ -116,7 +115,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
 
     @app.get("/api/config")
     def settings():
-        """Was der Browser braucht; Token und Gateway-Adresse gehören nicht dazu."""
+        """What the browser needs; token and gateway address are not part of it."""
         return {
             "models": list(dc.MODELS),
             "default_model": dc.DEFAULT_MODEL,
@@ -129,7 +128,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
 
     @app.get("/api/prompt")
     def prompt(name: str):
-        path = prompt_choices().get(name)  # nur Dateien aus der Liste, keine freien Pfade
+        path = prompt_choices().get(name)  # only files from the list, no free paths
         if path is None:
             raise HTTPException(404, "unbekannter Prompt")
         try:
@@ -140,7 +139,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
 
     @app.get("/api/status")
     def status():
-        """Nur die Liveness-Prüfung /health von de²generator: ohne Token, ohne LLM."""
+        """Only the liveness check /health of de²generator: without token, without LLM."""
         try:
             with httpx.Client(timeout=STATUS_TIMEOUT_SECONDS, trust_env=False) as client:
                 running = client.get(f"{base_url}/health").status_code == 200
@@ -155,7 +154,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
     @app.post("/api/ask")
     def ask(body: AskBody):
         model, question = body.model.strip(), body.question.strip()
-        system_prompt = body.prompt_text.strip()  # gesendet wird strip() wie bei der CLI
+        system_prompt = body.prompt_text.strip()  # strip() is sent, as with the CLI
         path = prompt_choices().get(body.prompt_name)
         if not model or len(model.split()) > 1:
             raise HTTPException(400, "Modell fehlt oder enthält Leerzeichen")
@@ -169,7 +168,7 @@ def create_app(config: dict, runs_dir: Path = RUNS_DIR, port: int = PORT) -> Fas
         try:
             file_sha = dc.prompt_sha(dc.read_prompt_file(path))
         except dc.PromptError:
-            file_sha = ""  # Datei nicht lesbar: der Lauf zählt als geändert
+            file_sha = ""  # file not readable: the run counts as changed
         runs.store_prompt(sha, body.prompt_text)
         result = dc.send_question(config, model, system_prompt, question, agent_name=AGENT_NAME)
         info = dc.attempt_info(result["ui"])
@@ -212,10 +211,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")  # Sonderzeichen dürfen die Ausgabe nicht abbrechen
+            stream.reconfigure(errors="replace")  # special characters must not abort the output
     args = parse_args(argv)
     try:
-        config = cm.load_cli_config(cm.CLI_CONFIG)  # löst den Token-Verweis {{VAR}} wie die CLI auf
+        config = cm.load_cli_config(cm.CLI_CONFIG)  # resolves the token reference {{VAR}} like the CLI
     except (OSError, ValueError) as exc:
         print(f"Fehler: test/config.json: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -228,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
           f"Läufe: {dc.shown_path(RUNS_DIR)}/", flush=True)
     if args.open:
         threading.Timer(1.5, webbrowser.open, (url,)).start()
-    # access_log=False: die Statusabfrage alle 5 s würde das Terminal füllen
+    # access_log=False: the status query every 5 s would fill the terminal
     uvicorn.run(create_app(config, port=args.port), host=HOST, port=args.port, access_log=False)
     return EXIT_OK
 

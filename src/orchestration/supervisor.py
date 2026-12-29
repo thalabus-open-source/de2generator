@@ -1043,7 +1043,7 @@ class GenerationSupervisor:
         )
         session.token_count = state.start_tokens + state.token_count
         session.input_tokens += state.prompt_tokens
-        # Cachetreffer über alle Versuche summieren, passend zu input_tokens.
+        # Sum the cache hits over all attempts, matching input_tokens.
         if state.cached_tokens is not None:
             session.cached_input_tokens = (
                 (session.cached_input_tokens or 0) + state.cached_tokens

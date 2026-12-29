@@ -1,21 +1,21 @@
-r"""Wahrheit des Gateway-Mikrobenchmarks (tools/eval/GATEWAY_BENCH.md, eingefroren 2026-12-14).
+r"""Truth of the gateway micro benchmark (tools/eval/GATEWAY_BENCH.md, frozen 2026-12-14).
 
-Erzeugt die 858 Streams der Fallfamilien F1–F14 und berechnet für jeden die erwartete Behandlung
-mit einem eigenen Referenzmodell der Regeln aus tools/PROTOCOL.md §11 und §11.13 (V2.1):
-Erkennung (§2, Q1), Blöcke und Blockende (§11.2, Q6–Q10, Q20), IDs und Cache (§11.3, Q3, Q4,
-Q18), <DEP> (§11.7), Grenzen (§11.3, §11.8, Q5, Q16), Ergebnisse (§11.5, §3), Folgeanfragen
+Generates the 858 streams of the case families F1–F14 and computes for each the expected handling
+with a reference model of its own of the rules from tools/PROTOCOL.md §11 and §11.13 (V2.1):
+recognition (§2, Q1), blocks and block end (§11.2, Q6–Q10, Q20), IDs and cache (§11.3, Q3, Q4,
+Q18), <DEP> (§11.7), limits (§11.3, §11.8, Q5, Q16), results (§11.5, §3), follow-up requests
 (§11.1, §11.6, Q11–Q13).
 
-Version 2 (2026-12-21): jeder Fall läuft zusätzlich im Modus v2.2 (Schalter INSTANTRAG_DEP,
-§12: Verweise <DEP:n>, Nummern, Abhängigkeitsgraph, Elemente mit dep), dazu die Familie F15. Die
-Streams des Modus v2.1 sind byte-gleich zu Version 1.
+Version 2 (2026-12-21): every case also runs in mode v2.2 (switch INSTANTRAG_DEP, §12:
+references <DEP:n>, numbers, dependency graph, elements with dep), plus the family F15. The
+streams of mode v2.1 are byte-identical to version 1.
 
-Absichtlich importiert dieses Modul nichts aus src/: Die Wahrheit soll aus dem Protokoll kommen,
-nicht aus dem geprüften Code. Es rechnet selbst, dezimal wie §3.
+On purpose this module imports nothing from src/: the truth is to come from the protocol, not
+from the code under test. It computes itself, decimal as in §3.
 
-Aufruf im Repo-Root:
-    .venv\Scripts\python.exe tools\eval\gateway_truth.py            (schreibt results/gateway_truth.jsonl)
-    .venv\Scripts\python.exe tools\eval\gateway_truth.py --summary  (nur Zählung je Familie)
+Call in the repo root:
+    .venv\Scripts\python.exe tools\eval\gateway_truth.py            (writes results/gateway_truth.jsonl)
+    .venv\Scripts\python.exe tools\eval\gateway_truth.py --summary  (only the count per family)
 """
 
 import argparse
@@ -32,42 +32,42 @@ from typing import Optional
 SEED = 20261214
 SYS = "You are a careful assistant. Use the tools when you need them."
 HOLD = "One moment, please. Retrieving the required information."
-HOLD_NORM = "onemomentpleaseretrievingtherequiredinformation"     # Q8: ohne Groß/klein, Satzzeichen, Leerraum
+HOLD_NORM = "onemomentpleaseretrievingtherequiredinformation"     # Q8: ignoring case, punctuation, white space
 TOOLS = ("MUL", "ADD", "RAG", "SUB", "DIV")
 RESERVED = ("SUB", "DIV")
 REQUIRED = {"MUL": ("x1", "x2"), "ADD": ("x1", "x2"), "SUB": ("x1", "x2"), "DIV": ("x1", "x2"),
             "RAG": ("domain", "query")}
 DEP = "<DEP>"
 MAX_NEW = 4                                         # §11.3, Q16
-FORCED = "<RESULTS"                                 # Q10: nur genau so
-MASK = "…"                                          # Fehlertexte sind informativ (Q2)
+FORCED = "<RESULTS"                                 # Q10: only exactly like this
+MASK = "…"                                          # error texts are informative (Q2)
 RAG_SOURCE, RAG_TEXT = "fiction/S-bench/B-1", "Bob lives with Jane at 14 Willow Lane."
 DEFAULTS = {"resume": "continue", "block_window": 200, "content_call": "restart", "parallel": 1,
             "max_rounds": 4}
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 TRUTH_FILE = RESULTS_DIR / "gateway_truth.jsonl"
 
-# Call-Versuch (Q1): "<" + Werkzeugname + Leerraum oder "/" ... "/>"; im Innern kein "<" oder ">"
-# außer dem vollständigen Wert <DEP>
+# Call attempt (Q1): "<" + tool name + white space or "/" ... "/>"; no "<" or ">" inside
+# except the complete value <DEP>
 TAG_RE = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)(?=[\s/])((?:[^<>]|<DEP>)*?)/>")
 WELL_FORMED = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]*|<DEP>)")*\s*')
 ATTRIBUTE = re.compile(r'([a-z][a-z0-9_]*)="([^"<>]*|<DEP>)"')
 PLACEHOLDER_VALUE = re.compile(r"[\s.…]*")
-BARE_BODY = re.compile(r"[\s.…]*")                    # Q1-Ergänzung: <RAG/>, <RAG …/>, <ADD .../>
+BARE_BODY = re.compile(r"[\s.…]*")                    # addition to Q1: <RAG/>, <RAG …/>, <ADD .../>
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")             # §2 Zahlen, Q18
 INCOMPLETE_TAIL = re.compile(r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<DEP>)*|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")  # Q6
-# Modus v2.2 (§12.2): Werte dürfen spitze Klammern enthalten; Verweis = vollständiger Wert <DEP:n>
+# Mode v2.2 (§12.2): values may contain angle brackets; reference = complete value <DEP:n>
 TAG_V22 = re.compile(r"<(MUL|ADD|RAG|SUB|DIV)\b((?:[^<>]|<[^<>]*>)*?)/>")
 WELL_FORMED_V22 = re.compile(r'(?:\s+[a-z][a-z0-9_]*="(?:[^"<>]|<[^<>"]*>)*")*\s*')
 ATTRIBUTE_V22 = re.compile(r'([a-z][a-z0-9_]*)="((?:[^"<>]|<[^<>"]*>)*)"')
 INCOMPLETE_TAIL_V22 = re.compile(
     r"(?:<(?:MUL|ADD|RAG|SUB|DIV)(?:[^<>]|<[^<>]*>)*(?:<[^<>]*)?|<(?:M|MU|A|AD|R|RA|S|SU|D|DI)?)$")
 REFERENCE = re.compile(r"<DEP:([1-9][0-9]*)>")
-OLD_REFERENCE = re.compile(r"<DEP-[1-9][0-9]*>")                 # frühere Schreibweise, jetzt dep_syntax
+OLD_REFERENCE = re.compile(r"<DEP-[1-9][0-9]*>")                 # earlier spelling, now dep_syntax
 MAX_NEW_V22 = 8                                      # §12.4, D8
 
 
-# --- Zahlen und Elemente (§3, §5) ----------------------------------------------------------------
+# --- Numbers and elements (§3, §5) ----------------------------------------------------------------
 
 
 def format_number(value: Decimal) -> str:
@@ -78,7 +78,7 @@ def format_number(value: Decimal) -> str:
 
 
 def compute(name: str, arguments: dict) -> dict:
-    """MUL/ADD wie der Tool-Dienst (§8): genau x1 und x2, Zahlen nach §2, dezimal."""
+    """MUL/ADD like the tool service (§8): exactly x1 and x2, numbers as in §2, decimal."""
     for argument in ("x1", "x2"):
         if argument not in arguments:
             return {"error": "invalid_arguments", "message": f"missing argument {argument}"}
@@ -108,17 +108,17 @@ def results_line(elements: list) -> str:
 
 
 def mask_errors(text: str) -> str:
-    """Fehlertexte vor dem Vergleich ausblenden (Q2: nur der Code ist verbindlich)."""
+    """Hide error texts before the comparison (Q2: only the code is binding)."""
     return re.sub(r'(<([A-Z]+) id="[^"]*" error="[^"]*">)[^<]*(</\2>)', rf"\g<1>{MASK}\g<3>", text)
 
 
 def with_call_id(element: str, number: int) -> str:
-    """§12.5: ADD/MUL tragen die Nummer ihres Aufrufs als id (kein dep); RAG behält die eigene id."""
+    """§12.5: ADD/MUL carry the number of their call as id (no dep); RAG keeps its own id."""
     return re.sub(r'^<(ADD|MUL) id="[^"]*"', lambda m: f'<{m.group(1)} id="{number}"', element, count=1)
 
 
 def value_kind(value: str) -> str:
-    """§12.2: plain, reference (<DEP:id>), old (<DEP> oder <DEP-n>, D10) oder invalid (andere spitze Klammern, D13)."""
+    """§12.2: plain, reference (<DEP:id>), old (<DEP> or <DEP-n>, D10) or invalid (other angle brackets, D13)."""
     if value == DEP or OLD_REFERENCE.fullmatch(value):
         return "old"
     if REFERENCE.fullmatch(value):
@@ -167,7 +167,7 @@ def classify(channel: str, match: re.Match, base: int = 0, mode: str = "v2.1") -
 
 
 def identity(name: str, args: dict) -> tuple:
-    """Q18: Rechenwerkzeuge über den Zahlwert, RAG über den Text der Argumente."""
+    """Q18: calculation tools by the numeric value, RAG by the text of the arguments."""
     if name in ("ADD", "MUL", "SUB", "DIV"):
         items = []
         for key, value in sorted(args.items()):
@@ -176,7 +176,7 @@ def identity(name: str, args: dict) -> tuple:
     return (name, tuple(sorted(args.items())))
 
 
-# --- Block im Stream (§11.2, Q6–Q10, Q19, Q20) -------------------------------------------------------
+# --- Block in the stream (§11.2, Q6–Q10, Q19, Q20) -------------------------------------------------------
 
 
 @dataclass
@@ -189,7 +189,7 @@ class StreamResult:
 
 
 def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") -> StreamResult:
-    """Ein Upstream-Stream Zeichen für Zeichen: Blockbildung und Blockende über die Zeichenfolge (Q7)."""
+    """One upstream stream character by character: block building and block end over the character sequence (Q7)."""
     tag_re, incomplete = (TAG_V22, INCOMPLETE_TAIL_V22) if mode == "v2.2" else (TAG_RE, INCOMPLETE_TAIL)
     texts = {"reasoning": "", "content": ""}
     scan = {"reasoning": 0, "content": 0}
@@ -200,12 +200,12 @@ def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") ->
         for char in text:
             texts[channel] += char
             own = texts[channel]
-            # Erwähnung: "<RESULTS" genau so, ohne offenen Block (Q10, §11.11)
+            # Mention: "<RESULTS" exactly like this, without an open block (Q10, §11.11)
             if own.endswith(FORCED) and block is None:
                 mentions += 1
             if closed:
                 continue
-            # 1. ein Tag wurde vollständig
+            # 1. a tag was completed
             if own.endswith("/>"):
                 while True:
                     match = tag_re.search(own, scan[channel])
@@ -216,7 +216,7 @@ def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") ->
                     if found.kind in ("placeholder", "bare"):        # §11.3, Q1: Ereignis instantrag_placeholder
                         placeholders.append(found.raw)
                         if found.kind == "bare":
-                            references.append(found.raw)             # nie ausgeführt, kein Block
+                            references.append(found.raw)             # never executed, no block
                         continue
                     if found.kind == "reference":
                         references.append(found.raw)
@@ -224,7 +224,7 @@ def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") ->
                     if block is None:
                         block = {"channel": channel, "calls": [found], "last_end": found.end, "reason": ""}
                     elif channel == block["channel"]:
-                        block["calls"].append(found)           # Q20: auch Wiederholungen
+                        block["calls"].append(found)           # Q20: repetitions too
                         block["last_end"] = found.end
                     if window == 0:
                         block["reason"] = "window"
@@ -233,7 +233,7 @@ def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") ->
                 continue
             if block["reason"]:
                 break
-            # 2. Blockende, das früheste Ereignis zählt
+            # 2. block end, the earliest event counts
             after = texts[block["channel"]][block["last_end"]:]
             if channel == block["channel"] and FORCED in after:
                 block["reason"] = "forged"
@@ -252,7 +252,7 @@ def run_stream(segments: list, window: int, closed: bool, mode: str = "v2.1") ->
     return StreamResult(texts, block, placeholders, references, mentions)
 
 
-# --- Referenzmodell einer Client-Anfrage --------------------------------------------------------------
+# --- Reference model of a client request --------------------------------------------------------------
 
 
 @dataclass
@@ -265,23 +265,23 @@ class Entry:
 
 
 class Request:
-    """Zustand einer Client-Anfrage: Ergebnisse, IDs, Cache, Runden (§11.3, §11.5, §11.8)."""
+    """State of a client request: results, IDs, cache, rounds (§11.3, §11.5, §11.8)."""
 
     def __init__(self, spec: dict) -> None:
         self.spec = spec
         self.variant = spec["variant"]
         self.mode = self.variant.get("dep", "v2.1")
         self.dep_counters = {"arith": 0, "rag": 0}
-        self.dep_list: list = []                 # je Nummer ein Element (§12.5), in Vergabereihenfolge
-        self.dep_by_number: dict = {}            # (Zähler, Nummer) -> ok, value, roots
+        self.dep_list: list = []                 # one element per number (§12.5), in order of assignment
+        self.dep_by_number: dict = {}            # (counter, number) -> ok, value, roots
         self.last_dependencies: list = []
         self.entries: list = []
         self.cache: dict = {}
         self.counters: dict = {}
         self.rounds = 0
         self.closed = False
-        self.prefix: Optional[str] = None       # Assistant-Text der letzten Fortsetzung
-        self.prefix_content = False             # Antworttext im Präfix (Q11)
+        self.prefix: Optional[str] = None       # assistant text of the last continuation
+        self.prefix_content = False             # answer text in the prefix (Q11)
         self.had_restart = False
         self.expect = {"blocks": [], "executions": [], "neutral": [], "cached": [], "errors": [],
                        "negatives": list(spec.get("negatives", [])), "placeholders": [], "mentions": 0,
@@ -293,18 +293,18 @@ class Request:
         return f"{name.lower()}-{self.counters[name]}"
 
     def _tool_answer(self, name: str, args: dict) -> dict:
-        """Was der Fake-Tool-Dienst für diesen Aufruf liefert (tool_fake des Falls)."""
+        """What the fake tool service delivers for this call (tool_fake of the case)."""
         for override in self.spec.get("tool_fake", {}).get("overrides", []):
             if override["name"] == name and override["arguments"] == args:
                 return override
         return {"mode": "compute"}
 
     def plan_block(self, calls: list) -> list:
-        """IDs, Cache, <DEP>, Grenzen für einen Block; Rückgabe: Elemente der Runde in Textreihenfolge."""
+        """IDs, cache, <DEP>, limits for a block; returns: elements of the round in text order."""
         if self.mode == "v2.2":
             return self.plan_block_v22(calls)
         limit = self.rounds >= self.variant["max_rounds"]
-        # Neue Aufrufe für die <DEP>-Bedingung (Q4: ein <DEP>-Aufruf zählt vor dem Einsetzen als neu)
+        # New calls for the <DEP> condition (Q4: a <DEP> call counts as new before substitution)
         new_keys = set()
         for found in calls:
             if found.kind != "call" or DEP in found.args.values():
@@ -325,7 +325,7 @@ class Request:
                         args = {k: (self.entries[0].number if v == DEP else v) for k, v in args.items()}
                 if not code:
                     key = identity(found.name, args)
-                    if key in planned:                               # derselbe Aufruf im Block: eine ID
+                    if key in planned:                               # same call within the block: one ID
                         entry = planned[key]
                     elif key in self.cache:                          # Cache-Treffer (§11.3, Q4)
                         entry = self.cache[key]
@@ -358,7 +358,7 @@ class Request:
         return line
 
     def _dep(self, found: Found, args: dict, new_count: int) -> str:
-        """§11.7 in der Fassung von 12f2797; leer = einsetzen."""
+        """§11.7 in the version of 12f2797; empty = substitute."""
         if found.name == "RAG":
             return "invalid_arguments"
         if not self.entries:
@@ -369,10 +369,10 @@ class Request:
         return ""
 
     def _execute(self, name: str, tool_id: str, args: dict) -> Entry:
-        """Ein Aufruf mit gültiger Form: geht an den Tool-Dienst (§8, §11.4)."""
+        """A call of valid form: goes to the tool service (§8, §11.4)."""
         if name in ("ADD", "MUL"):
             answer = compute(name, args)
-            if "error" in answer:                    # fachlicher Fehler aus den Argumenten
+            if "error" in answer:                    # domain error from the arguments
                 self.expect["neutral"].append({"name": name, "arguments": args})
                 self.expect["errors"].append({"id": tool_id, "name": name, "code": answer["error"]})
                 return Entry(tool_id, name, error_element(name, tool_id, answer["error"]), None, False)
@@ -390,7 +390,7 @@ class Request:
                 return Entry(tool_id, name, f'<RAG id="{tool_id}" source="{RAG_SOURCE}">{RAG_TEXT}</RAG>', None, True)
             value = compute(name, args)["value"]
             return Entry(tool_id, name, value_element(name, tool_id, value), value, True)
-        if mode == "error_json":                     # Q15: message unverändert
+        if mode == "error_json":                     # Q15: message unchanged
             error = {"id": tool_id, "name": name, "code": fake["code"]}
             if fake.get("check_message"):
                 error["message"] = fake["message"]
@@ -409,7 +409,7 @@ class Request:
 
     @staticmethod
     def _syntax_v22(found: Found, args: dict) -> Optional[str]:
-        """Fehler der Schreibweise, in der Reihenfolge von §12.9 Folgerung 5."""
+        """Errors of the spelling, in the order of §12.9 consequence 5."""
         if found.kind == "invalid_tag":
             return "invalid_tag"
         if found.name in RESERVED:
@@ -424,7 +424,7 @@ class Request:
         return None
 
     def plan_block_v22(self, calls: list) -> list:
-        """§12.3–12.6: Nummern, Identität nach dem Einsetzen, Fehler, Graph; Elemente mit dep."""
+        """§12.3–12.6: numbers, identity after substitution, errors, graph; elements with dep."""
         limit = self.rounds >= self.variant["max_rounds"]
         items, here, owners, fresh = [], {}, {}, 0
         for found in calls:
@@ -442,7 +442,7 @@ class Request:
             syntax = self._syntax_v22(found, args)
             forward, failed = False, []
             if syntax is None:
-                if any(n >= number for n in refs):                          # D3: nur frühere Nummern
+                if any(n >= number for n in refs):                          # D3: only earlier numbers
                     forward = True
                 else:
                     for n in refs:
@@ -464,9 +464,9 @@ class Request:
                 arguments = self._set_in(args, item["values"])
                 key = identity(found.name, arguments)
                 item["args"], item["key"] = arguments, key
-                if key in owners:                                           # derselbe Aufruf im Block
+                if key in owners:                                           # same call within the block
                     item["kind"], item["source"], item["id"] = "dup", owners[key], items[owners[key]]["id"]
-                elif key in self.cache:                                     # früheres Ergebnis (D2)
+                elif key in self.cache:                                     # earlier result (D2)
                     entry = self.cache[key]
                     item.update(kind="cached", id=entry.tool_id, element=entry.element, value=entry.number)
             if not item["kind"]:
@@ -491,8 +491,8 @@ class Request:
                     owners[item["key"]] = len(items)
             here[(counter, number)] = len(items)
             items.append(item)
-        # Auswertung in Textreihenfolge; ein Aufruf mit Verweis in den Block entscheidet seine Identität
-        # nach den Werten (§12.4, Folgerung 3): früherer Aufruf mit gleichem Schlüssel gewinnt
+        # Evaluation in text order; a call with a reference into the block decides its identity
+        # by the values (§12.4, consequence 3): an earlier call with the same key wins
         outcomes: list = [None] * len(items)
         runtime: dict = {}
         new_cache: dict = {}
@@ -502,7 +502,7 @@ class Request:
                 outcomes[index] = self._settle_v22(items, index, owners, runtime, new_cache, outcome_of)
             return outcomes[index]
 
-        for index in range(len(items)):          # Textreihenfolge; spätere Owner bei Bedarf vorher
+        for index in range(len(items)):          # text order; later owners first if needed
             outcome_of(index)
         line, dependencies = [], []
         for item, outcome in zip(items, outcomes):
@@ -526,8 +526,9 @@ class Request:
         return result
 
     def _repeat(self, source: dict, name: str, shown_id: str) -> dict:
-        """Ein Aufruf, der einem früheren im Block gleicht: gleiches Ergebnis. Ein Fehler erscheint unter
-        der id des Wiederholers noch einmal als Fehlerelement (§12.5)."""
+        """A call that equals an earlier one in the block: same result. An error appears once more
+        as an error element under the id of the repeating call (§12.5).
+        """
         if not source["ok"]:
             self.expect["errors"].append({"id": shown_id, "name": name, "code": source["status"]})
         return dict(source)
@@ -536,7 +537,7 @@ class Request:
                     outcome_of) -> dict:
         item = items[index]
         name = item["found"].name
-        shown_id = str(item["number"]) if name in ("ADD", "MUL") else item["id"]   # id im Fehlerelement (§12.5)
+        shown_id = str(item["number"]) if name in ("ADD", "MUL") else item["id"]   # id in the error element (§12.5)
         if item["kind"] == "error":
             self.expect["errors"].append({"id": shown_id, "name": name, "code": item["code"]})
             return {"id": item["id"], "element": error_element(name, item["id"], item["code"]), "value": None,
@@ -583,7 +584,7 @@ class Request:
                 "roots": [] if entry.success else [(item["number"], code)], "status": code}
 
     def next_request(self, result: StreamResult, line: list) -> dict:
-        """Folgeanfrage nach einer Runde (§11.1 Nr. 3, §11.5, §11.6, Q11–Q13)."""
+        """Follow-up request after a round (§11.1 no. 3, §11.5, §11.6, Q11–Q13)."""
         block, variant = result.block, self.variant
         client = self.spec["request"]["messages"]
         restart = variant["resume"] == "restart" or (block["channel"] == "content" and variant["content_call"] == "restart")
@@ -632,7 +633,7 @@ class Request:
             line = self.plan_block(block["calls"])
             self.rounds += 1
             if self.rounds > self.variant["max_rounds"]:
-                self.closed = True                                    # §11.8: danach kein Schnitt
+                self.closed = True                                    # §11.8: no cut after that
             entry = {"upstream": index, "round": self.rounds, "channel": block["channel"],
                      "calls": [found.raw for found in block["calls"]],
                      "cut_at": block["last_end"], "reason": block["reason"]}
@@ -643,7 +644,7 @@ class Request:
         raise ValueError(f"{self.spec['stream_id']}: das Skript endet mit einem Block")
 
 
-# --- Fälle -----------------------------------------------------------------------------------------
+# --- Cases -----------------------------------------------------------------------------------------
 
 
 FILLER_SENTENCES = (
@@ -655,7 +656,7 @@ FILLER_SENTENCES = (
 
 
 def filler(length: int, salt: int = 0) -> str:
-    """Abwechslungsreicher Fließtext genau dieser Länge, ohne spitze Klammern."""
+    """Varied running text of exactly this length, without angle brackets."""
     text, index = " ", salt
     while len(text) < length + 1:
         text += FILLER_SENTENCES[index % len(FILLER_SENTENCES)] + " "
@@ -686,7 +687,7 @@ RAG_BOB = '<RAG domain="fiction" query="where does Bob live"/>'
 
 
 def think(reasoning: str, then: str = HOLD) -> dict:
-    """Ein Stream mit Reasoning und danach Antworttext (nativ)."""
+    """A stream with reasoning and then answer text (native)."""
     return stream(seg("reasoning", reasoning), seg("content", then))
 
 
@@ -735,7 +736,7 @@ def family_f2_window() -> list:
     def single(gap: int, salt: int) -> list:
         first = think("I must obtain " + ADD12 + filler(gap, salt) + ADD45 + "\nDone.")
         later = think("Now I must obtain " + ADD45 + "\nDone.")
-        return [first, later, final()] if gap >= 200 else [first, final()]   # B schon im ersten Block
+        return [first, later, final()] if gap >= 200 else [first, final()]   # B already in the first block
     return [
         Case("F2.13", "F2", q, single(150, 1)),
         Case("F2.14", "F2", q, single(199, 2)),
@@ -782,7 +783,7 @@ F5_VARIANTS = (
     ("F5.5", '<ADD x1=". . ." x2="2"/>'), ("F5.6", '<MUL x1="3" x2="…"/>'),
     ("F5.7", '<RAG domain="" query="where"/>'),
     ("F5.8", '<RAG domain="fiction" book_series_id="S-x" book_id="..." query="where"/>'),
-    # Q1-Ergänzung 2026-12-14: Werkzeugname ohne Attribute oder nur mit Auslassungszeichen
+    # Addition to Q1 2026-12-14: tool name without attributes or with ellipsis only
     ("F5.9", "<RAG/>"), ("F5.10", "<RAG …/>"), ("F5.11", "<ADD/>"), ("F5.12", "<ADD .../>"),
     ("F5.13", "<MUL/>"), ("F5.14", "<MUL …/>"),
 )
@@ -882,7 +883,7 @@ def family_f10(case_id: str, content_call: str, resume: str) -> Case:
 
 
 def family_f11(case_id: str) -> tuple:
-    """Rückgabe: (Fall, Fenster)."""
+    """Returns: (case, window)."""
     q = "What is (1 + 2) * (4 + 5)?"
     dep = lambda x1, x2, name="MUL": f'<{name} x1="{x1}" x2="{x2}"/>'  # noqa: E731
     scripts = {
@@ -911,7 +912,7 @@ def family_f11(case_id: str) -> tuple:
 
 
 def family_f12(case_id: str) -> tuple:
-    """Rückgabe: (Fall, MAX_ROUNDS)."""
+    """Returns: (case, MAX_ROUNDS)."""
     q = "What is the sum of all numbers?"
     adds = [tag("ADD", a, a + 1) for a in (1, 4, 6, 8, 10, 12)]
     late = final("Done.", reasoning=f"I still want {tag('ADD', 6, 6)} but I answer now.")
@@ -967,11 +968,11 @@ def family_f14(case_id: str) -> Case:
 
 PROD_A, PROD_B = '<MUL x1="10" x2="12"/>', '<MUL x1="7" x2="9"/>'
 REF_SUM = '<ADD x1="<DEP:1>" x2="<DEP:2>"/>'
-WORKING = "Let me compute that."                     # kein Wartesatz: in v2.1 bleibt <DEP:n> Fließtext
+WORKING = "Let me compute that."                     # not a holding sentence: in v2.1 <DEP:n> stays running text
 
 
 def family_f15(case_id: str) -> tuple:
-    """F15 Dependency-Verweise (Version 2, §12); Rückgabe: (Fall, Fenster)."""
+    """F15 dependency references (version 2, §12); returns: (case, window)."""
     q = "What is (10 * 12) + (7 * 9)?"
     work = lambda text: think(text, WORKING)  # noqa: E731
     outer = '<MUL x1="<DEP:3>" x2="3"/>'
@@ -1014,7 +1015,7 @@ def family_f15(case_id: str) -> tuple:
     return Case(case_id, "F15", q, upstream, tool_fake=fake), window
 
 
-# --- Varianten und Deltas -----------------------------------------------------------------------------
+# --- Variants and deltas -----------------------------------------------------------------------------
 
 
 CHUNKS4 = ("fix1", "fix3", "fix7", "rnd")
@@ -1058,7 +1059,7 @@ def wire_deltas(stream_spec: dict, chunking: dict, rng: random.Random, continued
                 pieces = chunk(segment["text"], kind, rng)
             deltas += [{"field": fieldname, "text": piece} for piece in pieces if piece]
         return deltas
-    # inline: alles im Antwortfeld, Reasoning zwischen <think> und </think> (Q19)
+    # inline: everything in the answer field, reasoning between <think> and </think> (Q19)
     reasoning = "".join(s["text"] for s in stream_spec["segments"] if s["channel"] == "reasoning")
     content = "".join(s["text"] for s in stream_spec["segments"] if s["channel"] == "content")
     split = stream_spec.get("think_split") or []
@@ -1079,7 +1080,7 @@ def make_spec(case: Case, chunking: dict, *, resume: str = "continue", block_win
     variant = {"chunking": chunking["name"], "resume": resume, "block_window": block_window,
                "content_call": content_call, "parallel": parallel, "max_rounds": max_rounds}
     mode = ""
-    if dep == "v2.2":                    # Version 2: nur v2.2 trägt den Schalter, v2.1 bleibt wie Version 1
+    if dep == "v2.2":                    # version 2: only v2.2 carries the switch, v2.1 stays like version 1
         variant["dep"], mode = "v2.2", "-v22"
     group = f"{case.case}{label}-{resume}-w{block_window}-{content_call}-p{parallel}-r{max_rounds}{mode}"
     stream_id = (f"{case.case}{label}-{chunking['name']}-{resume}-w{block_window}-{content_call}-p{parallel}"
@@ -1104,8 +1105,9 @@ def copy_case(case: Case) -> Case:
 
 
 def generate() -> list:
-    """Version 2: erst alle Streams des Modus v2.1 wie in Version 1, dann dieselben im Modus v2.2,
-    dann F15 in beiden Modi."""
+    """Version 2: first all streams of mode v2.1 as in version 1, then the same in mode v2.2,
+    then F15 in both modes.
+    """
     recipes: list = []
     add = lambda case, chunking, **kw: recipes.append((case, chunking, kw))  # noqa: E731
     named = {name: {"name": name, "kind": name} for name in CHUNKS4}

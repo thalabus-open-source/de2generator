@@ -1,15 +1,15 @@
-r"""Gateway-Mikrobenchmark (tools/eval/GATEWAY_BENCH.md, eingefroren 2026-12-14): Lauf und Auswertung.
+r"""Gateway micro benchmark (tools/eval/GATEWAY_BENCH.md, frozen 2026-12-14): run and evaluation.
 
-Treibt die Streams aus gateway_truth.py durch den echten de²generator im Prozess: App
-(create_app), Supervisor und echter Stream-Client (SSE, Trennung am <think>). Das LLM-Backend
-und der Tool-Dienst sind ein httpx.MockTransport (Muster: Fixture ``chain`` in
-src/test/test_trace.py). Jeder echte HTTP-Transport ist gesperrt; erreicht eine Anfrage ihn, bricht
-die Bench ab. Keine LLM-Anfrage, kein Netz, kein Tool-Dienst auf 8357.
+Drives the streams from gateway_truth.py through the real de²generator in process: app
+(create_app), supervisor and real stream client (SSE, split at <think>). The LLM backend and
+the tool service are an httpx.MockTransport (pattern: fixture ``chain`` in
+src/test/test_trace.py). Every real HTTP transport is blocked; if a request reaches it, the
+bench aborts. No LLM request, no network, no tool service on 8357.
 
-Vergleich je Stream mit ``expect`` (Metriken aus Abschnitt 5 der Spezifikation), Ausgabe CSV und
-Tabelle unter tools/eval/results/ (nicht versioniert). Code unter src/ wird nicht verändert.
+Comparison per stream with ``expect`` (metrics from section 5 of the specification), output as CSV
+and table under tools/eval/results/ (not versioned). Code under src/ is not changed.
 
-Aufruf im Repo-Root:
+Call in the repo root:
     .venv\Scripts\python.exe tools\eval\gateway_bench.py
     .venv\Scripts\python.exe tools\eval\gateway_bench.py --families F1 F7 --limit 20
 """
@@ -50,7 +50,7 @@ METRICS = (
 ERROR_ELEMENT = re.compile(r'<([A-Z]+) id="([^"]+)" error="([^"]+)">([^<]*)</\1>')
 
 
-# --- Sperre für echte Transporte ------------------------------------------------------------------
+# --- Block for real transports ------------------------------------------------------------------
 
 
 class RealTransportBlocked(RuntimeError):
@@ -58,7 +58,7 @@ class RealTransportBlocked(RuntimeError):
 
 
 class Guard:
-    """Sperrt httpx.HTTPTransport und httpx.AsyncHTTPTransport; merkt sich jeden Versuch."""
+    """Blocks httpx.HTTPTransport and httpx.AsyncHTTPTransport; remembers every attempt."""
 
     def __init__(self) -> None:
         self.tripped: list = []
@@ -82,11 +82,11 @@ class Guard:
             yield self
 
 
-# --- Fake-Backend und Fake-Tool-Dienst ------------------------------------------------------------------
+# --- Fake backend and fake tool service ------------------------------------------------------------------
 
 
 class Fake:
-    """LLM-Backend (SSE aus den Deltas der Wahrheit) und Tool-Dienst (/add, /mul, /rag) eines Streams."""
+    """LLM backend (SSE from the deltas of the truth) and tool service (/add, /mul, /rag) of a stream."""
 
     def __init__(self) -> None:
         self.spec: dict = {}
@@ -155,7 +155,7 @@ class Fake:
 
 
 def open_think(body: dict) -> bool:
-    """Fortsetzung, deren Präfix im offenen Think endet: ein Inline-Backend schreibt dann kein <think>."""
+    """Continuation whose prefix ends in the open think: an inline backend then writes no <think>."""
     messages = body.get("messages") or []
     if not messages or messages[-1].get("role") != "assistant":
         return False
@@ -167,7 +167,7 @@ def open_think(body: dict) -> bool:
 
 
 class InertSemantic:
-    """Fortschrittsprüfung ohne Wirkung (wie in den Ende-zu-Ende-Tests)."""
+    """Progress check without effect (as in the end-to-end tests)."""
 
     rollback_triggered = False
     rollback_local_idx = None
@@ -190,7 +190,7 @@ ENV = {"INSTANTRAG_RESUME": "continue", "INSTANTRAG_PREFILL": "think_content", "
 
 @contextlib.contextmanager
 def bench_environment(fake: Fake, guard: Guard, workdir: Path):
-    """App im Prozess, alle Verbindungen über den Fake, Trace in workdir/logs."""
+    """App in process, all connections through the fake, trace in workdir/logs."""
     sys.path.insert(0, str(ROOT / "src"))
     import api.stats as stats_module
     import instantrag.instantrag as instantrag_module
@@ -219,7 +219,7 @@ def bench_environment(fake: Fake, guard: Guard, workdir: Path):
         yield TestClient(create_app())
 
 
-# --- ein Stream -------------------------------------------------------------------------------------------
+# --- one stream -------------------------------------------------------------------------------------------
 
 
 class LogCapture(logging.Handler):
@@ -233,13 +233,13 @@ class LogCapture(logging.Handler):
 
 
 def run_stream(client, fake: Fake, spec: dict, workdir: Path) -> dict:
-    """Eine Client-Anfrage; Rückgabe: Beobachtungen."""
+    """One client request; returns: observations."""
     variant = spec["variant"]
     os.environ["INSTANTRAG_MAX_ROUNDS"] = str(variant["max_rounds"])
     fake.reset(spec)
     switches = {"resume": variant["resume"], "content_call": variant["content_call"],
                 "block_window": variant["block_window"], "parallel": variant["parallel"]}
-    if "dep" in variant:                 # Version 2: nur Streams des Modus v2.2 setzen den Schalter
+    if "dep" in variant:                 # version 2: only streams of the mode v2.2 set the switch
         switches["dep"] = variant["dep"]
     body = {"model": "bench-model", "max_tokens": 2048, "messages": spec["request"]["messages"],
             "de2generator": {"model_endpoint": ENDPOINT, "agent_name": "gateway-bench", "instantrag": switches}}
@@ -254,7 +254,7 @@ def run_stream(client, fake: Fake, spec: dict, workdir: Path) -> dict:
             payload = response.json()
         except ValueError:
             failure = "Antwort ist kein JSON"
-    except Exception as exc:  # noqa: BLE001 - ein Absturz ist ein Messergebnis
+    except Exception as exc:  # noqa: BLE001 - a crash is a measurement result
         failure = f"{type(exc).__name__}: {str(exc)[:160]}"
     finally:
         logging.getLogger().removeHandler(capture)
@@ -313,7 +313,7 @@ def multiset_hits(expected: list, observed: list) -> int:
 
 
 def evaluate(spec: dict, obs: dict) -> tuple:
-    """Metriken eines Streams als {Name: (k, n)} und die Abweichungen."""
+    """Metrics of a stream as {name: (k, n)} and the deviations."""
     expect, events = spec["expect"], obs["events"]
     of = lambda kind: [e for e in events if e.get("event") == kind]  # noqa: E731
     metrics: dict = {}
@@ -358,7 +358,7 @@ def evaluate(spec: dict, obs: dict) -> tuple:
             notes.append(f"Phantomblock in Stream {upstream}: {[(g.get('reason'), g.get('calls')) for g in got]}")
     metrics["bloecke"] = (correct, len(expected_blocks) + phantoms)
 
-    # 3. Ausführung
+    # 3. Execution
     requests = [{"id": e.get("id"), "name": e.get("name"), "arguments": e.get("arguments")} for e in of("tool_request")]
     neutral = [json.dumps(item, sort_keys=True) for item in expect["neutral"]]
     pool_trace = Counter(json.dumps(item, sort_keys=True) for item in requests)
@@ -393,7 +393,7 @@ def evaluate(spec: dict, obs: dict) -> tuple:
             notes.append("Reihenfolge bei PARALLEL=0 weicht ab")
     metrics["ausfuehrung"] = (k, total)
 
-    # 4. Präfix-Integrität
+    # 4. Prefix integrity
     expected_next = expect["next_requests"]
     observed_next = obs["llm_requests"][1:]
     intact = 0
@@ -416,7 +416,7 @@ def evaluate(spec: dict, obs: dict) -> tuple:
         notes.append(f"{surplus} überzählige Anfrage(n) ans Modell")
     metrics["praefix"] = (intact, len(expected_next) + surplus)
 
-    # 5. Fälschung
+    # 5. Forgery
     forged_expected = [b for b in expect["blocks"] if b["reason"] == "forged"]
     if forged_expected:
         seen = sum(1 for b in forged_expected
@@ -450,7 +450,7 @@ def evaluate(spec: dict, obs: dict) -> tuple:
         notes.append(f"überzähliges Fehlerelement {tool_id}: {observed_errors[tool_id][1]}")
     metrics["fehler"] = (right, len(expect["errors"]) + len(surplus_errors))
 
-    # 7. Absturzfreiheit und Antwort/Runden
+    # 7. No crashes, and answer/rounds
     alive = obs["status"] == 200 and obs["payload"] is not None and not obs["failure"] and obs["seconds"] < STREAM_LIMIT_S
     metrics["absturzfrei"] = (int(alive), 1)
     if not alive:
@@ -534,7 +534,7 @@ def describe_difference(want: list, got: list) -> str:
 
 
 def signature(obs: dict) -> str:
-    """Beobachtungen ohne Zeiten, für die Chunking-Invarianz."""
+    """Observations without times, for chunking invariance."""
     tools = sorted(json.dumps(c, sort_keys=True) for c in obs["tool_calls"])
     requests = [[{"role": m.get("role"), "content": gt.mask_errors(str(m.get("content")))} for m in body.get("messages") or []]
                 for body in obs["llm_requests"]]
@@ -545,7 +545,7 @@ def signature(obs: dict) -> str:
     return json.dumps([tools, requests, answer, blocks], sort_keys=True)
 
 
-# --- Statistik und Bericht --------------------------------------------------------------------------------
+# --- Statistics and report --------------------------------------------------------------------------------
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple:
@@ -619,12 +619,12 @@ def _mode_tables(rows: list, groups: dict, mode: str) -> list:
     return lines
 
 
-# --- Lauf --------------------------------------------------------------------------------------------------
+# --- Run ---------------------------------------------------------------------------------------------------
 
 
 def run(specs: list, out_dir: Path, *, say: Callable[[str], None] = print,
         fake: Optional[Fake] = None) -> tuple:
-    """Alle Streams; Rückgabe (Exit-Code, Zeilen). 3 = Abbruch, weil ein echter Transport erreicht wurde."""
+    """All streams; returns (exit code, rows). 3 = abort because a real transport was reached."""
     fake = fake or Fake()
     guard = Guard()
     rows, signatures = [], {}
@@ -693,7 +693,7 @@ def main(argv: Optional[list] = None) -> int:
         specs = [s for s in specs if s["family"] in args.families]
     if args.limit:
         specs = specs[:args.limit]
-    logging.disable(logging.WARNING)       # das Protokoll des Servers nicht auf die Konsole
+    logging.disable(logging.WARNING)       # keep the server's log off the console
     try:
         with open(os.devnull, "w", encoding="utf-8") as sink, contextlib.redirect_stdout(sink):
             result = run(specs, gt.RESULTS_DIR, say=lambda text: print(text, file=sys.stderr))

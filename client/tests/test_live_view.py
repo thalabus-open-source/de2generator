@@ -1,4 +1,4 @@
-"""Tests der Live-Anzeige (client/live_view.py) mit Fake-Stream, ohne echte Anfragen."""
+"""Tests of the live display (client/live_view.py) with a fake stream, without real requests."""
 
 import io
 import sys
@@ -15,7 +15,7 @@ from tools import service  # noqa: E402
 
 
 def chunked(*rounds):
-    """Fake-Stream: je Runde eine Liste von (reasoning, content)-Stücken."""
+    """Fake stream: per round a list of (reasoning, content) pieces."""
     requests = []
 
     def stream(messages):
@@ -64,13 +64,13 @@ def test_rounds_tag_results_prefix_and_answer():
     ]
     positions = [text.index(part) for part in order]
     assert positions == sorted(positions)
-    # Tag genau einmal, Rest hinter dem Aufruf verworfen, Präfix nicht erneut gezeigt
+    # tag exactly once, rest behind the call discarded, prefix not shown again
     assert text.count('<MUL x1="3" x2="4"/>') == 1
     assert "tail after the call" not in text
     assert text.count("Need the product.") == 1
     assert view.answer_shown and err == ""
     assert "\x1b" not in text
-    # Der Präfix ging trotzdem an das Modell
+    # The prefix still went to the model
     assert requests[1][-1]["content"].endswith('Need the product. <MUL id="mul-1"/>')
 
 
@@ -79,7 +79,7 @@ def test_colors_when_enabled():
     assert "\x1b[90mthink \x1b[0m" in text
     assert '\x1b[1;33m<MUL x1="2" x2="2"/>\x1b[0m' in text
     assert "\x1b[1;36m── Runde 1/6 ──\x1b[0m" in text
-    assert "Four." in text and "\x1b[mFour." not in text  # Antwort ohne Farbcode
+    assert "Four." in text and "\x1b[mFour." not in text  # answer without colour code
 
 
 def test_correction_is_marked_and_hold_is_no_answer():
@@ -92,7 +92,7 @@ def test_correction_is_marked_and_hold_is_no_answer():
     assert "‼ Wartesatz ohne Tool-Aufruf – Korrekturhinweis gesendet (1/2)" in text
     assert f"» gesendet (Korrekturhinweis): {CORRECTION_HINT}" in text
     assert text.index("‼ Wartesatz") < text.index("── Runde 2/6 ──") < text.index("» gesendet (Korrekturhinweis)")
-    assert "Präfix mitgeschickt" not in text.split("── Runde 3/6 ──")[0]  # Korrekturrunde ohne Präfix
+    assert "Präfix mitgeschickt" not in text.split("── Runde 3/6 ──")[0]  # correction round without prefix
     assert requests[1][-1] == {"role": "user", "content": CORRECTION_HINT}
     assert view.answer_shown
 
@@ -115,19 +115,19 @@ def test_leading_blank_lines_and_empty_channels_are_skipped():
     _, _, text, _, _ = run([("Plan.", ""), ("", "\n\n"), ("", "  Twelve.")])
     assert "· Antwort\nTwelve." in text
     _, _, text, _, _ = run([("", "\n"), ('<MUL x1="1" x2="2"/>', "")], [("x", "Done.")])
-    assert text.count("· Antwort") == 1  # Runde 1 hatte nur Leerraum: keine Beschriftung
+    assert text.count("· Antwort") == 1  # round 1 had only whitespace: no label
 
 
 def test_hold_back_only_while_a_tag_is_possible():
     out = io.StringIO()
     view = LiveView(out, io.StringIO())
     view.handle("reasoning", "a < b and <")
-    assert out.getvalue().endswith("a < b and ")  # mögliches Tag-Ende zurückgehalten
+    assert out.getvalue().endswith("a < b and ")  # possible tag end held back
     view.handle("reasoning", 'RAG domain="fiction"')
     assert "RAG" not in out.getvalue()
-    view.handle("reasoning", " x" * 250)  # zu lang für einen Aufruf: wird ausgegeben
+    view.handle("reasoning", " x" * 250)  # too long for a call: is printed
     assert 'RAG domain="fiction"' in out.getvalue()
-    view.handle("reasoning", ' see <MUL id="mul-1"/> ok')  # Verweis ist kein Aufruf
+    view.handle("reasoning", ' see <MUL id="mul-1"/> ok')  # a reference is not a call
     assert '<MUL id="mul-1"/> ok' in out.getvalue()
     view.handle("reasoning", " tail <")
     view.finish()

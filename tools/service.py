@@ -1,7 +1,7 @@
-r"""Tool-Dienst nach tools/PROTOCOL.md, Abschnitt 8.
+r"""Tool service following tools/PROTOCOL.md, section 8.
 
-Zustandsloser REST-Dienst für den Modus „tools“ des Chat-Clients. Er kennt keine IDs und
-kein XML; das Element für <RESULTS> baut der Client.
+Stateless REST service for the mode "tools" of the chat client. It knows no IDs and no XML;
+the element for <RESULTS> is built by the client.
 
     POST /mul   {"x1": "3", "x2": "4"}   -> {"value": "12"}
     POST /add   {"x1": "2", "x2": "3"}   -> {"value": "5"}
@@ -9,21 +9,22 @@ kein XML; das Element für <RESULTS> baut der Client.
                 -> {"sections": [{"source": "fiction/S-.../B-...", "text": "..."}]}
     GET  /health                         -> {"status": "ok"}
 
-Fachliche Fehler kommen mit HTTP 200 als {"error": "<code>", "message": "..."}.
-Gerechnet wird dezimal, damit 0.1 + 0.2 genau 0.3 ergibt.
+Domain errors come with HTTP 200 as {"error": "<code>", "message": "..."}.
+Arithmetic is decimal, so that 0.1 + 0.2 is exactly 0.3.
 
-Messhilfe (tools/PROTOCOL.md 11.4): TOOL_DELAY_MS (Standard 0) verzögert jede Antwort von
-/mul, /add und /rag um so viele Millisekunden, um langsame Werkzeuge kontrolliert
-nachzubilden. Der Wert wird je Anfrage gelesen; ungültige oder negative Werte gelten als 0.
+Measurement aid (tools/PROTOCOL.md 11.4): TOOL_DELAY_MS (default 0) delays every response of
+/mul, /add and /rag by that many milliseconds, to imitate slow tools in a controlled way. The
+value is read per request; invalid or negative values count as 0.
 
-Start (im Repo-Root, nur an 127.0.0.1:8357):
+Start (in the repo root, only on 127.0.0.1:8357):
     .venv\Scripts\python.exe -m tools.service
 
-Einhängen der RAG-Funktion: set_rag_handler(funktion). Die Funktion bekommt die Attribute
-des Aufrufs als dict und gibt das Antwort-dict zurück, also {"sections": [...]} oder
-{"error": ..., "message": ...}. Ausnahmen bildet der Dienst auf "tool_unavailable" ab.
-Beim Start hängt der Dienst die Mini-RAG aus tools/rag ein (Index vorher bauen:
-python -m tools.rag.build_index); ohne Start, etwa im TestClient, bleibt der Platzhalter.
+Plugging in the RAG function: set_rag_handler(function). The function gets the attributes of
+the call as a dict and returns the response dict, i.e. {"sections": [...]} or
+{"error": ..., "message": ...}. The service maps exceptions to "tool_unavailable".
+At startup the service plugs in the mini RAG from tools/rag (build the index first:
+python -m tools.rag.build_index); without a startup, for example in the TestClient, the
+placeholder stays.
 """
 
 import asyncio
@@ -38,9 +39,9 @@ from fastapi import FastAPI, Request
 HOST = "127.0.0.1"
 PORT = 8357
 
-# Zahlen nach Protokoll: optionales Minus, Ziffern, optional Punkt mit Nachkommastellen.
+# Numbers as in the protocol: optional minus, digits, optional point with decimal places.
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
-MAX_NUMBER_CHARS = 100  # Schutz vor riesigen Eingaben; das Ergebnis bleibt exakt
+MAX_NUMBER_CHARS = 100  # protects against huge inputs; the result stays exact
 ARITHMETIC_ARGS = ("x1", "x2")
 DELAY_ENV = "TOOL_DELAY_MS"
 
@@ -49,14 +50,14 @@ _rag_handler: RagHandler | None = None
 
 
 def set_rag_handler(handler: RagHandler | None) -> None:
-    """Hängt die RAG-Funktion ein (None entfernt sie wieder)."""
+    """Plugs in the RAG function (None removes it again)."""
     global _rag_handler
     _rag_handler = handler
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Beim Start die Mini-RAG einhängen und Index samt Embedding-Modell vorladen."""
+    """At startup plug in the mini RAG and preload the index and the embedding model."""
     from tools.rag import handle_request, warm_up
 
     set_rag_handler(handle_request)
@@ -74,7 +75,7 @@ app = FastAPI(
 
 
 def tool_delay_ms() -> int:
-    """Künstliche Verzögerung je Antwort in ms aus TOOL_DELAY_MS; ungültig oder negativ = 0."""
+    """Artificial delay per response in ms from TOOL_DELAY_MS; invalid or negative = 0."""
     try:
         return max(0, int(os.environ.get(DELAY_ENV, "0").strip() or "0"))
     except ValueError:
@@ -82,7 +83,7 @@ def tool_delay_ms() -> int:
 
 
 async def tool_delay() -> None:
-    """Wartet TOOL_DELAY_MS, ohne andere Anfragen zu blockieren (gleichzeitige Aufrufe messbar)."""
+    """Waits TOOL_DELAY_MS without blocking other requests (parallel calls can be measured)."""
     delay = tool_delay_ms()
     if delay:
         await asyncio.sleep(delay / 1000)
@@ -93,16 +94,16 @@ def error(code: str, message: str) -> dict:
 
 
 def parse_number(name: str, value: object) -> Decimal | dict:
-    """Wandelt einen Argumentwert in Decimal oder liefert ein Fehler-dict."""
+    """Converts an argument value to Decimal or returns an error dict."""
     if not isinstance(value, str) or len(value) > MAX_NUMBER_CHARS or not NUMBER_RE.fullmatch(value):
         return error("invalid_arguments", f"{name} is not a number")
     return Decimal(value)
 
 
 def format_number(value: Decimal) -> str:
-    """Ganze Zahlen ohne Nachkommastellen, sonst Punkt ohne überflüssige Nullen, nie Exponent."""
+    """Integers without decimal places, otherwise a point without superfluous zeros, never an exponent."""
     if value == 0:
-        return "0"  # auch -0 und 0.00
+        return "0"  # also -0 and 0.00
     text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
@@ -110,7 +111,7 @@ def format_number(value: Decimal) -> str:
 
 
 def arithmetic_args(payload: object) -> tuple[Decimal, Decimal] | dict:
-    """Prüft auf genau x1 und x2 und liefert beide Zahlen oder ein Fehler-dict."""
+    """Checks for exactly x1 and x2 and returns both numbers or an error dict."""
     if not isinstance(payload, dict):
         return error("invalid_arguments", "body must be a JSON object")
     for name in ARITHMETIC_ARGS:
@@ -129,7 +130,7 @@ def arithmetic_args(payload: object) -> tuple[Decimal, Decimal] | dict:
 
 
 def compute(operation: str, payload: object) -> dict:
-    """Rechnet MUL oder ADD exakt; die Genauigkeit reicht für alle zulässigen Eingaben."""
+    """Computes MUL or ADD exactly; the precision is enough for all permitted inputs."""
     args = arithmetic_args(payload)
     if isinstance(args, dict):
         return args
@@ -144,7 +145,7 @@ def compute(operation: str, payload: object) -> dict:
 
 
 async def read_json(request: Request) -> object:
-    """JSON-Body oder None; ein kaputter Body ist ein fachlicher Fehler, kein HTTP-Fehler."""
+    """JSON body or None; a broken body is a domain error, not an HTTP error."""
     try:
         return await request.json()
     except ValueError:
@@ -179,14 +180,14 @@ async def rag(request: Request) -> dict:
         return error("invalid_arguments", "body must be a JSON object")
     try:
         return handler(payload)
-    except Exception:  # noqa: BLE001 - interner Fehler wird nach Protokoll gemeldet
+    except Exception:  # noqa: BLE001 - internal errors are reported as the protocol says
         return error("tool_unavailable", "internal error in rag")
 
 
 def main() -> None:
     import uvicorn
 
-    # Fest an localhost: der Dienst hat keine Authentifizierung.
+    # Fixed to localhost: the service has no authentication.
     uvicorn.run(app, host=HOST, port=PORT)
 
 

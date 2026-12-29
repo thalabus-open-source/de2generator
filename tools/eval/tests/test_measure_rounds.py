@@ -1,4 +1,4 @@
-"""measure_rounds: Plan, Auswertung eines Traces und Abbruchregeln – ohne LLM, ohne Netz."""
+"""measure_rounds: plan, evaluation of a trace and abort rules – without an LLM, without a network."""
 
 import csv
 import json
@@ -119,7 +119,7 @@ def test_table_counts_violated_and_aborted_runs_apart(tmp_path):
     line = next(l for l in mr.table([good, violated, aborted]).splitlines() if l.startswith("| P1-"))
     assert line.startswith("| P1-continue-w200 | 1 | 1 | 1 | 1/1 |"), line
     assert "| 1.5 |" in line, "der verletzte Lauf (99 s) geht nicht in den Median ein"
-    # Abgebrochener Lauf wie am 14.12.: bleibt in der CSV, die neu gebaute Tabelle wertet ihn nicht aus
+    # Aborted run as on 14.12.: stays in the CSV, the rebuilt table does not evaluate it
     csv_path = tmp_path / "run.csv"
     output = mr.Output("run", tmp_path)
     output.add(aborted)
@@ -129,22 +129,23 @@ def test_table_counts_violated_and_aborted_runs_apart(tmp_path):
     assert csv_path.read_text(encoding="utf-8") == before, "die CSV bleibt unverändert"
 
 
-# --- Auswertung: forged, protokolltreu, Wartesatz + Antwort ------------------------------------
+# --- Evaluation: forged, protokolltreu, holding sentence + answer -----------------------------------
 
 QUESTION = "What is (12 + 7) * (3 + 5)?"
 HOLD = "One moment, please. Retrieving the required information."
 
 
 def call(name, x1, x2, value="tool"):
-    """(geschriebener Tag, Name, Argumente nach <DEP>, Tool-Wert); value None = lokaler Fehler."""
+    """(written tag, name, arguments after <DEP>, tool value); value None = local error."""
     if value == "tool":
         value = int(x1) + int(x2) if name == "ADD" else int(x1) * int(x2)
     return f'<{name} x1="{x1}" x2="{x2}"/>', name, {"x1": str(x1), "x2": str(x2)}, value
 
 
 def rounds_trace(rounds, answer="(12 + 7) * (3 + 5) = 19 * 8 = 152", forged=(), request_id="r2"):
-    """Trace der Frage (12 + 7) * (3 + 5); rounds = [(Kanal, [call(...), ...]), ...] in der Reihenfolge
-    der echten Ereignisse: tool_request, tool_response, tool_batch, instantrag_block."""
+    """Trace of the question (12 + 7) * (3 + 5); rounds = [(channel, [call(...), ...]), ...] in the order
+    of the real events: tool_request, tool_response, tool_batch, instantrag_block.
+    """
     events = [{"event": "client_request", "ms": 0.1, "body": {"messages": [{"role": "user", "content": QUESTION}]}}]
     for number, (channel, calls) in enumerate(rounds, 1):
         ids = [f"{name.lower()}-{number}{index}" for index, (_, name, _, _) in enumerate(calls)]
@@ -180,18 +181,18 @@ def test_a_faithful_run_and_forged_only_when_cut():
 
 
 @pytest.mark.parametrize("rounds, deviations", [
-    # Lauf 10: Summen selbst gerechnet, nur MUL, im Content
+    # Run 10: computed the sums itself, only MUL, in the content
     ([("content", [call("MUL", 19, 8)])], "Call im Content|MUL ohne ADD|ADD fehlt"),
-    # Lauf 13 mit der alten Regel: zweimal die zweite Summe eingesetzt
+    # Run 13 with the old rule: substituted the second sum twice
     ([("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),
       ("reasoning", [(DEP_DEP, "MUL", {"x1": "8", "x2": "8"}, 64)])], "falsche Operanden|DEP"),
-    # dasselbe mit der neuen Regel: Fehler-Element, dann die Zahlen aus RESULTS
+    # the same with the new rule: error element, then the numbers from RESULTS
     ([("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),
       ("reasoning", [(DEP_DEP, "MUL", {}, None)]), ("reasoning", [call("MUL", 19, 8)])], "DEP|Tool-Fehler"),
-    # Lauf 9: MUL mit eigener Summe und falschem zweiten Faktor, danach nur ein ADD
+    # Run 9: MUL with its own sum and a wrong second factor, then only one ADD
     ([("reasoning", [call("MUL", 19, 3)]), ("reasoning", [call("MUL", 19, 8)]),
       ("reasoning", [call("ADD", 12, 7)])], "MUL ohne ADD|falsche Operanden|ADD fehlt"),
-    # ADD und MUL im selben Block: die Summen fehlen noch
+    # ADD and MUL in the same block: the sums are still missing
     ([("reasoning", [call("ADD", 12, 7), call("ADD", 3, 5), call("MUL", 19, 8)])], "MUL ohne ADD"),
     ([("reasoning", [call("ADD", 12, 6), call("ADD", 3, 5)]), ("reasoning", [call("MUL", 18, 8)])],
      "falsche Operanden|ADD fehlt"),
@@ -223,7 +224,7 @@ def test_hold_sentence_with_the_answer_is_not_clean():
 
 
 def test_table_rebuilds_the_evaluation_from_the_traces_and_keeps_the_csv(tmp_path):
-    """Ältere CSV (wie 14.12. 10:37) ohne die neuen Spalten, forged zählte auch Erwähnungen."""
+    """Older CSV (like 14.12. 10:37) without the new columns, forged counted mentions too."""
     old_fields = [f for f in mr.FIELDS if f not in ("wartesatz_und_antwort", "protokolltreu", "abweichungen",
                                                     "results_erwaehnt")]
     lauf_13 = [("reasoning", [call("ADD", 12, 7)]), ("reasoning", [call("ADD", 3, 5)]),

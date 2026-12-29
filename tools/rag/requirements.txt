@@ -1,3 +1,3 @@
-# Abhängigkeiten der Mini-RAG (zusätzlich zu requirements.txt im Repo-Root)
-chromadb>=1.5,<2   # bringt onnxruntime und tokenizers für das lokale Embedding mit
+# Dependencies of the mini RAG (in addition to requirements.txt in the repo root)
+chromadb>=1.5,<2   # brings onnxruntime and tokenizers for the local embedding
 pytest>=8

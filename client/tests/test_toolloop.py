@@ -1,6 +1,6 @@
-"""Tests der Tool-Schleife (client/toolloop.py) mit Fake-Stream und Fake-Tool-Dienst.
+"""Tests of the tool loop (client/toolloop.py) with fake stream and fake tool service.
 
-Keine echten Anfragen. Aufruf im Repo-Root:
+No real requests. Call in the repo root:
     .venv\\Scripts\\python.exe -m pytest client/tests
 """
 
@@ -21,7 +21,7 @@ QUESTION = {"role": "user", "content": "What is (2 + 3) * 4?"}
 
 
 class FakeStream:
-    """Liefert je Anfrage ein vorgegebenes Skript in kleinen Stücken und protokolliert alles."""
+    """Delivers a given script per request in small pieces and logs everything."""
 
     def __init__(self, *scripts: tuple[str, str], chunk: int = 3):
         self.scripts = list(scripts)
@@ -52,7 +52,7 @@ class FakeStream:
 
 
 class FakeTools:
-    """Fake-Tool-Dienst: rechnet mit der Logik des echten Dienstes, RAG aus einer Tabelle."""
+    """Fake tool service: computes with the logic of the real service, RAG from a table."""
 
     def __init__(self, rag=None):
         self.calls: list[tuple[str, dict]] = []
@@ -123,7 +123,7 @@ def test_results_message_contains_no_calls():
     assert tl.find_call(tl.results_message(entries)["content"]) is None
 
 
-# --- Beispiele aus PROTOCOL.md ----------------------------------------------------------
+# --- Examples from PROTOCOL.md ----------------------------------------------------------
 
 
 def test_example_a_two_steps():
@@ -147,7 +147,7 @@ def test_example_a_two_steps():
         {"role": "user", "content": '<RESULTS><ADD id="add-1">5</ADD></RESULTS>'},
         {"role": "assistant", "content": '<|im_start|>Need sum. I must obtain <ADD id="add-1"/>'},
     ]
-    # Präfix nur aus dem letzten Stream (E12)
+    # Prefix only from the last stream (E12)
     assert third[2:] == [
         {"role": "user", "content": '<RESULTS><ADD id="add-1">5</ADD> <MUL id="mul-1">20</MUL></RESULTS>'},
         {"role": "assistant", "content": '<|im_start|>Sum known. and then obtain <MUL id="mul-1"/>'},
@@ -160,7 +160,7 @@ def test_stream_closed_at_first_call_and_rest_discarded():
     tools = FakeTools()
     result, _ = run(stream, tools)
     assert stream.closed[0] is True
-    assert stream.consumed[0] == len('x <MUL x1="3" x2="4"/>') // 2  # kein Stück nach dem Aufruf gelesen
+    assert stream.consumed[0] == len('x <MUL x1="3" x2="4"/>') // 2  # no piece read after the call
     assert tools.calls == [("mul", {"x1": "3", "x2": "4"})]
     assert result.answer == "12"
 
@@ -220,7 +220,7 @@ def test_ids_restart_per_question():
         assert tool_lines(events) == ["→ [mul-1] MUL(3, 4) = 12"]
 
 
-# --- Grenzen und Fehler -----------------------------------------------------------------
+# --- Limits and errors ------------------------------------------------------------------
 
 
 def test_round_limit_six_requests():
@@ -230,7 +230,7 @@ def test_round_limit_six_requests():
     result, events = run(stream, tools)
     assert result.status == "round_limit"
     assert len(stream.requests) == 6
-    assert len(tools.calls) == 5  # der Aufruf aus Anfrage 6 wird nicht mehr ausgeführt
+    assert len(tools.calls) == 5  # the call from request 6 is not executed any more
     assert any(kind == "warning" and "round_limit" in text for kind, text in events)
 
 
@@ -349,9 +349,9 @@ def test_hold_then_tag_after_correction():
     result, events = run(stream)
     assert (result.status, result.answer, result.requests, result.corrections) == ("answer", "12", 3, 1)
     assert ("correction", "→ Korrekturhinweis gesendet (1/2)") in events
-    # Korrekturanfrage: frischer Turn ohne RESULTS (noch keine) und ohne Präfix
+    # Correction request: fresh turn without RESULTS (none yet) and without prefix
     assert stream.requests[1] == [SYSTEM, QUESTION, HINT]
-    # danach normal weiter: RESULTS und Präfix, der Hinweis entfällt
+    # then on as normal: RESULTS and prefix, the hint is gone
     assert stream.requests[2] == [
         SYSTEM,
         QUESTION,
@@ -390,7 +390,7 @@ def test_hold_three_times_is_no_call_after_two_corrections():
 
 
 def test_second_correction_after_rag_like_follow_up_step():
-    # Muster aus dem Lauf 16:51: Korrektur löst den ersten Tag aus, der Folgeschritt kommt nur in Prosa.
+    # Pattern from the 16:51 run: the correction triggers the first tag, the next step comes only in prose.
     stream = FakeStream(
         ("I need to search.", HOLD),
         ('I must obtain <ADD x1="2" x2="3"/>', ""),

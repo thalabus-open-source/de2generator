@@ -1,4 +1,4 @@
-# Caches und lokale Entwürfe; Mitschnitte gehören nicht ins Repo
+# Caches and local drafts; recordings do not belong in the repo
 __pycache__/
 .pytest_cache/
 *.local.xml

@@ -1,15 +1,15 @@
-r"""Fake-Stream-Durchlauf von (1+2)*(4+5) über den echten Supervisor – ohne LLM, ohne Netz.
+r"""Fake-stream run of (1+2)*(4+5) through the real supervisor – without an LLM, without a network.
 
-Zeigt die Runden des Proxy-Modus (tools/PROTOCOL.md, Abschnitt 11) in vier Kombinationen:
-INSTANTRAG_BLOCK_WINDOW 200 (beide ADD in einem Block) oder 0 (eine Runde je Aufruf) und
-INSTANTRAG_PARALLEL 1 (gleichzeitig) oder 0 (nacheinander).
+Shows the rounds of the proxy mode (tools/PROTOCOL.md, section 11) in four combinations:
+INSTANTRAG_BLOCK_WINDOW 200 (both ADD in one block) or 0 (one round per call) and
+INSTANTRAG_PARALLEL 1 (at the same time) or 0 (one after the other).
 
-- Modell: ein geskripteter Stream (Reasoning und Antwort), wie in den Supervisor-Tests.
-- Tool-Dienst: ein Fake über HTTP (httpx.MockTransport), der jede Antwort um --delay-ms
-  verzögert, wie TOOL_DELAY_MS im echten Tool-Dienst.
-- Gemessen wird aus den Trace-Ereignissen (instantrag_block, tool_batch).
+- Model: a scripted stream (reasoning and answer), as in the supervisor tests.
+- Tool service: a fake over HTTP (httpx.MockTransport) that delays every response by
+  --delay-ms, like TOOL_DELAY_MS in the real tool service.
+- Measurements come from the trace events (instantrag_block, tool_batch).
 
-Aufruf im Repo-Root:
+Call in the repo root:
     .venv\Scripts\python.exe tools\eval\demo_rounds.py
     .venv\Scripts\python.exe tools\eval\demo_rounds.py --delay-ms 500 --show-prefix
 """
@@ -47,7 +47,7 @@ COMBINATIONS = (("200", "1"), ("200", "0"), ("0", "1"), ("0", "0"))
 
 
 def reasoning(text: str, tokens: int = 20) -> tuple:
-    """Ein Stream-Ereignis wie von stream_from_vllm: (content, reasoning, tokens, …)."""
+    """A stream event as from stream_from_vllm: (content, reasoning, tokens, …)."""
     return ("", text, tokens, tokens, {}, 25, None, [], None)
 
 
@@ -55,7 +55,7 @@ def content(text: str, tokens: int = 10, finish_reason=None) -> tuple:
     return (text, "", tokens, 0, {}, 25, None, [], finish_reason)
 
 
-# Je Fensterwert das Skript des Modells: bei 0 schreibt es den zweiten ADD erst in Runde 2
+# The model's script per window value: with 0 it writes the second ADD only in round 2
 SCRIPTS = {
     "200": [[reasoning(BLOCK1, 40), content(HOLD)],
             [reasoning(f" Both sums are known: 3 and 9. Now I must obtain {MUL_39}.", 30), content(HOLD)],
@@ -68,7 +68,7 @@ SCRIPTS = {
 
 
 class InertSemantic:
-    """Ersatz für den Semantic-Verifier: keine HTTP-Aufrufe, keine Threads."""
+    """Replacement for the semantic verifier: no HTTP calls, no threads."""
 
     rollback_triggered = False
     rollback_local_idx = None
@@ -84,7 +84,7 @@ class InertSemantic:
 
 
 class TraceRecorder:
-    """Fängt trace.event ab; andere Trace-Funktionen tun nichts."""
+    """Catches trace.event; other trace functions do nothing."""
 
     def __init__(self) -> None:
         self.events: list[tuple[str, dict]] = []
@@ -121,7 +121,7 @@ class DemoRun:
 
 
 def fake_tool_service(delay_s: float):
-    """Rechnet ADD/MUL wie der Tool-Dienst und wartet delay_s je Anfrage."""
+    """Computes ADD/MUL like the tool service and waits delay_s per request."""
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         await asyncio.sleep(delay_s)
@@ -161,7 +161,7 @@ async def run_one(window: str, parallel: str, delay_s: float) -> DemoRun:
             patch.object(execution, "trace", recorder), \
             patch.object(httpx, "AsyncClient",
                          lambda **options: real_client(transport=httpx.MockTransport(handler), **options)), \
-            contextlib.redirect_stdout(io.StringIO()):  # die Blockausgabe des Servers ausblenden
+            contextlib.redirect_stdout(io.StringIO()):  # hide the server's block output
         body = {"model": "demo-model", "max_tokens": 2048,
                 "messages": [{"role": "user", "content": QUESTION}]}
         context = parse_request(body, get_value=lambda key_path, env_var=None, default=None: default)
@@ -201,7 +201,7 @@ def report(runs: list[DemoRun], show_prefix: bool = False) -> str:
 
 @contextlib.contextmanager
 def quiet_logs():
-    """Warnungen des Servers nur im Skriptmodus ausblenden, danach die Pegel zurücksetzen."""
+    """Hide the server's warnings in script mode only, then reset the levels."""
     loggers = [logging.getLogger(name) for name in list(logging.root.manager.loggerDict)] + [logging.root]
     levels = [(logger, logger.level) for logger in loggers]
     for logger in loggers:

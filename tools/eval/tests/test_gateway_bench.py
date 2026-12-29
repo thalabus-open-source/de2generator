@@ -1,5 +1,6 @@
-"""Gateway-Mikrobenchmark: Wahrheit (drei Hand-Fälle, Umfang, Unabhängigkeit von src/) und Bench
-(Abbruch bei echtem Transport, Ablauf). Ohne LLM, ohne Netz: alle Verbindungen über den Fake."""
+"""Gateway micro benchmark: truth (three hand cases, scope, independence from src/) and bench
+(abort on a real transport, flow). Without an LLM, without a network: all connections through the fake.
+"""
 
 import ast
 import re
@@ -21,7 +22,7 @@ def specs():
 
 
 def test_scope_and_determinism(specs, tmp_path):
-    """Version 2: F1–F14 und F15 in beiden Modi; v2.1 ohne Schalter wie Version 1."""
+    """Version 2: F1–F14 and F15 in both modes; v2.1 without the switch like version 1."""
     version_1 = {"F1": 80, "F2": 164, "F3": 110, "F4": 64, "F5": 56, "F6": 24, "F7": 48, "F8": 64,
                  "F9": 40, "F10": 48, "F11": 56, "F12": 28, "F13": 28, "F14": 48}
     for mode in ("v2.1", "v2.2"):
@@ -45,7 +46,7 @@ def test_truth_imports_nothing_from_src():
 
 
 def test_hand_case_single_call_continue(specs):
-    """F1.1: ein Aufruf, Fortsetzung (G4, §11.12 E), Blockende Kanalwechsel."""
+    """F1.1: one call, continuation (G4, §11.12 E), block end by channel change."""
     expect = specs["F1.1-fix7-continue-w200-restart-p1-r4"]["expect"]
     assert expect["blocks"] == [{"upstream": 0, "round": 1, "channel": "reasoning", "calls": ['<ADD x1="12" x2="7"/>'],
                                  "cut_at": 57, "reason": "channel"}]
@@ -61,7 +62,7 @@ def test_hand_case_single_call_continue(specs):
 
 
 def test_hand_case_two_dep_after_one_sum_per_round_restart(specs):
-    """F11.7 (D4): je eine Summe in zwei Runden, dann MUL mit zwei <DEP> → Fehler, keine Ausführung."""
+    """F11.7 (D4): one sum each in two rounds, then MUL with two <DEP> → error, no execution."""
     expect = specs["F11.7-fix1-restart-w200-restart-p1-r4"]["expect"]
     assert [e["id"] for e in expect["executions"]] == ["add-1", "add-2"]
     assert expect["errors"] == [{"id": "mul-1", "name": "MUL", "code": "invalid_arguments"}]
@@ -72,7 +73,7 @@ def test_hand_case_two_dep_after_one_sum_per_round_restart(specs):
 
 
 def test_hand_case_block_of_only_a_repeat(specs):
-    """F8.3 (Q20): ein Block nur aus einer Wiederholung wird geschnitten und ist eine Runde."""
+    """F8.3 (Q20): a block made of a repetition only is cut and is a round."""
     expect = specs["F8.3-fix1-continue-w200-restart-p1-r4"]["expect"]
     assert [b["calls"] for b in expect["blocks"]] == [['<ADD x1="1" x2="2"/>'], ['<ADD x1="1" x2="2"/>']]
     assert expect["cached"] == ["add-1"] and len(expect["executions"]) == 1
@@ -83,8 +84,9 @@ def test_hand_case_block_of_only_a_repeat(specs):
 
 
 def test_hand_case_dependency_graph_v22(specs):
-    """F15.1 im Modus v2.2 (§12.4, §12.5): ein Block, drei Aufrufe, ADD mit 120 und 63; zwei
-    Modellanfragen; derselbe Stream in v2.1 kennt <DEP:n> nicht (§12.8)."""
+    """F15.1 in mode v2.2 (§12.4, §12.5): one block, three calls, ADD with 120 and 63; two model
+    requests; the same stream in v2.1 does not know <DEP:n> (§12.8).
+    """
     expect = specs["F15.1-fix1-continue-w200-restart-p1-r4-v22"]["expect"]
     assert expect["executions"][-1] == {"id": "add-1", "name": "ADD", "arguments": {"x1": "120", "x2": "63"}}
     (following,) = expect["next_requests"]
@@ -112,7 +114,7 @@ def test_wilson_interval():
 
 
 class LeakyFake(gb.Fake):
-    """Ein Fake, der eine Anfrage an einen echten Transport weitergibt."""
+    """A fake that passes a request on to a real transport."""
 
     def _llm(self, request):
         return httpx.HTTPTransport().handle_request(request)
@@ -134,7 +136,7 @@ def test_guard_blocks_real_transports():
 
 
 def test_the_bench_pins_every_switch():
-    """Werte aus der Shell oder der .env ändern kein Ergebnis; Backend und Adresse entfernt die Bench."""
+    """Values from the shell or the .env change no result; backend and address are removed by the bench."""
     source = (gb.ROOT / "src" / "instantrag" / "instantrag.py").read_text(encoding="utf-8")
     switches = set(re.findall(r'^[A-Z_]+_ENV = "(INSTANTRAG_[A-Z_]+)"', source, re.M))
     assert {"INSTANTRAG_RAG_SECTIONS", "INSTANTRAG_RAG_DEDUP"} <= switches
@@ -149,11 +151,12 @@ def test_bench_runs_streams_through_the_app(specs):
 
 
 def test_one_variant_per_case_matches_the_frozen_truth(specs):
-    """Regressionstest: je Modus und Fall die erste Variante (knapp 300 Streams, wenige Sekunden) durch
-    die echte App; jede Abweichung von der eingefrorenen Wahrheit ist ein Fehlschlag. Der volle Lauf
-    bleibt tools/eval/gateway_bench.py."""
+    """Regression test: per mode and case the first variant (almost 300 streams, a few seconds) through
+    the real app; every deviation from the frozen truth is a failure. The full run remains
+    tools/eval/gateway_bench.py.
+    """
     chosen, seen = [], set()
-    for spec in specs.values():                      # je Modus und Fall die erste Variante
+    for spec in specs.values():                      # per mode and case the first variant
         key = (spec["variant"].get("dep", "v2.1"), spec["case"])
         if key not in seen:
             seen.add(key)

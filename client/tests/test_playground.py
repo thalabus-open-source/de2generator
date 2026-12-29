@@ -1,7 +1,7 @@
-"""Tests des Playgrounds (client/playground/d2g_playground.py) ohne echte Anfragen.
+"""Tests of the playground (client/playground/d2g_playground.py) without real requests.
 
-Die App läuft im TestClient, de²generator ist ein httpx.MockTransport (Fake aus den
-Konsolen-Tests, ergänzt um /health), test/config.json eine Datei mit erfundenen Werten.
+The app runs in the TestClient, de²generator is an httpx.MockTransport (fake from the
+console tests, extended by /health), test/config.json a file with invented values.
 """
 
 import hashlib
@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / "client" / "playground"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import d2g_playground as pg  # noqa: E402
-import compare_models as cm  # noqa: E402 - d2g_console hängt tools/eval an sys.path
-import de2generator_cli as cli  # noqa: E402 - compare_models hängt test/ an sys.path
+import compare_models as cm  # noqa: E402 - d2g_console appends tools/eval to sys.path
+import de2generator_cli as cli  # noqa: E402 - compare_models appends test/ to sys.path
 from test_d2g_console import CALL, DE2_URL, ENDPOINT, KEY, QUESTION  # noqa: E402
 from test_d2g_console import FakeServer as ConsoleFake  # noqa: E402
 
@@ -27,7 +27,7 @@ PLAYGROUND = "http://127.0.0.1:8360"
 
 
 class FakeServer(ConsoleFake):
-    """Wie in den Konsolen-Tests, dazu die Liveness-Prüfung /health von de²generator."""
+    """As in the console tests, plus the liveness check /health of de²generator."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/health" and not self.refuse:
@@ -41,7 +41,7 @@ def setup(monkeypatch, tmp_path):
     config.write_text(json.dumps({"llm_endpoint": ENDPOINT, "token": "{{PG_TEST_TOKEN}}", "model": "cli-model",
                                   "de2generator": {"endpoint": DE2_URL}}), encoding="utf-8")
     monkeypatch.setattr(cm, "CLI_CONFIG", config)
-    monkeypatch.chdir(tmp_path)  # der .env-Rückgriff der CLI liest nur im Testordner
+    monkeypatch.chdir(tmp_path)  # the .env fallback of the CLI reads only in the test folder
     monkeypatch.setenv("PG_TEST_TOKEN", KEY)
     fake = FakeServer()
     real_client = httpx.Client
@@ -51,7 +51,7 @@ def setup(monkeypatch, tmp_path):
 
 
 def ask(client: TestClient, **overrides) -> httpx.Response:
-    """Frage mit P0 so, wie der Browser sie schickt (Prompt-Text aus /api/prompt)."""
+    """Question with P0 the way the browser sends it (prompt text from /api/prompt)."""
     p0 = client.get("/api/prompt", params={"name": "P0"}).json()
     body = {"model": "qwen-4.0-35b", "prompt_name": "P0", "prompt_text": p0["text"], "question": QUESTION}
     return client.post("/api/ask", json={**body, **overrides})

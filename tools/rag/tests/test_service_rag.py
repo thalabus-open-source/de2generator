@@ -1,4 +1,4 @@
-"""POST /rag über den Tool-Dienst mit eingehängter Mini-RAG (Lifespan wie beim echten Start)."""
+"""POST /rag via the tool service with the mini RAG plugged in (lifespan as on a real start)."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +12,7 @@ from tools.rag.tests.test_rag import TEST_QUESTIONS
 @pytest.fixture(scope="module")
 def client():
     build_index()
-    with TestClient(service.app) as c:  # "with" startet den Lifespan und hängt die RAG ein
+    with TestClient(service.app) as c:  # "with" starts the lifespan and plugs in the RAG
         yield c
     service.set_rag_handler(None)
 

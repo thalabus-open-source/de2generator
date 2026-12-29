@@ -1,54 +1,55 @@
-r"""S6-Messlauf: mehrere Aufrufe je Block, Fortsetzung oder Neustart (tools/PROTOCOL.md, Abschnitt 11).
+r"""S6 measurement run: several calls per block, continuation or restart (tools/PROTOCOL.md, section 11).
 
-Bedingungen (8) = Prompt P1/V2 × Form continue/restart × BLOCK_WINDOW 200/0, immer PARALLEL=1:
+Conditions (8) = prompt P1/V2 × form continue/restart × BLOCK_WINDOW 200/0, always PARALLEL=1:
     continue = resume=continue + content_call=into_think
     restart  = resume=restart  + content_call=restart
-Die Schalter gehen pro Anfrage im Feld de2generator.instantrag mit (PROTOCOL.md 11.10). Daher
-laufen alle Bedingungen in EINEM Serverlauf, in n Blöcken; jeder Block enthält alle 8 Bedingungen
-in zufälliger Reihenfolge (fester Seed). So verteilt sich die Tageslast des Gateways gleichmäßig
-auf die Bedingungen, statt eine Bedingung zu treffen.
+The switches are sent per request in the field de2generator.instantrag (PROTOCOL.md 11.10). So
+all conditions run in ONE server run, in n blocks; each block contains all 8 conditions in
+random order (fixed seed). That way the gateway's daily load spreads evenly over the
+conditions instead of hitting one condition.
 
-Fragen: (a + b) * (c + d) mit vierstelligen Zufallszahlen, eindeutig über alle Läufe und über
-frühere Läufe (results/measure_rounds_used.txt), damit der Antwort-Cache des Gateways nicht
-greift. Den Erwartungswert rechnet das Skript selbst.
+Questions: (a + b) * (c + d) with four-digit random numbers, unique over all runs and over
+earlier runs (results/measure_rounds_used.txt), so that the gateway's answer cache does not
+apply. The script computes the expected value itself.
 
-Messwerte kommen aus dem Trace der Anfrage (logs/trace/…); der Server muss daher mit --trace
-laufen. Je Lauf prüft das Skript instantrag_settings gegen die Bedingung und bricht bei einer
-Abweichung ab, ebenso bei HTTP-Fehlern, Transportfehlern oder fehlendem Trace. --max-requests
-begrenzt die LLM-Anfragen (gezählt aus den Traces); ein Lauf beginnt nur, wenn noch 4 frei sind.
+Measurements come from the trace of the request (logs/trace/…); the server therefore has to run
+with --trace. Per run the script checks instantrag_settings against the condition and aborts on
+a deviation, as well as on HTTP errors, transport errors or a missing trace. --max-requests
+limits the LLM requests (counted from the traces); a run only starts if 4 are still free.
 
-Ausgabe: eine CSV-Zeile je Lauf und eine Tabelle je Bedingung in tools/eval/results/ (nicht
-versioniert), die Tabelle auch auf der Konsole. Token und Gateway-Adresse erscheinen nirgends.
+Output: one CSV line per run and a table per condition in tools/eval/results/ (not
+versioned), the table also on the console. Token and gateway address appear nowhere.
 
-S6 ist ein PILOT (results/README.md): Die Daten dienen der Varianzschätzung und Fallzahlplanung
-und gehen nicht in die Hauptmessung ein. Jede CSV-Zeile trägt deshalb die Spalte studie
-(Standard S6-Pilot), die Tabelle einen Hinweis im Kopf; die Hauptmessung läuft mit eigenem
---studie und eigenem --seed.
+S6 is a PILOT (results/README.md): the data serve variance estimation and sample size planning
+and do not go into the main measurement. Every CSV line therefore carries the column studie
+(default S6-Pilot), the table a note in its head; the main measurement runs with its own
+--studie and its own --seed.
 
-Gültig ist ein Lauf nur in seiner Bedingung: Lehnt das Backend die Fortsetzung ab (4xx) und läuft
-die Anfrage deshalb in der Neustart-Form weiter (PROTOCOL.md 11.1), steht bedingung_verletzt=1
-in der CSV. Die Tabelle wertet nur gültige Läufe aus; verletzte und abgebrochene Läufe (Spalte
-fehler) bleiben in der CSV und werden je Bedingung getrennt gezählt. --table baut die Tabelle
-einer vorhandenen CSV neu, --conditions fährt nur einen Teil der Bedingungen.
+A run is only valid in its condition: if the backend rejects the continuation (4xx) and the
+request therefore goes on in restart form (PROTOCOL.md 11.1), the CSV says
+bedingung_verletzt=1. The table only evaluates valid runs; violated and aborted runs (column
+fehler) stay in the CSV and are counted separately per condition. --table rebuilds the table
+of an existing CSV, --conditions runs only some of the conditions.
 
-Auswertung je Lauf:
-    korrekt               die erwartete Zahl steht in der Antwort
-    wartesatz_und_antwort dazu steht der Wartesatz in der Antwort; zählt nicht als sauber korrekt
-    protokolltreu         ADD(a, b) und ADD(c, d), danach MUL mit den beiden Tool-Werten, alle
-                          Calls im Reasoning; sonst nennt abweichungen, was fehlte: Call im Content,
-                          MUL ohne ADD, falsche Operanden, DEP, Tool-Fehler, ADD fehlt, MUL fehlt,
-                          fremder Call (ein wiederholter identischer Call ist keine Abweichung)
-    forged                vom Modell geschriebenes <RESULTS bei offenem Block (geschnitten)
-    results_erwaehnt      <RESULTS ohne offenen Block (nur im Trace, kein Schnitt)
---table nimmt die Messwerte aus der CSV und leitet diese Spalten aus den Traces neu ab (ältere
-CSVs haben sie nicht, und forged zählte dort auch Erwähnungen); ohne Trace steht „?“.
+Evaluation per run:
+    korrekt               the expected number is in the answer
+    wartesatz_und_antwort the holding sentence is in the answer as well; does not count as cleanly correct
+    protokolltreu         ADD(a, b) and ADD(c, d), then MUL with the two tool values, all
+                          calls in the reasoning; otherwise abweichungen names what was missing:
+                          call in the content, MUL without ADD, wrong operands, DEP, tool error,
+                          ADD missing, MUL missing, foreign call (a repeated identical call is no
+                          deviation)
+    forged                <RESULTS written by the model while a block is open (cut)
+    results_erwaehnt      <RESULTS without an open block (only in the trace, no cut)
+--table takes the measurements from the CSV and derives these columns anew from the traces
+(older CSVs do not have them, and forged counted mentions there too); without a trace it says "?".
 
-Aufruf im Repo-Root (de²generator mit --instantrag --trace, Tool-Dienst mit TOOL_DELAY_MS=0):
+Call in the repo root (de²generator with --instantrag --trace, tool service with TOOL_DELAY_MS=0):
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --dry-run
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --model qwen-4.0-35b
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --from-traces logs\trace\2026-12-09
     .venv\Scripts\python.exe tools\eval\measure_rounds.py --conditions P1-restart-w200 V2-restart-w200
-    .venv\Scripts\python.exe tools\eval\measure_rounds.py --table tools\eval\results\<Datei>.csv
+    .venv\Scripts\python.exe tools\eval\measure_rounds.py --table tools\eval\results\<file>.csv
 """
 
 import argparse
@@ -68,7 +69,7 @@ from typing import Callable, Iterable, Optional
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "client"))
 
-import d2g_console as dc  # noqa: E402 - Request wie Konsole und Playground
+import d2g_console as dc  # noqa: E402 - request as in console and playground
 
 PROMPTS = {"P1": ROOT / "prompts" / "system_v1_neutral.xml", "V2": ROOT / "prompts" / "system_v2_multi.xml"}
 FORMS = {
@@ -83,13 +84,13 @@ DEFAULT_MAX_REQUESTS = 155
 DEFAULT_STUDY = "S6-Pilot"
 PILOT_NOTE = ("PILOT: Daten nur zur Varianzschätzung und Fallzahlplanung, gehen nicht in die "
               "Hauptmessung ein (tools/eval/results/README.md).")
-RUN_RESERVE = 4                # ein Lauf beginnt nur mit so vielen freien Anfragen
+RUN_RESERVE = 4                # a run only starts with this many free requests
 AGENT_NAME = "eval-measure-rounds"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 USED_FILE = RESULTS_DIR / "measure_rounds_used.txt"
 TRACE_ROOT = ROOT / "logs" / "trace"
 TRACE_WAIT_SECONDS = 5.0
-REPLAY_MS = 2000               # erste Antwort ohne Reasoning und schneller: Verdacht auf Cache-Replay
+REPLAY_MS = 2000               # first answer without reasoning and faster than this: suspected cache replay
 
 QUESTION_RE = re.compile(r"\(\s*(\d+)\s*\+\s*(\d+)\s*\)\s*[*×x]\s*\(\s*(\d+)\s*\+\s*(\d+)\s*\)")
 HOLD_RE = re.compile(r"one moment,?\s*please\W*\s*retrieving the required information", re.I)
@@ -97,7 +98,7 @@ FIRST_FORMS = ("initial", "instantrag", "instantrag:continue")
 ELEMENT_VALUE_RE = re.compile(r">([^<]*)</")
 DEVIATIONS = ("Call im Content", "MUL ohne ADD", "falsche Operanden", "DEP", "Tool-Fehler", "ADD fehlt",
               "MUL fehlt", "fremder Call")
-# Spalten, die --table aus dem Trace neu ableitet (die übrigen Messwerte kommen aus der CSV)
+# Columns that --table derives anew from the trace (the other measurements come from the CSV)
 EVALUATION = ("wartesatz_und_antwort", "protokolltreu", "abweichungen", "forged", "results_erwaehnt")
 
 FIELDS = [
@@ -126,7 +127,7 @@ class Condition:
         return f"{self.prompt}-{self.form}-w{self.window}"
 
     def overrides(self) -> dict:
-        """Das Objekt de2generator.instantrag dieser Bedingung."""
+        """The object de2generator.instantrag of this condition."""
         return {**FORMS[self.form], "block_window": self.window, "parallel": 1}
 
 
@@ -162,8 +163,9 @@ def new_question(rng: random.Random, taken: set) -> str:
 
 def plan_runs(n: int, seed: int, used: Iterable[str] = (),
               conditions: Iterable[Condition] = CONDITIONS) -> list[Run]:
-    """n Blöcke, je Block alle (gewählten) Bedingungen gemischt; jede Frage nur einmal, auch über
-    frühere Läufe."""
+    """n blocks, each with all (selected) conditions shuffled; every question only once, also
+    across earlier runs.
+    """
     conditions = tuple(conditions)
     rng = random.Random(seed)
     taken = set(used)
@@ -190,7 +192,7 @@ def note_used(question: str, path: Path = USED_FILE) -> None:
         handle.write(question + "\n")
 
 
-# --- Auswertung eines Traces -------------------------------------------------------------------
+# --- Evaluation of a trace --------------------------------------------------------------------
 
 
 def read_trace(path: Path) -> list[dict]:
@@ -213,13 +215,13 @@ def find_trace(request_id: str, root: Path = TRACE_ROOT, wait: float = TRACE_WAI
 
 
 def answer_numbers(answer: str) -> set:
-    """Zahlen der Antwort, Tausendertrenner (Komma, Punkt, Leerzeichen) entfernt."""
+    """Numbers of the answer, thousands separators (comma, point, space) removed."""
     joined = re.sub(r"(?<=\d)[,.   ](?=\d{3}(?!\d))", "", answer or "")
     return {int(number) for number in re.findall(r"\d+", joined)}
 
 
 def settings_problem(events: list[dict], condition: Condition) -> str:
-    """Leer, wenn instantrag_settings die Bedingung belegt; sonst der Grund."""
+    """Empty if instantrag_settings confirm the condition; otherwise the reason."""
     settings = next((e for e in events if e.get("event") == "instantrag_settings"), None)
     if settings is None:
         return "kein instantrag_settings im Trace (Server ohne --instantrag oder alter Stand?)"
@@ -258,25 +260,26 @@ def _number(text: object) -> Optional[Decimal]:
 
 
 def protocol_deviations(events: list[dict], question: str) -> Optional[list[str]]:
-    """Abweichungen vom erwarteten Ablauf für (a + b) * (c + d): ADD(a, b) und ADD(c, d), danach MUL
-    mit den beiden Tool-Werten, alle Calls im Reasoning. Leere Liste = protokolltreu; None, wenn die
-    Frage nicht dieses Muster hat.
+    """Deviations from the expected flow for (a + b) * (c + d): ADD(a, b) and ADD(c, d), then MUL
+    with the two tool values, all calls in the reasoning. Empty list = follows the protocol; None if
+    the question does not have this pattern.
 
-    Quellen: ausgeführte Calls aus tool_request (Argumente nach <DEP>), Kanal und geschriebene Tags
-    aus instantrag_block, Fehler-Elemente aus tool_response. Ein Tool-Wert gilt erst nach seiner Runde
-    (tool_batch). „MUL ohne ADD“: vor dem MUL lagen noch nicht zwei ADD-Ergebnisse vor (auch ADD und
-    MUL im selben Block); ein ADD mit falschen Operanden zählt dabei mit und steht unter „falsche
-    Operanden“. Wiederholte identische Calls (Cache-Treffer) sind keine Abweichung."""
+    Sources: executed calls from tool_request (arguments after <DEP>), channel and written tags
+    from instantrag_block, error elements from tool_response. A tool value only counts after its
+    round (tool_batch). "MUL ohne ADD": before the MUL there were not yet two ADD results (also ADD
+    and MUL in the same block); an ADD with wrong operands counts here and is listed under "falsche
+    Operanden". Repeated identical calls (cache hits) are no deviation.
+    """
     match = QUESTION_RE.search(question or "")
     if match is None:
         return None
     a, b, c, d = (Decimal(group) for group in match.groups())
     pairs = (tuple(sorted((a, b))), tuple(sorted((c, d))))
     found: set = set()
-    published: dict = {}      # erwartetes Summanden-Paar -> Tool-Wert, sobald seine Runde fertig ist
-    pending: dict = {}        # ID -> Summanden der ADD-Aufrufe der laufenden Runde
-    values: dict = {}         # ID -> Zahl aus der Tool-Antwort
-    added = 0                 # veröffentlichte ADD-Ergebnisse, auch mit falschen Operanden
+    published: dict = {}      # expected pair of summands -> tool value, once its round is done
+    pending: dict = {}        # ID -> summands of the ADD calls of the current round
+    values: dict = {}         # ID -> number from the tool response
+    added = 0                 # published ADD results, also those with wrong operands
     multiplied = False
     for event in events:
         kind = event.get("event")
@@ -324,7 +327,7 @@ def protocol_deviations(events: list[dict], question: str) -> Optional[list[str]
 
 
 def measure(events: list[dict]) -> dict:
-    """Die Messwerte eines Laufs aus seinen Trace-Ereignissen (ohne upstream_sse)."""
+    """The measurements of a run from its trace events (without upstream_sse)."""
     of = lambda kind: [e for e in events if e.get("event") == kind]  # noqa: E731
     request = (of("client_request") or [{}])[0]
     response = (of("client_response") or [{}])[-1]
@@ -363,7 +366,7 @@ def measure(events: list[dict]) -> dict:
     settings = next((e for e in events if e.get("event") == "instantrag_settings"), {})
     shown = {k: settings.get(k) for k in ("resume", "content_call", "block_window", "parallel") if k in settings}
     calls = [len(b.get("calls") or []) for b in blocks]
-    # Die Bedingung gilt nicht mehr, wenn das Backend die Fortsetzung ablehnte (4xx-Rückfall)
+    # The condition no longer holds if the backend rejected the continuation (4xx fallback)
     violation = next((str(r["fallback"]) for r in resumes
                       if str(r.get("fallback") or "").startswith("continuation rejected")), "")
     hold = bool(HOLD_RE.search(answer))
@@ -438,31 +441,32 @@ def _flag(row: dict, key: str) -> str:
 
 
 def _clean(rows: list[dict]) -> int:
-    """Sauber korrekt: richtige Zahl ohne Wartesatz in der Antwort."""
+    """Cleanly correct: right number without the holding sentence in the answer."""
     return sum(1 for row in rows if _flag(row, "korrekt") == "1" and _flag(row, "wartesatz_und_antwort") != "1")
 
 
 def _ratio(rows: list[dict], key: str) -> str:
-    """„treffer/bekannt“; Zeilen ohne Wert (kein Trace) als „?“ dahinter."""
+    """"hits/known"; lines without a value (no trace) as "?" after it."""
     known = [row for row in rows if _flag(row, key) in ("0", "1")]
     text = f"{sum(1 for row in known if _flag(row, key) == '1')}/{len(known)}"
     return text if len(known) == len(rows) else f"{text} (? {len(rows) - len(known)})"
 
 
 def _total(rows: list[dict], key: str) -> str:
-    """Summe, oder „?“, sobald einer Zeile der Wert fehlt (ältere CSV ohne Trace)."""
+    """Sum, or "?" as soon as a line lacks the value (older CSV without a trace)."""
     values = [_flag(row, key) for row in rows]
     return "?" if any(not value.isdigit() for value in values) else str(sum(int(v) for v in values))
 
 
 def counts_as_measured(row: dict) -> bool:
-    """Nur gültige Läufe: ohne Fehler (Abbruch) und ohne verletzte Bedingung."""
+    """Valid runs only: without an error (abort) and without a violated condition."""
     return not str(row.get("fehler") or "").strip() and str(row.get("bedingung_verletzt") or "0") != "1"
 
 
 def table(rows: list[dict]) -> str:
-    """Eine Zeile je Bedingung: Mediane und Summen nur über gültige Läufe; verletzte und
-    abgebrochene Läufe getrennt gezählt."""
+    """One line per condition: medians and sums only over valid runs; violated and aborted runs
+    counted separately.
+    """
     header = ("| Bedingung | n | verletzt | abgebrochen | sauber korrekt | Wartesatz + Antw. | protokolltreu "
               "| Runde 1 gebündelt | Runden | LLM-Anfr. | Recov. | Rückfälle | forged | RESULTS erwähnt "
               "| gesamt s | LLM s | Overhead s | Fenster ms | Tool-Wand ms | Deltas R | Replay? |")
@@ -490,7 +494,7 @@ def table(rows: list[dict]) -> str:
 
 
 def run_notes(rows: list[dict]) -> list[str]:
-    """Je auffälligem Lauf eine Zeile: Abbruch, verletzte Bedingung, Antwort, Abweichungen, forged."""
+    """One line per conspicuous run: abort, violated condition, answer, deviations, forged."""
     lines = []
     for row in rows:
         notes = []
@@ -513,7 +517,7 @@ def run_notes(rows: list[dict]) -> list[str]:
 
 
 class Output:
-    """CSV und Tabelle in results/, die CSV-Zeilen sofort geschrieben (ein Abbruch verliert nichts)."""
+    """CSV and table in results/, the CSV lines written at once (an abort loses nothing)."""
 
     def __init__(self, stem: str, directory: Path = RESULTS_DIR, study: str = DEFAULT_STUDY):
         directory.mkdir(parents=True, exist_ok=True)
@@ -551,9 +555,10 @@ def table_text(rows: list[dict], study: str, source: str = "") -> str:
 
 
 def reevaluate(row: dict, trace_root: Path = TRACE_ROOT) -> tuple[dict, bool]:
-    """Die Spalten aus EVALUATION einer CSV-Zeile neu ableiten, nur im Speicher: aus dem Trace der
-    Anfrage, sonst Wartesatz + Antwort aus der Antwort in der CSV. Ältere CSVs zählten unter forged
-    auch Erwähnungen; ohne Trace bleibt forged dort offen. Rückgabe: Zeile, Trace gefunden."""
+    """Derive the columns from EVALUATION of a CSV line anew, in memory only: from the trace of the
+    request, otherwise holding sentence + answer from the answer in the CSV. Older CSVs counted
+    mentions under forged too; without a trace forged stays open there. Returns: line, trace found.
+    """
     row = dict(row)
     path = find_trace(row["request_id"], trace_root, wait=0) if row.get("request_id") else None
     if path is not None:
@@ -569,8 +574,9 @@ def reevaluate(row: dict, trace_root: Path = TRACE_ROOT) -> tuple[dict, bool]:
 
 
 def retable(csv_path: Path, trace_root: Path = TRACE_ROOT) -> Path:
-    """Die Tabelle einer vorhandenen CSV neu bauen (ohne Anfragen): Messwerte aus der CSV, die
-    Auswertungsspalten neu aus den Traces (reevaluate); die CSV bleibt unverändert."""
+    """Rebuild the table of an existing CSV (without requests): measurements from the CSV, the
+    evaluation columns anew from the traces (reevaluate); the CSV stays unchanged.
+    """
     with csv_path.open(newline="", encoding="utf-8") as handle:
         evaluated = [reevaluate(row, trace_root) for row in csv.DictReader(handle)]
     rows = [row for row, _ in evaluated]
@@ -583,7 +589,7 @@ def retable(csv_path: Path, trace_root: Path = TRACE_ROOT) -> Path:
     return table_path
 
 
-# --- Lauf --------------------------------------------------------------------------------------
+# --- Run ---------------------------------------------------------------------------------------
 
 
 Sender = Callable[[Run, str], dict]
@@ -592,13 +598,13 @@ Sender = Callable[[Run, str], dict]
 def run_all(runs: list[Run], send: Sender, prompts: dict, output: Output, *, max_requests: int,
             trace_lookup: Callable[[str], Optional[Path]] = find_trace,
             remember: Callable[[str], None] = note_used, say: Callable[[str], None] = print) -> int:
-    """Führt die Läufe nacheinander aus; Rückgabe 0, oder 1 nach einem Abbruch."""
+    """Executes the runs one after the other; returns 0, or 1 after an abort."""
     used_requests = 0
     for run in runs:
         if used_requests + RUN_RESERVE > max_requests:
             say(f"Stopp vor Lauf {run.index}: {used_requests} von {max_requests} LLM-Anfragen verbraucht.")
             return 1
-        remember(run.question)  # auch ein fehlgeschlagener Versuch macht die Frage für den Cache bekannt
+        remember(run.question)  # a failed attempt also makes the question known to the cache
         result = send(run, prompts[run.condition.prompt])
         base = {"lauf": run.index, "block": run.block, "bedingung": run.condition.name,
                 "prompt": run.condition.prompt, "form": run.condition.form, "fenster": run.condition.window,
@@ -649,7 +655,7 @@ def trace_files(paths: list[str]) -> list[Path]:
 
 
 def from_traces(paths: list[str], output: Output, say: Callable[[str], None] = print) -> int:
-    """Tabelle aus vorhandenen Traces, ohne Anfragen; die Bedingung aus instantrag_settings."""
+    """Table from existing traces, without requests; the condition from instantrag_settings."""
     files = trace_files(paths)
     for number, path in enumerate(files, 1):
         events = read_trace(path)
@@ -685,7 +691,7 @@ def dry_run_text(runs: list[Run], args: argparse.Namespace) -> str:
 
 
 def selected_conditions(names: Optional[list[str]]) -> tuple[Condition, ...]:
-    """Alle Bedingungen, oder die genannten in der festen Reihenfolge; unbekannte Namen: Fehler."""
+    """All conditions, or the named ones in the fixed order; unknown names: error."""
     if not names:
         return CONDITIONS
     known = {condition.name: condition for condition in CONDITIONS}
@@ -741,7 +747,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     prompts = {name: dc.read_prompt(path)[0] for name, path in PROMPTS.items()}
     try:
         config = dc.cm.load_cli_config(dc.cm.CLI_CONFIG)
-    except Exception as exc:  # noqa: BLE001 - Konfigurationsfehler nur mit Grund melden
+    except Exception as exc:  # noqa: BLE001 - report configuration errors with the reason only
         print(f"Fehler: test/config.json: {type(exc).__name__}", file=sys.stderr)
         return 2
     problem = dc.check_config(config, args.model)

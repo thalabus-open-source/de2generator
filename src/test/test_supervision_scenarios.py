@@ -49,7 +49,7 @@ LOOP_BLOCK = (
 
 def content(text: str, tokens: int = 40, prompts: int = 25,
             cached_tokens: Optional[int] = None) -> tuple:
-    """Inhaltsereignis mit Abschluss-, Eingabe- und Cache-Tokenzaehlern."""
+    """Content event with completion, input and cache token counters."""
     return (text, "", tokens, 0, {}, prompts, cached_tokens, [], None)
 
 
@@ -74,7 +74,7 @@ def tool_fragment(index: int, call_id: Optional[str] = None, name: Optional[str]
 
 def finish(tokens: int, reasoning_tokens: int = 0, prompts: int = 25,
            cached_tokens: Optional[int] = None, reason: Optional[str] = None) -> tuple:
-    """Abschliessendes leeres Ereignis mit den exakten Backend-Zaehlern."""
+    """Closing empty event with the exact backend counters."""
     return ("", "", tokens, reasoning_tokens, {}, prompts, cached_tokens, [], reason)
 
 

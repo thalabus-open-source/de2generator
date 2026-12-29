@@ -1,61 +1,58 @@
-# CLAUDE.md – Branch dev-client-implementation
+# CLAUDE.md – branch dev-client-implementation
 
-## Projekt
-de²generator (t2b AG) ist ein OpenAI-kompatibler Proxy vor dem LLM.
-Dieser Branch ergänzt einen Client mit Tool-Schleife, einen lokalen Tool-Dienst und eine
-Mini-RAG (Bachelorarbeit).
-Modus „chat“: Client → de²generator → LiteLLM → Modell.
-Modus „tools“: Client → LiteLLM direkt; Tool-Aufrufe gehen an den Tool-Dienst,
-Protokoll in tools/PROTOCOL.md.
-Repo ist öffentlich: keine Interna, Namen, Hosts, Ausfälle oder Umgebungsdetails in
-versionierten Dateien. Arbeitsplan und Statuslog liegen im privaten Thesis-Repo unter
-notes/de2generator-plan.md. Vor jeder Arbeit lesen.
+## Project
+de²generator (t2b AG) is an OpenAI-compatible proxy in front of the LLM.
+This branch adds a client with a tool loop, a local tool service and a mini RAG (bachelor thesis).
+Mode "chat": client → de²generator → LiteLLM → model.
+Mode "tools": client → LiteLLM directly; tool calls go to the tool service,
+protocol in tools/PROTOCOL.md.
+The repo is public: no internals, names, hosts, outages or environment details in versioned files.
+Work plan and status log are in the private thesis repo under notes/de2generator-plan.md.
+Read them before any work.
 
-## Arbeitsweise
-- Zu Beginn jeder Session: git fetch; neue Commits auf origin/dev melden, nie ohne
-  Freigabe mergen.
-- Ein freigegebener Schritt pro Session: erst Plan, dann Freigabe, dann Umsetzung.
-- Fakten mit Beleg (Datei:Zeile) als [Fakt], Vermutungen als [Annahme] markieren.
-- Nicht ausgeführte Prüfungen ausdrücklich nennen.
+## Way of working
+- At the start of every session: git fetch; report new commits on origin/dev, never merge without
+  approval.
+- One approved step per session: first the plan, then approval, then implementation.
+- Mark facts with evidence (file:line) as [fact], assumptions as [assumption].
+- Name checks that were not run.
 
-## Grenzen
-- t2b-Code nur mit Freigabe ändern (alles außer neuen Dateien in client/, tools/,
-  prompts/, data/ und CLAUDE.md). Auffälligkeiten melden, nicht beheben.
-- Keine LLM-Requests ohne Freigabe. Das gilt auch für /health/upstream und
-  /v1/models gegen einen echten Endpunkt. Standard ist der Mock.
+## Limits
+- Change t2b code only with approval (everything except new files in client/, tools/,
+  prompts/, data/ and CLAUDE.md). Report anomalies, do not fix them.
+- No LLM requests without approval. That also applies to /health/upstream and
+  /v1/models against a real endpoint. The default is the mock.
 
 ## Secrets
-- Nie ausgeben oder committen; bei Funden nur Datei und Zeile nennen.
-- Keys nur in Umgebung oder .env. llm_config.json nicht öffnen.
-- In versionierten Dateien keine Werte, lokalen Pfade oder internen Hosts.
+- Never print or commit them; for findings name only file and line.
+- Keys only in the environment or .env. Do not open llm_config.json.
+- No values, local paths or internal hosts in versioned files.
 
 ## Git
-- Einziges Remote ist origin (GitHub). Nie Bitbucket anlegen oder nutzen.
-- Nur dev-client-implementation pushen, nur nach ausdrücklicher Freigabe.
-- Nie dev oder main pushen. Kein Force-Push.
-- Vor jedem Commit: git status und git diff --cached --stat prüfen; nie Config-, Key-
-  oder .env-Dateien stagen.
-- Neue Ordner bekommen eine eigene .gitignore für Index, Modelle und Mitschnitte; die
-  .gitignore von t2b bleibt unverändert.
-- Commit: Betreff im Imperativ (max. ~60 Zeichen), Leerzeile,
-  2–5 Stichpunkte, kein Co-Authored-By.
+- The only remote is origin (GitHub). Never create or use Bitbucket.
+- Push only dev-client-implementation, only after explicit approval.
+- Never push dev or main. No force push.
+- Before every commit: check git status and git diff --cached --stat; never stage config, key
+  or .env files.
+- New folders get their own .gitignore for index, models and recordings; the .gitignore of t2b
+  stays unchanged.
+- Commit: subject in the imperative (max. ~60 characters), empty line,
+  2–5 bullet points, no Co-Authored-By.
 
-## Dokumentation
-- Sprache: Doku und Code-Kommentare in unseren Ordnern (client/, tools/, prompts/, data/)
-  Deutsch. Kommentare und Docstrings in src/ (t2b-Code) Englisch, passend zum umgebenden
-  Code. Commit-Betreff englisch im Imperativ.
-- Statuslog nicht hier, sondern in notes/de2generator-plan.md im privaten Thesis-Repo:
-  JJJJ-MM-TT HH:MM (Europe/Berlin) | Schritt | Ergebnis | Commit
-- Thesis-relevante Beobachtungen als fertige Zeilen vorschlagen.
-  Die Thesis-Notizen liegen im privaten Thesis-Repo, nicht hier.
+## Documentation
+- Language: everything in English – documentation, code comments, docstrings and commit subjects.
+- No status log here, but in notes/de2generator-plan.md in the private thesis repo:
+  YYYY-MM-DD HH:MM (Europe/Berlin) | step | result | commit
+- Propose thesis-relevant observations as finished lines.
+  The thesis notes are in the private thesis repo, not here.
 
-## Technik
-- Nativ mit .venv (py -3.13), kein Docker. Start aus dem Repo-Root.
-- Server an allen Schnittstellen (DE2_HOST=0.0.0.0).
-- PYTHONUTF8=1, VLLM_BASE_URL ohne /v1 und ohne End-Slash.
-- Unter Windows Mock und Server in zwei Terminals statt debug_stack.py.
-- Abhängigkeiten der neuen Teile in tools/requirements.txt; requirements.txt bleibt unverändert.
-- Tests mit pytest in der .venv.
-- Tool-Dienst nur an 127.0.0.1:8357. Chroma-Telemetrie aus.
-- Modus „tools“: Gateway-Adresse zur Laufzeit aus config/llm_config.json, CA-Bundle bei
-  Bedarf über SSL_CERT_FILE.
+## Technical
+- Native with .venv (py -3.13), no Docker. Start from the repo root.
+- Server on all interfaces (DE2_HOST=0.0.0.0).
+- PYTHONUTF8=1, VLLM_BASE_URL without /v1 and without trailing slash.
+- On Windows run mock and server in two terminals instead of debug_stack.py.
+- Dependencies of the new parts in tools/requirements.txt; requirements.txt stays unchanged.
+- Tests with pytest in the .venv.
+- Tool service only on 127.0.0.1:8357. Chroma telemetry off.
+- Mode "tools": gateway address at runtime from config/llm_config.json, CA bundle via
+  SSL_CERT_FILE if needed.

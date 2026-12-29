@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>d2g Playground</title>
 <style>
-/* Farben wie die de²generator-UI (src/static/styles/ui.css, dunkles Thema) */
+/* Colours as in the de²generator UI (src/static/styles/ui.css, dark theme) */
 :root{--bg:#12131a;--bg-card:#1e2030;--bg-card-hdr:#24283b;--text:#cdd6f4;--text-dim:#6c7086;--border:#313244;
   --accent:#89b4fa;--ok:#a6e3a1;--err:#f38ba8;--edit:#fab387;--call:#fed7aa}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -108,7 +108,7 @@ iframe{flex:1;width:100%;border:0;background:var(--bg)}
 </main>
 <script>
 'use strict';
-// Der Browser sieht nur, was /api/config liefert: Modelle, Prompts, UI-Adresse; nie Token oder Gateway.
+// The browser sees only what /api/config delivers: models, prompts, UI address; never token or gateway.
 const FREE = '__frei__';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g,
@@ -119,7 +119,7 @@ const seconds = run => (run.duration_s != null ? `${run.duration_s.toFixed(1)} s
 
 let config = null;
 let promptName = '';
-let fileSha = '';      // SHA-256 der Prompt-Datei beim Laden
+let fileSha = '';      // SHA-256 of the prompt file when loaded
 let runs = [];
 let shownSeq = null;
 let frameLoaded = false;
@@ -127,12 +127,12 @@ let frameLoaded = false;
 async function api(path, options = {}) {
   const response = await fetch(path, options);
   let data = null;
-  try { data = await response.json(); } catch { /* keine JSON-Antwort */ }
+  try { data = await response.json(); } catch { /* no JSON response */ }
   if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`);
   return data;
 }
 
-// Gleicher SHA-256 wie im Backend (über den UTF-8-Text); 127.0.0.1 gilt als sicherer Kontext
+// Same SHA-256 as in the backend (over the UTF-8 text); 127.0.0.1 counts as a secure context
 async function sha256(text) {
   if (!window.crypto?.subtle) return '';
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -183,7 +183,7 @@ function instantragHtml(run) {
     ? `<div class="small">InstantDEP: ${esc(event.text).split('\n').join('<br>')}</div>`
     : `<div class="dim small">InstantRESULT: ${event.chars != null ? `${event.chars.toLocaleString('de-DE')} Zeichen ` : ''}eingespielt</div>`);
   if (items.length) return items.join('');
-  // Ohne UI-History ist unbekannt, ob ein Aufruf erkannt wurde
+  // Without UI history it is unknown whether a call was recognised
   return `<span class="dim">${run.ui_available ? 'kein Aufruf erkannt' : '–'}</span>`;
 }
 
@@ -248,7 +248,7 @@ async function send() {
   }
 }
 
-// Rechts erst laden, wenn de²generator antwortet (/health); danach lädt die UI selbst nach
+// Load the right side only once de²generator answers (/health); after that the UI reloads by itself
 async function checkStatus() {
   try {
     const data = await api('/api/status');

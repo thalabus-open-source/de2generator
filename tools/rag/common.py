@@ -1,9 +1,9 @@
-"""Gemeinsame Teile der Mini-RAG: Pfade, Katalog, Abschnittsbildung, Embedding, Chroma-Client.
+"""Shared parts of the mini RAG: paths, catalogue, sectioning, embedding, Chroma client.
 
-Telemetrie von Chroma ist immer aus. Das Embedding-Modell (all-MiniLM-L6-v2 als ONNX, von
-Chroma mitgeliefert) läuft lokal; beim ersten Aufruf wird es nach ``tools/rag/models/``
-geladen (per httpx). Bei einem TLS-Fehler durch einen HTTPS-Scanner hilft ``SSL_CERT_FILE``
-auf ein lokales CA-Bundle.
+Chroma's telemetry is always off. The embedding model (all-MiniLM-L6-v2 as ONNX, shipped by
+Chroma) runs locally; on the first call it is downloaded to ``tools/rag/models/`` (via
+httpx). For a TLS error caused by an HTTPS scanner, ``SSL_CERT_FILE`` pointing to a local CA
+bundle helps.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-# Vor dem Import von chromadb setzen, damit keine Telemetrie gesendet wird.
+# Set before importing chromadb, so that no telemetry is sent.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
 RAG_DIR = Path(__file__).resolve().parent
@@ -24,13 +24,13 @@ INDEX_DIR = RAG_DIR / "index"
 MODEL_DIR = RAG_DIR / "models" / "all-MiniLM-L6-v2"
 
 COLLECTION_NAME = "sections"
-MAX_SECTION_CHARS = 800  # Grenze je Abschnitt (tools/PROTOCOL.md, Abschnitt 6)
-MAX_K = 2  # höchstens 2 Abschnitte je Aufruf
+MAX_SECTION_CHARS = 800  # limit per section (tools/PROTOCOL.md, section 6)
+MAX_K = 2  # at most 2 sections per call
 MAX_QUERY_CHARS = 200
 
 
 class RagError(Exception):
-    """Fachlicher Fehler mit Code aus tools/PROTOCOL.md, Abschnitt 5."""
+    """Domain error with a code from tools/PROTOCOL.md, section 5."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -43,7 +43,7 @@ class Section:
     domain: str
     book_series_id: str
     book_id: str
-    section: int  # laufende Nummer im Buch, ab 1
+    section: int  # running number within the book, from 1
     title: str
     text: str
 
@@ -71,22 +71,22 @@ def load_catalog(path: Path = CATALOG_PATH) -> dict:
 
 
 def read_story(path: Path) -> tuple[str, list[str]]:
-    """Liest eine Geschichte: Titelzeile ``# …``, dann Absätze, getrennt durch Leerzeilen."""
+    """Reads a story: title line ``# …``, then paragraphs separated by empty lines."""
     raw = path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
     blocks = [b.strip() for b in raw.split("\n\n") if b.strip()]
     title = ""
     if blocks and blocks[0].startswith("#"):
         title = blocks.pop(0).lstrip("#").strip()
-    paragraphs = [" ".join(b.split()) for b in blocks]  # Zeilenumbrüche im Absatz glätten
+    paragraphs = [" ".join(b.split()) for b in blocks]  # smooth line breaks within the paragraph
     return title, paragraphs
 
 
 def group_paragraphs(paragraphs: list[str], max_chars: int = MAX_SECTION_CHARS) -> list[list[str]]:
-    """Teilt Absätze in Gruppen à 2–3 Absätze.
+    """Splits paragraphs into groups of 2–3 paragraphs.
 
-    Gewählt wird die Aufteilung mit den wenigsten Gruppen über ``max_chars``, bei Gleichstand
-    die mit den wenigsten Gruppen, danach die mit größeren Gruppen vorn (5 Absätze: 3 + 2).
-    Eine Gruppe mit nur einem Absatz gibt es nur bei einem einzigen Absatz.
+    The split with the fewest groups above ``max_chars`` is chosen, on a tie the one with the
+    fewest groups, then the one with the larger groups first (5 paragraphs: 3 + 2).
+    A group with only one paragraph exists only if there is just one paragraph.
     """
     n = len(paragraphs)
     if n <= 1:
@@ -95,11 +95,11 @@ def group_paragraphs(paragraphs: list[str], max_chars: int = MAX_SECTION_CHARS) 
     def length(i: int, j: int) -> int:
         return len("\n\n".join(paragraphs[i:j]))
 
-    # best[i] = (Gruppen über der Grenze, Gruppenzahl, Größen) für paragraphs[i:]
+    # best[i] = (groups above the limit, number of groups, sizes) for paragraphs[i:]
     best: dict[int, tuple[int, int, list[int]] | None] = {n: (0, 0, [])}
     for i in range(n - 1, -1, -1):
         options = []
-        for size in (3, 2):  # bei Gleichstand gewinnt die erste Option, also 3 vor 2
+        for size in (3, 2):  # on a tie the first option wins, i.e. 3 before 2
             j = i + size
             if j > n or best.get(j) is None:
                 continue
@@ -115,7 +115,7 @@ def group_paragraphs(paragraphs: list[str], max_chars: int = MAX_SECTION_CHARS) 
 
 
 def build_sections(catalog: dict | None = None, data_dir: Path = DATA_DIR) -> list[Section]:
-    """Erzeugt alle Abschnitte aus Katalog und Geschichten."""
+    """Creates all sections from catalogue and stories."""
     catalog = catalog if catalog is not None else load_catalog(data_dir / "catalog.json")
     sections: list[Section] = []
     for dom in catalog["domains"]:
@@ -137,7 +137,7 @@ def build_sections(catalog: dict | None = None, data_dir: Path = DATA_DIR) -> li
 
 
 def truncate(text: str, max_chars: int = MAX_SECTION_CHARS) -> str:
-    """Kürzt am Wortende auf höchstens ``max_chars`` Zeichen (inkl. Auslassungszeichen)."""
+    """Cuts at a word end to at most ``max_chars`` characters (incl. the ellipsis)."""
     if len(text) <= max_chars:
         return text
     cut = text[: max_chars - 1]
@@ -147,11 +147,11 @@ def truncate(text: str, max_chars: int = MAX_SECTION_CHARS) -> str:
 
 
 def embedding_function():
-    """Lokales Embedding-Modell (ONNX, ohne torch); Ablage unter tools/rag/models/."""
+    """Local embedding model (ONNX, without torch); stored under tools/rag/models/."""
     from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
     ef = ONNXMiniLM_L6_V2()
-    ef.DOWNLOAD_PATH = MODEL_DIR  # Instanzattribut überdeckt den Standard-Cache im Home-Verzeichnis
+    ef.DOWNLOAD_PATH = MODEL_DIR  # instance attribute overrides the default cache in the home directory
     return ef
 
 

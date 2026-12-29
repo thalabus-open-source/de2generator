@@ -1,13 +1,13 @@
-"""Baut den Chroma-Index der Mini-RAG neu auf.
+"""Rebuilds the Chroma index of the mini RAG.
 
-Aufruf aus dem Repo-Root:
+Call from the repo root:
 
     .venv\\Scripts\\python.exe -m tools.rag.build_index
 
-Liest ``data/catalog.json`` und ``data/stories/``, teilt jede Geschichte in Abschnitte à 2–3
-Absätze und schreibt sie mit den Metadaten ``domain``, ``book_series_id``, ``book_id``,
-``section`` und ``title`` nach ``tools/rag/index/``. Eine bestehende Sammlung wird nur ersetzt,
-wenn sich Katalog oder Geschichten geändert haben (oder mit ``--force``).
+Reads ``data/catalog.json`` and ``data/stories/``, splits each story into sections of 2–3
+paragraphs and writes them with the metadata ``domain``, ``book_series_id``, ``book_id``,
+``section`` and ``title`` to ``tools/rag/index/``. An existing collection is only replaced
+if the catalogue or the stories have changed (or with ``--force``).
 """
 
 from __future__ import annotations
@@ -35,17 +35,17 @@ def _data_hash(sections) -> str:
 
 
 def build_index(index_dir: Path = INDEX_DIR, force: bool = False) -> tuple[int, bool]:
-    """Baut den Index, wenn sich die Daten geändert haben (oder mit ``force``).
+    """Builds the index if the data has changed (or with ``force``).
 
-    Rückgabe: (Zahl der Abschnitte, ob neu gebaut wurde). Chroma lässt beim Löschen einer
-    Sammlung den alten Segment-Ordner liegen; deshalb wird nur bei Änderungen neu gebaut.
+    Returns: (number of sections, whether it was rebuilt). When a collection is deleted, Chroma
+    leaves the old segment folder behind; therefore it is only rebuilt on changes.
     """
     sections = build_sections()
     data_hash = _data_hash(sections)
     client = chroma_client(index_dir)
     try:
         existing = client.get_collection(COLLECTION_NAME)
-    except Exception:  # Sammlung existiert noch nicht
+    except Exception:  # collection does not exist yet
         existing = None
     if existing is not None:
         if not force and (existing.metadata or {}).get("data_hash") == data_hash:

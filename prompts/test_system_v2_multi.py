@@ -1,8 +1,8 @@
-"""Prompt-Kopie `prompts/system_v2_multi.xml` für mehrere Aufrufe je Block (PROTOCOL.md, Abschnitt 11).
+"""Prompt copy `prompts/system_v2_multi.xml` for several calls per block (PROTOCOL.md, section 11).
 
-Basis ist P1 (`prompts/system_v1_neutral.xml`); P0 und P1 bleiben unverändert. Geprüft wird ohne
-LLM: statische Prüfung, gleicher Katalog wie P1, bekannte Fallen (Satz „I must obtain“, Platzhalter
-in Tags, Tags in der sichtbaren Antwort) und dass der Proxy die Beispiele wie gedacht liest.
+The base is P1 (`prompts/system_v1_neutral.xml`); P0 and P1 stay unchanged. Checked without an
+LLM: static check, same catalogue as P1, known pitfalls (sentence "I must obtain", placeholders
+in tags, tags in the visible answer) and that the proxy reads the examples as intended.
 """
 
 import re
@@ -24,7 +24,7 @@ TEXT = V2.read_text(encoding="utf-8")
 
 
 def block(text: str, tag: str) -> str:
-    """Das Element am Zeilenanfang (nicht die Erwähnung von <DOMAIN> im Fließtext)."""
+    """The element at the start of the line (not the mention of <DOMAIN> in running text)."""
     match = re.search(rf"^<{tag}\b.*?</{tag}>", text, re.S | re.M)
     assert match, tag
     return match.group(0)

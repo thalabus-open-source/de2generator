@@ -1,7 +1,7 @@
-"""Tests der Konsole (client/d2g_console.py) ohne echte Anfragen.
+"""Tests of the console (client/d2g_console.py) without real requests.
 
-de²generator wird mit httpx.MockTransport ersetzt, test/config.json mit einer Datei im Format
-der CLI und erfundenen Werten, der Browser mit einer Liste der geöffneten Adressen.
+de²generator is replaced with httpx.MockTransport, test/config.json with a file in the format
+of the CLI and invented values, the browser with a list of the opened addresses.
 """
 
 import hashlib
@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "client"))
 
 import d2g_console as console  # noqa: E402
-import compare_models as cm  # noqa: E402 - d2g_console hängt tools/eval an sys.path
-import de2generator_cli as cli  # noqa: E402 - compare_models hängt test/ an sys.path
+import compare_models as cm  # noqa: E402 - d2g_console appends tools/eval to sys.path
+import de2generator_cli as cli  # noqa: E402 - compare_models appends test/ to sys.path
 
 KEY = "test-key-123"
 ENDPOINT = "http://upstream.test:9000/v1"  # erfundene Gateway-Adresse
@@ -28,7 +28,7 @@ RESULTS = '<RESULTS><RAG id="rag-1">Bob lives at 14 Willow Lane.</RAG></RESULTS>
 
 
 class FakeServer:
-    """de²generator-Ersatz: Antwort auf POST, History mit InstantRAG-Ablauf auf /ui/events."""
+    """de²generator replacement: answer on POST, history with InstantRAG flow on /ui/events."""
 
     def __init__(self):
         self.status = 200
@@ -63,12 +63,12 @@ class FakeServer:
 
 @pytest.fixture
 def server(monkeypatch, tmp_path) -> FakeServer:
-    """Konfiguration im CLI-Format mit erfundenen Werten, Netz und Browser ersetzt."""
+    """Configuration in CLI format with invented values, network and browser replaced."""
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"llm_endpoint": ENDPOINT, "token": "{{D2G_TEST_TOKEN}}", "model": "cli-model",
                                   "de2generator": {"endpoint": DE2_URL}}), encoding="utf-8")
     monkeypatch.setattr(cm, "CLI_CONFIG", config)
-    monkeypatch.chdir(tmp_path)  # der .env-Rückgriff der CLI liest nur im Testordner
+    monkeypatch.chdir(tmp_path)  # the .env fallback of the CLI reads only in the test folder
     monkeypatch.setenv("D2G_TEST_TOKEN", KEY)
     fake = FakeServer()
     real_client = httpx.Client
@@ -79,7 +79,7 @@ def server(monkeypatch, tmp_path) -> FakeServer:
 
 
 def lines(*items: str):
-    """Ersatz für input(): liefert die Zeilen der Reihe nach, danach EOF."""
+    """Replacement for input(): returns the lines one after the other, then EOF."""
     queue = list(items)
 
     def read(_prompt: str = "") -> str:
@@ -102,7 +102,7 @@ def system_of(request: httpx.Request) -> str:
 
 
 def test_request_wie_test_cli_bis_auf_agent_name(server):
-    """Gleiche Konfiguration, Frage und Prompt P0: Konsole und CLI senden denselben Request."""
+    """Same configuration, question and prompt P0: console and CLI send the same request."""
     assert console.main(["--no-color"], read=lines(QUESTION)) == console.EXIT_OK
     config = cli.load_config(cm.CLI_CONFIG)
     exit_code, _ = cli.request_completion(config["de2generator_endpoint"], config["llm_endpoint"], config["token"],
@@ -152,7 +152,7 @@ def test_prompt_wird_vor_jeder_frage_neu_gelesen(server, capsys, tmp_path):
         if line is None:
             raise EOFError
         if line == "Frage zwei":
-            prompt.write_text("Version 2\n", encoding="utf-8")  # zwischen zwei Fragen geändert
+            prompt.write_text("Version 2\n", encoding="utf-8")  # changed between two questions
         return line
 
     assert console.main(["--no-color", "--prompt", str(prompt)], read=read) == console.EXIT_OK
@@ -176,7 +176,7 @@ def test_leere_prompt_datei_beim_start_stoppt(server, capsys, tmp_path):
     assert server.posts == [] and "Datei ist leer" in capsys.readouterr().err
 
 
-# --- Befehle ------------------------------------------------------------------------------
+# --- Commands -----------------------------------------------------------------------------
 
 
 def test_model_prompt_show_ui_und_quit(server, capsys):
@@ -194,7 +194,7 @@ def test_model_prompt_show_ui_und_quit(server, capsys):
 
 
 def test_bom_vor_dem_ersten_befehl(server, capsys):
-    """PowerShell-Pipes setzen ein BOM vor die erste Zeile; /show darf keine Frage werden."""
+    """PowerShell pipes put a BOM before the first line; /show must not become a question."""
     console.main(["--no-color"], read=lines("﻿/show"))
     assert server.posts == [] and "SHA-256" in capsys.readouterr().out
 
@@ -204,7 +204,7 @@ def test_unbekannter_befehl_geht_nicht_ans_modell(server, capsys):
     assert server.posts == [] and "Unbekannter Befehl /modell" in capsys.readouterr().out
 
 
-# --- Fehler -------------------------------------------------------------------------------
+# --- Errors -------------------------------------------------------------------------------
 
 
 def test_http_fehler_eine_zeile_ohne_key_und_gateway(server, capsys):
@@ -233,7 +233,7 @@ def test_fehlender_token_stoppt_vor_dem_start(server, monkeypatch, capsys):
 
 
 def test_instantdep_karte_wird_eine_zeile():
-    """V2.2 (PROTOCOL.md 12.7): die InstantDEP-Karte erscheint als eigene Zeile."""
+    """V2.2 (PROTOCOL.md 12.7): the InstantDEP card appears as a line of its own."""
     ui = {"available": True, "llm_inputs": [], "cards": [
         {"kind": "instantrag_dependencies", "label": "InstantDEP round 1",
          "text": "id 3 (add-1) <- DEP:1 = 120, DEP:2 = 63: resolved"}]}

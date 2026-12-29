@@ -1,4 +1,4 @@
-"""Tests für tools/trace_view.py mit einer kleinen, erfundenen Trace-Datei. Aufruf im Repo-Root:
+"""Tests for tools/trace_view.py with a small, invented trace file. Call in the repo root:
 
     .venv\\Scripts\\python.exe -m pytest tools/tests
 """
@@ -15,9 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # Repo-Root
 from tools import trace_view  # noqa: E402
 
 CALL = '<RAG domain="fiction" book_series_id="S-bob_the_cat" query="where does Bob live"/>'
-LONG_THOUGHT = "The user asks where Bob lives. " * 8  # länger als 120 Zeichen
+LONG_THOUGHT = "The user asks where Bob lives. " * 8  # longer than 120 characters
 
-# Ein InstantRAG-Ablauf im Format von src/utils/trace.py: Block 1, Neustart mit Ergebnissen
+# An InstantRAG flow in the format of src/utils/trace.py: block 1, restart with results
 EXAMPLE = [
     {"ms": 0.2, "event": "client_request",
      "body": {"model": "inkling-2-mini", "messages": [{"role": "system", "content": "S"},
@@ -82,7 +82,7 @@ def test_zeitleiste_ohne_sse_mit_kernfeldern(trace_file):
     assert "model=inkling-2-mini, messages=system,user" in rows[0]
     assert "reason=initial, messages=system,user" in rows[1]
     assert "reason=instantrag, messages=system,user,user" in text
-    # usage, Dauer und Tokens/s: 60 Tokens in 2 s = 30 Tok/s; 400 in 0,5 s = 800 Tok/s
+    # usage, duration and tokens/s: 60 tokens in 2 s = 30 tok/s; 400 in 0.5 s = 800 tok/s
     assert "usage prompt=4700 completion=60 reasoning=40, Dauer 2.00 s, 30 Tok/s, reasoning 240 Z." in text
     assert "Dauer 0.50 s, 800 Tok/s, reasoning 0 Z." in text
     checkpoint = next(row for row in rows if "checkpoint" in row)
@@ -117,7 +117,7 @@ def test_ohne_datei_exit_2(tmp_path, capsys):
     assert "Keine Trace-Datei gefunden" in capsys.readouterr().err
 
 
-# Ereignisse des Proxy-Modus mit mehreren Aufrufen (tools/PROTOCOL.md 11.11)
+# Events of the proxy mode with several calls (tools/PROTOCOL.md 11.11)
 ROUND_EVENTS = [
     {"ms": 10.0, "restart": 0, "attempt": 0, "event": "instantrag_placeholder", "where": "thinking",
      "call": '<RAG domain="fiction" query="..."/>'},
@@ -164,7 +164,7 @@ def test_runden_ereignisse_lesbar(tmp_path):
 
 
 def test_abhaengigkeiten_lesbar(tmp_path):
-    """V2.2 (PROTOCOL.md 12.7): Verweise je Aufruf mit eingesetzten Werten oder dem Fehler."""
+    """V2.2 (PROTOCOL.md 12.7): references per call with the inserted values or the error."""
     event = {"ms": 240.0, "restart": 0, "attempt": 0, **{'event': 'instantrag_dependencies', 'round': 1, 'calls': [{'id': 'add-1', 'dep': 3, 'references': ['DEP:1', 'DEP:2'], 'values': {'DEP:1': '120', 'DEP:2': '63'}, 'status': 'resolved'}, {'id': 'mul-3', 'dep': 4, 'references': ['DEP:3'], 'values': {}, 'status': 'dep_value_error'}]}}
     path = write_trace(tmp_path / "trace" / "2026-12-21" / "120000_deps.jsonl", [event])
     code, text = view(str(path))

@@ -1,14 +1,14 @@
-"""Tool-Schleife des Chat-Clients nach tools/PROTOCOL.md (Protokoll V1).
+"""Tool loop of the chat client according to tools/PROTOCOL.md (protocol V1).
 
-Ohne Netzwerkcode: Der Stream zum Gateway und der Tool-Dienst werden als Funktionen
-übergeben, damit sich die Schleife mit Fakes testen lässt.
+Without network code: the stream to the gateway and the tool service are passed in as
+functions, so that the loop can be tested with fakes.
 
     stream_fn(messages) -> Iterator[(reasoning_delta, content_delta)]
-    tool_fn(tool, payload) -> dict   Antwort des Tool-Dienstes (Abschnitt 8)
+    tool_fn(tool, payload) -> dict   answer of the tool service (section 8)
 
-Die Schleife bricht den Stream beim ersten vollständigen Aufruf ab (Generator schließen
-= Verbindung schließen), vergibt IDs pro Frage, setzt <DEP> ein, führt identische Aufrufe
-nicht erneut aus und baut die Folgeanfrage aus <RESULTS> und dem partiellen Präfix.
+The loop aborts the stream at the first complete call (closing the generator = closing the
+connection), assigns IDs per question, inserts <DEP>, does not execute identical calls
+again and builds the follow-up request from <RESULTS> and the partial prefix.
 """
 
 import json
@@ -21,17 +21,17 @@ RESERVED_TOOLS = ("SUB", "DIV")
 NUMERIC_TOOLS = ("MUL", "ADD")
 DEP = "<DEP>"
 MAX_REQUESTS = 6
-MAX_CORRECTIONS = 2  # Korrekturhinweise je Nutzerfrage
+MAX_CORRECTIONS = 2  # correction hints per user question
 PREFIX_START = "<|im_start|>"
 
-# Erkennungsmuster aus Abschnitt 2, unverändert.
+# Recognition pattern from section 2, unchanged.
 CALL_RE = re.compile(r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="(?:[^"<>]*|<DEP>)")*)\s*/>')
 ATTR_RE = re.compile(r'\s+([a-z][a-z0-9_]*)="([^"<>]*|<DEP>)"')
-# Element mit Inhalt in der Modellausgabe: gefälschtes Ergebnis, außer wörtliche Wiederholung.
+# Element with content in the model output: forged result, unless a verbatim repetition.
 ELEMENT_RE = re.compile(r'<(MUL|ADD|RAG|SUB|DIV)((?:\s+[a-z][a-z0-9_]*="[^"<>]*")*)\s*>([^<]*)</\1>')
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
-# Wartesatz aus prompts/system_v1.xml und Korrekturhinweis (PROTOCOL.md, „Korrekturhinweis“).
+# Hold sentence from prompts/system_v1.xml and correction hint (PROTOCOL.md, "Correction hint").
 HOLD_MESSAGE = "One moment, please. Retrieving the required information."
 CORRECTION_HINT = (
     "Continue: write the tool-call tag you need now, in the form I must obtain <TOOL …/>, "
@@ -54,10 +54,10 @@ class Call:
 
 @dataclass
 class StreamResult:
-    reasoning: str  # bei Abbruch bis einschließlich Aufruf
+    reasoning: str  # on abort up to and including the call
     content: str
     call: Call | None = None
-    channel: str = ""  # "reasoning" oder "content", falls ein Aufruf gefunden wurde
+    channel: str = ""  # "reasoning" or "content" if a call was found
 
 
 @dataclass
@@ -70,11 +70,11 @@ class Resolution:
 
 @dataclass
 class QuestionResult:
-    status: str  # "answer", "empty", "round_limit" oder "no_call"
+    status: str  # "answer", "empty", "round_limit" or "no_call"
     answer: str
     requests: int
     entries: list[str] = field(default_factory=list)
-    corrections: int = 0  # gesendete Korrekturhinweise; 0 = "strict", sonst "lenient"
+    corrections: int = 0  # correction hints sent; 0 = "strict", otherwise "lenient"
 
     @property
     def corrected(self) -> bool:
@@ -90,12 +90,12 @@ def parse_attrs(text: str) -> list[tuple[str, str]]:
 
 
 def is_reference(attrs: list[tuple[str, str]]) -> bool:
-    """Verweis = genau ein Attribut, und das heißt id."""
+    """Reference = exactly one attribute, and that is id."""
     return len(attrs) == 1 and attrs[0][0] == "id"
 
 
 def find_call(text: str) -> Call | None:
-    """Erster vollständiger Aufruf im Text; Verweise werden übersprungen."""
+    """First complete call in the text; references are skipped."""
     for match in CALL_RE.finditer(text):
         attrs = parse_attrs(match.group(2))
         if not is_reference(attrs):
@@ -108,7 +108,7 @@ def reference_tag(name: str, tool_id: str) -> str:
 
 
 def clean(text: str) -> str:
-    """Hält Inhalte frei von spitzen Klammern, damit kein Element im Inhalt entsteht."""
+    """Keeps contents free of angle brackets, so that no element arises inside the content."""
     return str(text).replace("<", "(").replace(">", ")").replace('"', "'")
 
 
@@ -143,22 +143,22 @@ def _letters(text: str) -> str:
 
 
 def is_hold_message(text: str) -> bool:
-    """Toleranter Vergleich mit dem Wartesatz: Groß-/Kleinschreibung, Satzzeichen, Leerraum egal."""
+    """Tolerant comparison with the hold sentence: case, punctuation, whitespace do not matter."""
     return bool(text.strip()) and _letters(text) == _letters(HOLD_MESSAGE)
 
 
 def forged_elements(text: str, published: set[str]) -> list[str]:
-    """Elemente mit Inhalt, die kein veröffentlichtes Ergebnis wörtlich wiederholen."""
+    """Elements with content that do not repeat a published result verbatim."""
     return [m.group(0) for m in ELEMENT_RE.finditer(text) if m.group(0) not in published]
 
 
 def watch_stream(
     deltas: Iterable[tuple[str, str]], on_delta: Callable[[str, str], None] | None = None
 ) -> StreamResult:
-    """Liest den Stream bis zum ersten vollständigen Aufruf; danach wird der Rest verworfen.
+    """Reads the stream up to the first complete call; after that the rest is discarded.
 
-    on_delta(reasoning, content) sieht jedes Stück, bevor nach einem Aufruf gesucht wird
-    (Live-Anzeige); das Stück mit dem Ende des Aufrufs kann also noch Text dahinter enthalten.
+    on_delta(reasoning, content) sees every piece before it is searched for a call
+    (live display); the piece with the end of the call may therefore still contain text behind it.
     """
     reasoning = ""
     content = ""
@@ -180,12 +180,12 @@ def watch_stream(
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:
-            close()  # beendet die Verbindung zum Gateway
+            close()  # ends the connection to the gateway
     return StreamResult(reasoning, content)
 
 
 class Question:
-    """Zustand einer Nutzerfrage: IDs, Ergebnisse, <DEP> und bekannte Aufrufe."""
+    """State of one user question: IDs, results, <DEP> and known calls."""
 
     def __init__(self, tool_fn: ToolFn):
         self.tool_fn = tool_fn
@@ -202,7 +202,7 @@ class Question:
         return f"{key}-{self.counters[key]}"
 
     def _substitute(self, call: Call) -> tuple[list[tuple[str, str]], str]:
-        """Setzt <DEP> ein; liefert die Argumente und ggf. eine Fehlermeldung."""
+        """Inserts <DEP>; returns the arguments and possibly an error message."""
         if not any(value == DEP for _, value in call.attrs):
             return call.attrs, ""
         if call.name == "RAG":
@@ -214,7 +214,7 @@ class Question:
         return [(key, self.last_number if value == DEP else value) for key, value in call.attrs], ""
 
     def _check(self, call: Call, dep_error: str) -> tuple[str, str]:
-        """Fehler, die der Client selbst erkennt: (Code, Meldung) oder ("", "")."""
+        """Errors the client detects itself: (code, message) or ("", "")."""
         names = [key for key, _ in call.attrs]
         if call.name in RESERVED_TOOLS:
             return "unknown_tool", f"{call.name} is not available in V1"
@@ -228,10 +228,10 @@ class Question:
         return "", ""
 
     def _execute(self, call: Call, tool_id: str, attrs: list[tuple[str, str]]) -> tuple[str, str | None, str]:
-        """Ruft den Tool-Dienst; liefert Element, Zahlenwert (oder None) und Anzeigetext."""
+        """Calls the tool service; returns element, numeric value (or None) and display text."""
         try:
             response = self.tool_fn(call.name.lower(), dict(attrs))
-        except Exception:  # noqa: BLE001 - jeder Fehler des Dienstes ist tool_unavailable
+        except Exception:  # noqa: BLE001 - every error of the service is tool_unavailable
             response = {"error": "tool_unavailable", "message": "tool service failed"}
         if not isinstance(response, dict):
             response = {}
@@ -278,7 +278,7 @@ class Question:
 
 
 def format_call(call: Call, attrs: list[tuple[str, str]]) -> str:
-    """Anzeige wie MUL(3, 4) oder RAG(domain=fiction, query=...); <DEP> mit eingesetztem Wert."""
+    """Display like MUL(3, 4) or RAG(domain=fiction, query=...); <DEP> with the inserted value."""
     parts = []
     for (key, raw), (_, value) in zip(call.attrs, attrs):
         shown = f"<DEP>={value}" if raw == DEP and value != DEP else value
@@ -297,22 +297,22 @@ def run_question(
     max_requests: int = MAX_REQUESTS,
     max_corrections: int = MAX_CORRECTIONS,
 ) -> QuestionResult:
-    """Führt eine Nutzerfrage im Modus „tools“ aus (Abschnitt 1, Schritte 1–5).
+    """Runs one user question in mode "tools" (section 1, steps 1–5).
 
-    base_messages: System-Prompt, Verlauf und Frage. emit(kind, text) meldet Ereignisse:
-    "tool", "warning", "channel", "correction" und für die Anzeige der Runden:
-    "round" ("n/max"), "results" (gesendete <RESULTS>-Nachricht), "hint" (gesendeter
-    Korrekturhinweis), "prefix" (mitgeschickter Präfix ohne <|im_start|>), "reasoning" und
-    "content" (Stream-Stücke, nur neue Deltas), "call" (erkannter Aufruf, Stream angehalten).
+    base_messages: system prompt, history and question. emit(kind, text) reports events:
+    "tool", "warning", "channel", "correction" and for the display of the rounds:
+    "round" ("n/max"), "results" (<RESULTS> message sent), "hint" (correction hint
+    sent), "prefix" (prefix sent along without <|im_start|>), "reasoning" and
+    "content" (stream pieces, only new deltas), "call" (recognised call, stream stopped).
 
-    Korrekturhinweis (lenient, wie in der Vorstudie): Endet eine Runde ohne Aufruf mit dem
-    Wartesatz, folgt eine Anfrage mit CORRECTION_HINT als User-Nachricht und ohne Präfix,
-    höchstens max_corrections-mal pro Frage. Kommt danach erneut nur der Wartesatz, endet die
-    Frage mit Status "no_call".
+    Correction hint (lenient, as in the preliminary study): if a round ends without a call with the
+    hold sentence, a request with CORRECTION_HINT as user message and without prefix follows,
+    at most max_corrections times per question. If only the hold sentence arrives again after that,
+    the question ends with status "no_call".
     """
     question = Question(tool_fn)
     prefix: str | None = None
-    correct_now = False  # nächste Anfrage ist eine Korrekturanfrage
+    correct_now = False  # next request is a correction request
     corrections = 0  # in dieser Frage gesendete Korrekturhinweise
     def on_delta(reasoning: str, content: str) -> None:
         if reasoning:
@@ -327,7 +327,7 @@ def run_question(
             messages.append(results_message(question.entries))
             emit("results", messages[-1]["content"])
         if correct_now:
-            # Frischer Turn wie in der Vorstudie: Hinweis als User-Nachricht, kein Präfix.
+            # Fresh turn as in the preliminary study: hint as user message, no prefix.
             messages.append({"role": "user", "content": CORRECTION_HINT})
             emit("hint", CORRECTION_HINT)
             correct_now = False
@@ -371,7 +371,7 @@ def run_question(
 
 
 def iter_sse_deltas(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
-    """Zerlegt einen OpenAI-kompatiblen SSE-Stream in (Reasoning, Antwort)-Stücke."""
+    """Splits an OpenAI-compatible SSE stream into (reasoning, answer) pieces."""
     for raw in lines:
         line = raw.strip()
         if not line.startswith("data:"):

@@ -1,6 +1,6 @@
-"""Suche in der Mini-RAG.
+"""Search in the mini RAG.
 
-Einstieg für den Tool-Dienst (``POST /rag``, tools/PROTOCOL.md, Abschnitt 8):
+Entry point for the tool service (``POST /rag``, tools/PROTOCOL.md, section 8):
 
     from tools.rag import RagError, search
 
@@ -10,7 +10,7 @@ Einstieg für den Tool-Dienst (``POST /rag``, tools/PROTOCOL.md, Abschnitt 8):
     except RagError as e:
         return {"error": e.code, "message": e.message}
 
-Der Index muss vorher mit ``python -m tools.rag.build_index`` gebaut sein.
+The index must have been built before with ``python -m tools.rag.build_index``.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ _catalog_ids: dict[str, dict[str, set[str]]] | None = None
 
 
 def reset_cache() -> None:
-    """Verwirft Sammlung und Katalog im Speicher, z. B. nach einem Neuaufbau des Index."""
+    """Drops collection and catalogue in memory, e.g. after the index has been rebuilt."""
     global _collection, _catalog_ids
     with _lock:
         _collection = None
@@ -105,17 +105,17 @@ def search(
     book_id: str | None = None,
     k: int = 2,
 ) -> list[dict]:
-    """Liefert die ``k`` passendsten Abschnitte, bestes Ergebnis zuerst.
+    """Returns the ``k`` best matching sections, best result first.
 
-    Rückgabe: ``[{"source": "fiction/S-…/B-…", "text": "…"}, …]``, jeder Text höchstens
-    ca. 800 Zeichen (am Wortende gekürzt). Leere Strings bei ``book_series_id`` und ``book_id``
-    gelten als nicht gesetzt.
+    Returns: ``[{"source": "fiction/S-…/B-…", "text": "…"}, …]``, each text at most about
+    800 characters (cut at a word end). Empty strings for ``book_series_id`` and ``book_id``
+    count as not set.
 
-    Fehler als ``RagError`` mit ``code``:
-    ``invalid_arguments`` (fehlende oder unzulässige Argumente, ``book_id`` ohne
-    ``book_series_id``, ``k`` außerhalb 1–2, ``query`` über 200 Zeichen),
-    ``no_results`` (unbekannte Domäne, Reihe oder Buch; kein Treffer),
-    ``tool_unavailable`` (Index fehlt oder Chroma-Fehler).
+    Errors as ``RagError`` with ``code``:
+    ``invalid_arguments`` (missing or impermissible arguments, ``book_id`` without
+    ``book_series_id``, ``k`` outside 1–2, ``query`` over 200 characters),
+    ``no_results`` (unknown domain, series or book; no hit),
+    ``tool_unavailable`` (index missing or Chroma error).
     """
     book_series_id = book_series_id or None
     book_id = book_id or None
@@ -156,9 +156,9 @@ RAG_ARGS = ("domain", "query", "book_series_id", "book_id")
 
 
 def handle_request(payload: dict) -> dict:
-    """Adapter für ``set_rag_handler`` im Tool-Dienst: Attribute des Aufrufs -> Antwort-dict.
+    """Adapter for ``set_rag_handler`` in the tool service: attributes of the call -> response dict.
 
-    Erfolg: ``{"sections": [...]}``; fachlicher Fehler: ``{"error": code, "message": ...}``.
+    Success: ``{"sections": [...]}``; domain error: ``{"error": code, "message": ...}``.
     """
     extra = sorted(str(key) for key in payload if key not in RAG_ARGS)
     if extra:
@@ -168,7 +168,7 @@ def handle_request(payload: dict) -> dict:
             return {"error": "invalid_arguments", "message": f"{key} must be a string"}
     try:
         return {"sections": search(**payload)}
-    except TypeError:  # domain oder query fehlt
+    except TypeError:  # domain or query missing
         missing = next(name for name in ("domain", "query") if name not in payload)
         return {"error": "invalid_arguments", "message": f"missing argument {missing}"}
     except RagError as e:
@@ -176,8 +176,8 @@ def handle_request(payload: dict) -> dict:
 
 
 def warm_up() -> None:
-    """Lädt Index und Embedding-Modell vorab, damit der erste Aufruf nicht wartet."""
+    """Loads index and embedding model in advance, so that the first call does not wait."""
     try:
         search("fiction", "warm up", k=1)
     except RagError:
-        pass  # z. B. Index fehlt: der Aufruf meldet das später als tool_unavailable
+        pass  # e.g. index missing: the call reports that later as tool_unavailable
