@@ -50,6 +50,7 @@ class CallTiming:
     local: bool = False   # answered without the backend (error element)
     started_at: Optional[float] = None   # time.time() of start and end, executed calls only
     ended_at: Optional[float] = None
+    thalabus_ms: Optional[float] = None   # duration of a query sent to Thalabus
 
 
 @dataclass
@@ -152,7 +153,8 @@ async def _run_thalabus(item: PlannedCall, request_id: Optional[str],
                 answer=answer, results=element, passed_sections=passed, duration_ms=duration, cached=False,
                 timing=timing)
     return element, None, CallTiming(item.tool_id, "RAG", duration,
-                                     started_at=started_at, ended_at=time.time())
+                                     started_at=started_at, ended_at=time.time(),
+                                     thalabus_ms=duration if settings else None)
 
 
 async def _run_local(item: PlannedCall, request_id: Optional[str],

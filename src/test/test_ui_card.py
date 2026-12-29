@@ -58,7 +58,9 @@ function click(label) {
 }
 
 const steps = JSON.parse(readFileSync(0, 'utf8'));
+const header = () => document.getElementById('card-r1').querySelector('.card-hdr').innerHTML;
 const pages = steps.map(step => {
+  if (step.header) return header();
   if (step.click) click(step.click);
   else if (step.toggleCard) toggleCard('r1');
   else handleEvent(step);
@@ -190,3 +192,17 @@ def test_other_shortened_cards_stay_as_they_were(play) -> None:
     assert shown(page, "instantrag_result") == (results[:250], [], [f"… +{len(results) - 250} chars"])
     assert shown(page, "thinking") == ("I must", [], ["… +17 chars"])
     assert page.count(' expandable" onclick="window.toggleCheckpointText(') == 2, "a click on the card opens them"
+
+
+def test_the_thalabus_time_pill_stands_before_the_goal_and_only_after_a_query(play) -> None:
+    named = {"type": "interaction_start", "interaction": {
+        "id": "r1", "number": 1, "model": "m", "status": "in_progress", "checkpoints": [], "stats": {},
+        "goal_id": "1.5", "agent_name": "Helper"}}
+    took = {"type": "thalabus_time", "request_id": "r1", "ms": 1945.6, "queries": 2}
+    done = {"type": "interaction_complete", "request_id": "r1", "final_content": "", "stats": {}}
+    _, before, _, after, _, completed = play(named, {"header": True}, took, {"header": True},
+                                             done, {"header": True})
+    assert "thalabus-time" not in before
+    assert 0 < after.find("1.946s") < after.find("goal-id") < after.find("agent-name")
+    assert "Total time of 2 thalabus queries" in after
+    assert "1.946s" in completed, "the final stats do not remove it"

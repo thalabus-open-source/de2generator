@@ -434,6 +434,17 @@ def ui_update_stats(request_id: str, stats: dict) -> None:
     _ui_broadcast({"type": "stats_update", "request_id": request_id, "stats": interaction["stats"]})
 
 
+def ui_add_thalabus_time(request_id: str, durations_ms: list[float]) -> None:
+    """Add the Thalabus queries of one InstantRAG round to the request's total (header pill)."""
+    interaction = _ui_find(request_id)
+    if interaction is None or not durations_ms:
+        return
+    interaction["thalabus_ms"] = round(interaction.get("thalabus_ms", 0.0) + sum(durations_ms), 1)
+    interaction["thalabus_queries"] = interaction.get("thalabus_queries", 0) + len(durations_ms)
+    _ui_broadcast({"type": "thalabus_time", "request_id": request_id,
+                   "ms": interaction["thalabus_ms"], "queries": interaction["thalabus_queries"]})
+
+
 def ui_update_checkpoint_translation(
     request_id: str,
     cp_idx: int,

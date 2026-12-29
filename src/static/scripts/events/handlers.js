@@ -136,6 +136,15 @@ function handleEventInner(ev) {
     return;
   }
   
+  if (t === 'thalabus_time') {
+    const d = store.get(ev.request_id);
+    if (!d) return;
+    d.thalabus_ms = ev.ms;
+    d.thalabus_queries = ev.queries;
+    renderCard(d);
+    return;
+  }
+  
   if (t === 'interaction_complete') {
     const d = store.get(ev.request_id);
     if (!d) return;

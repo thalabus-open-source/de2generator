@@ -11,6 +11,7 @@ from .events import (
     ui_update_thinking_tokens,
     ui_update_ttft,
     ui_update_stats,
+    ui_add_thalabus_time,
     ui_update_token_counts,
     ui_get_token_totals,
     ui_reset_token_totals,

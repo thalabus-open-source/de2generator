@@ -322,12 +322,16 @@ export function renderCard(d) {
     ? `<span class="rejection-count-badge">${rejectionCount} rejection${rejectionCount !== 1 ? 's' : ''}</span>`
     : '';
   
-  // Transaction metadata (agent name, goal ID)
-  let transactionMetadata = '';
+  // Transaction metadata (Thalabus query time, goal ID, agent name)
+  // The time pill exists only when an InstantRAG round sent a query to Thalabus
+  const queries = d.thalabus_queries;
+  let transactionMetadata = d.thalabus_ms != null
+    ? `<span class="instantrag-badge thalabus-time" title="Total time of ${queries} thalabus ${queries === 1 ? 'query' : 'queries'}">${(d.thalabus_ms / 1000).toFixed(3)}s</span>`
+    : '';
   if (d.agent_name || d.goal_id) {
     const goalId = d.goal_id ? `<span class="goal-id">${esc(d.goal_id)}</span>` : '';
     const agentName = d.agent_name ? `<span class="agent-name">${esc(d.agent_name)}</span>` : '';
-    transactionMetadata = `${goalId}${agentName}`;
+    transactionMetadata += `${goalId}${agentName}`;
   }
   
   // Build header

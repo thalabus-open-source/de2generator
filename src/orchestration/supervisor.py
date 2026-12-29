@@ -69,6 +69,7 @@ from translation import TranslationService, apply_translations
 from ui import (
     ui_add_checkpoint,
     ui_add_llm_input,
+    ui_add_thalabus_time,
     ui_logprobs_requested,
     ui_mark_checkpoint_instantrag,
     ui_relabel_last_checkpoint,
@@ -1193,6 +1194,8 @@ class GenerationSupervisor:
                                   parallel=parallel, request_id=session.request_id,
                                   caller=caller_from_extension(self.context.extension))
         results = outcome.line
+        ui_add_thalabus_time(session.request_id,
+                             [t.thalabus_ms for t in outcome.timings if t.thalabus_ms is not None])
 
         def since_start(moment: Optional[float]) -> Optional[float]:
             return None if moment is None else round((moment - session.start_time) * 1000, 1)

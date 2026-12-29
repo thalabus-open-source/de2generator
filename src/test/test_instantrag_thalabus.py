@@ -257,3 +257,23 @@ def test_an_unreachable_thalabus_is_tool_unavailable(monkeypatch):
                         lambda **options: real_client(transport=httpx.MockTransport(refuse), **options))
     (element,) = run(CALL).elements
     assert element == '<RAG id="rag-7" error="tool_unavailable">thalabus not reachable</RAG>'
+
+
+def test_only_a_sent_query_counts_toward_the_thalabus_time(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from instantrag import execution, thalabus_query_client
+
+    async def answer(*args, **kwargs):
+        return thalabus_query_client.unavailable("no answer")
+
+    monkeypatch.setattr(execution.thalabus_query_client, "query", answer)
+    item = SimpleNamespace(tool_id="rag-1", arguments={"query": "q"},
+                           call=SimpleNamespace(rag_id="d", name="RAG"))
+    timings = []
+    for resolved in ((SimpleNamespace(rerank=True), None), (None, "not configured")):
+        monkeypatch.setattr(execution.thalabus_query_client, "resolve_settings", lambda caller: resolved)
+        timings.append(asyncio.run(execution._run_thalabus(item, None, None))[2])
+    assert timings[0].thalabus_ms == timings[0].duration_ms
+    assert timings[1].thalabus_ms is None
