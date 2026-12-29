@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thalabus Review</title>
+<link rel="stylesheet" href="/static/pico.min.css">
+<link rel="stylesheet" href="/static/review.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">Thalabus <span>Review</span></div>
+    <select id="run-select" title="Review run" aria-label="Review run"></select>
+    <div id="run-title" class="run-title" title=""></div>
+    <div id="progress" class="progress-wrap" title="Items analysed / total">
+      <div class="progress-bar"><div id="progress-fill"></div></div>
+      <span id="progress-text"></span>
+    </div>
+    <div id="sev-counts" class="chips"></div>
+    <div id="workers" class="chips"></div>
+    <div class="spacer"></div>
+    <div id="views" class="segmented" role="tablist">
+      <button data-view="board" class="active">Board</button>
+      <button data-view="table">Table</button>
+      <button data-view="items">Items</button>
+      <button data-view="document">Document</button>
+      <button data-view="a2a">A2A</button>
+      <button data-view="files">Files</button>
+    </div>
+    <button id="reviewer-btn" class="ghost" title="Name recorded with your decisions"></button>
+    <button id="theme-btn" class="ghost" title="Theme: dark / light / follow OS"></button>
+  </header>
+
+  <div id="filters">
+    <input id="f-search" type="search" placeholder="Search issues (id, text, file)…">
+    <div id="f-sev" class="chips toggles"></div>
+    <select id="f-agent" aria-label="Reporter"></select>
+    <select id="f-worker" aria-label="Working agent"></select>
+    <select id="f-item" aria-label="Item"></select>
+    <button id="f-clear" class="ghost" title="Clear all filters">Clear</button>
+    <span id="f-count" class="muted"></span>
+  </div>
+
+  <main id="content">
+    <section id="view-board" class="view active"></section>
+    <section id="view-table" class="view"></section>
+    <section id="view-items" class="view"></section>
+    <section id="view-document" class="view"></section>
+    <section id="view-a2a" class="view"></section>
+    <section id="view-files" class="view"></section>
+  </main>
+
+  <aside id="drawer" aria-hidden="true"></aside>
+  <div id="toast" role="status"></div>
+</div>
+<script src="/static/review.js"></script>
+</body>
+</html>
