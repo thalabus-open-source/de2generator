@@ -3220,6 +3220,8 @@ def gui_legacy():
 def main() -> None:
     parser = argparse.ArgumentParser(description="Review coordination server")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", default=os.environ.get("THALABUS_REVIEW_HOST", "127.0.0.1"),
+                        help="bind address; 0.0.0.0 lets other machines connect (there is no login)")
     parser.add_argument("--idle-timeout", type=int, default=7200,
                         help="auto-terminate after this many idle seconds")
     args = parser.parse_args()
@@ -3240,9 +3242,9 @@ def main() -> None:
     _restore_file_claims()
     watchdog = threading.Thread(target=_idle_watchdog, daemon=True)
     watchdog.start()
-    logger.info("Review server starting on port %d (idle timeout %d s)",
-                args.port, _idle_timeout_seconds)
-    app.run(host="127.0.0.1", port=args.port)
+    logger.info("Review server starting on %s port %d (idle timeout %d s)",
+                args.host, args.port, _idle_timeout_seconds)
+    app.run(host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

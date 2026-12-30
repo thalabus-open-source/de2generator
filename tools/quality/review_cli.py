@@ -77,7 +77,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-SERVER_HOST = "127.0.0.1"
+# The review server to talk to. Another machine's address makes the CLI a remote client: it never
+# starts a server there. --host overrides the variable; the git hooks only have the variable.
+SERVER_VARIABLE = "THALABUS_REVIEW_SERVER"
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+SERVER_HOST = os.environ.get(SERVER_VARIABLE, "").strip() or "127.0.0.1"
 SERVER_PORT = 8765
 SERVER_SCRIPT = Path(__file__).resolve().parent / "review_server.py"
 STARTUP_WAIT_SECONDS = 15.0
@@ -126,7 +130,7 @@ def _start_server() -> None:
 
 
 def _ensure_server() -> bool:
-    """Return True if the server is reachable, starting it if necessary."""
+    """Return True if the server is reachable, starting it if necessary and local."""
     reachable: bool = False
     try:
         _api("GET", "/api/health")
@@ -134,7 +138,10 @@ def _ensure_server() -> bool:
     except (urllib.error.URLError, OSError):
         reachable = False
 
-    if not reachable:
+    if not reachable and SERVER_HOST not in LOCAL_HOSTS:
+        print(f"ERROR: review server {SERVER_HOST}:{SERVER_PORT} is not reachable; "
+              "it has to be started on that machine with --host 0.0.0.0.", file=sys.stderr)
+    elif not reachable:
         print(f"Review server not reachable; starting {SERVER_SCRIPT} (log: {SERVER_LOG}) ...")
         _start_server()
         deadline: float = time.time() + STARTUP_WAIT_SECONDS
@@ -955,6 +962,8 @@ def cmd_archive(args: argparse.Namespace) -> None:
     """Move a CLOSED run to the archive folder with git mv and stop tracking it. A run that
     is not closed is refused. Whether a run is old enough to be archived is the owner's
     decision (see the skill), not checked here."""
+    if SERVER_HOST not in LOCAL_HOSTS:
+        _fail("archive moves files with git: run it on the machine of the review server")
     if not _ensure_server():
         return
     detail: Dict[str, Any] = _detail(args.instance_id)
@@ -1239,6 +1248,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="review_cli",
         description="CLI for the Thalabus review coordination server")
+    parser.add_argument("--host", default=SERVER_HOST,
+                        help=f"address of the review server, given before the command (default: {SERVER_VARIABLE} or 127.0.0.1)")
     parser.add_argument("--port", type=int, default=SERVER_PORT,
                         help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1606,7 +1617,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    global SERVER_PORT
+    global SERVER_HOST, SERVER_PORT
+    SERVER_HOST = args.host
     if args.port != SERVER_PORT:
         SERVER_PORT = args.port
 
